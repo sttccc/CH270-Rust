@@ -1,0 +1,38 @@
+CH270 DIGITAL v0.3.1 • Bundled components and source code
+
+The following unmodified libraries are dynamically loaded by ch270-sensors.exe.
+They are available under the Mozilla Public License 2.0 (see MPL-2.0.txt).
+Corresponding source for each build is available at these revisions.
+
+LibreHardwareMonitorLib 0.9.7-pre746 (Windows x64, .NET Framework 4.7.2)
+https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/tree/3aa9c6c5bfc45fd15f4166bd35d73609b2bb126c
+https://www.nuget.org/packages/LibreHardwareMonitorLib/0.9.7-pre746
+
+BlackSharp.Core 1.2.0
+https://github.com/Blacktempel/BlackSharp/tree/e3383d014620777a561c939efe3f27ed4f72bc04
+DiskInfoToolkit 2.2.0
+https://github.com/Blacktempel/DiskInfoToolkit/tree/0ae59edf5ffff0232d11aae50134b7885aad4c58
+RAMSPDToolkit-NDD 1.6.1
+https://github.com/Blacktempel/RAMSPDToolkit/tree/0ea51855144eef82787f983004fb8ce7346f8227
+
+The library embeds signed PawnIO.Modules 0.2.11. See LibreHardwareMonitor.txt
+and PawnIO.Modules-0.2.11-source.zip for notices and module sources. The source
+archive omits the Linux compiler RPMs. The complete upstream tree is at
+https://github.com/namazso/PawnIO.Modules/tree/0.2.11
+The PawnIO driver is installed separately from https://pawnio.eu/
+
+HidSharp 2.6.4 • Apache License 2.0 • HidSharp.txt
+https://www.nuget.org/packages/HidSharp/2.6.4
+
+System.Memory 4.6.3, System.Numerics.Vectors 4.6.1, System.Buffers 4.6.1,
+System.Runtime.CompilerServices.Unsafe 6.1.2 • MIT • Microsoft.txt
+https://github.com/dotnet/maintenance-packages
+
+Rust crates and their license texts appear in Rust.txt.
+
+The package contains no DeepCool software, HWiNFO executable or SDK.
+HWiNFO Sensors Shared Memory v2 layout
+https://www.hwinfo.com/forum/threads/shared-memory-interface-v2.1032/
+CH series generation 2 USB report reference
+https://github.com/Nortank12/deepcool-digital-linux/blob/main/device-list/tables/ch-series-gen2.md
+

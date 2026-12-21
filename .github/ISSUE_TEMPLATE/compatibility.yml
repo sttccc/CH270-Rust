@@ -1,0 +1,46 @@
+name: 硬件兼容性反馈 / Compatibility report
+description: 反馈底座连接、传感器读数或显示异常。也欢迎分享已验证的配置。
+title: "[兼容性] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先核对窗口中的权限和实际传感器来源。公开提交前，请删除用户名、序列号和本地路径。
+        Check the permission badge and active source. Remove personal information from screenshots and logs.
+  - type: input
+    id: version
+    attributes:
+      label: 软件与系统版本 / App and OS versions
+      placeholder: CH270 Rust v0.3.1, Windows 11 x64
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: 硬件配置 / Hardware
+      description: 机箱、主板、CPU 和显卡型号。无需提供序列号。
+      placeholder: CH270 DIGITAL, motherboard, CPU, GPU
+  - type: dropdown
+    id: source
+    attributes:
+      label: 状态行中的数据来源 / Active source
+      options:
+        - PawnIO
+        - HWiNFO
+        - DeepCool
+        - 无数据或不确定 / Unknown
+  - type: dropdown
+    id: access
+    attributes:
+      label: 窗口顶部权限 / Permission badge
+      options:
+        - 管理员 / Administrator
+        - 普通权限 / Standard user
+        - 无法启动 / Cannot start
+  - type: textarea
+    id: observations
+    attributes:
+      label: 现象与复现步骤 / Observations and steps
+      description: 请分别描述软件窗口和实体底座的显示内容。如有异常，请写明对应的栏位和期望值。
+    validations:
+      required: true

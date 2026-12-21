@@ -1,0 +1,379 @@
+//! HWiNFO Sensors Shared Memory v2, packed header and variable record strides.
+//! https://www.hwinfo.com/forum/threads/shared-memory-interface-v2.1032/
+use super::metrics::{Device, snapshot};
+use crate::{model::Snapshot, win::wide};
+use std::{
+    io,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use windows_sys::Win32::{
+    Foundation::{ERROR_FILE_NOT_FOUND, WAIT_ABANDONED, WAIT_OBJECT_0},
+    System::{Memory::*, Threading::*},
+};
+
+const HEADER: usize = 44;
+const LIMIT: usize = 16 * 1024 * 1024;
+fn invalid() -> io::Error {
+    io::Error::other("HWiNFO 数据格式无效或已停止更新")
+}
+
+fn u32_at(b: &[u8], pos: usize) -> usize {
+    u32::from_le_bytes(b[pos..pos + 4].try_into().unwrap()) as usize
+}
+
+#[derive(PartialEq)]
+struct Layout {
+    sensors: usize,
+    sensor_size: usize,
+    count: usize,
+    readings: usize,
+    reading_size: usize,
+    total: usize,
+    len: usize,
+}
+impl Layout {
+    fn parse(b: &[u8]) -> io::Result<Self> {
+        if b.len() < HEADER
+            || !matches!(&b[..4], b"SiWH" | b"HWiS")
+            || !matches!(u32_at(b, 4), 1 | 2)
+        {
+            return Err(invalid());
+        }
+        let sensors = u32_at(b, 20);
+        let sensor_size = u32_at(b, 24);
+        let count = u32_at(b, 28);
+        let readings = u32_at(b, 32);
+        let reading_size = u32_at(b, 36);
+        let total = u32_at(b, 40);
+        if sensors < HEADER
+            || count == 0
+            || count > 4096
+            || total == 0
+            || total > 32768
+            || sensor_size < 264
+            || reading_size < 316
+        {
+            return Err(invalid());
+        }
+        let end_of = |pos: usize, stride: usize, n: usize| {
+            stride
+                .checked_mul(n)
+                .and_then(|size| pos.checked_add(size))
+                .filter(|end| *end <= LIMIT)
+                .ok_or_else(invalid)
+        };
+        if end_of(sensors, sensor_size, count)? > readings {
+            return Err(invalid());
+        }
+        let len = end_of(readings, reading_size, total)?;
+        Ok(Self {
+            sensors,
+            sensor_size,
+            count,
+            readings,
+            reading_size,
+            total,
+            len,
+        })
+    }
+}
+
+fn string(b: &[u8]) -> String {
+    String::from_utf8_lossy(b.split(|&v| v == 0).next().unwrap_or_default())
+        .trim()
+        .to_owned()
+}
+
+fn decode(b: &[u8], now: u64) -> io::Result<Snapshot> {
+    let l = Layout::parse(b)?;
+    if l.len > b.len() {
+        return Err(invalid());
+    }
+    let poll = u64::from_le_bytes(b[12..20].try_into().unwrap());
+    let timeout = if u32_at(b, 8) >= 1 && l.sensors >= 48 {
+        (u32_at(b, 44) as u64 * 3 / 1000).clamp(15, 120)
+    } else {
+        15
+    };
+    if now.abs_diff(poll) > timeout {
+        return Err(invalid());
+    }
+
+    // HWiNFO splits a given CPU's package metrics, clocks and total load
+    // across several groups. Join by the original CPU/GPU number only.
+    let mut devices = Vec::<Device>::new();
+    let mut groups = Vec::with_capacity(l.count);
+    let mut indices = std::collections::BTreeMap::new();
+    for i in 0..l.count {
+        let at = l.sensors + i * l.sensor_size;
+        let name = string(&b[at + 8..at + 136]);
+        let prefix = name.split_once(']').map(|(p, _)| p).unwrap_or(&name);
+        let kind = if prefix.starts_with("CPU [#") || prefix == "CPU" {
+            "Cpu"
+        } else if prefix.starts_with("GPU [#") || prefix == "GPU" {
+            "Gpu"
+        } else {
+            "Motherboard"
+        };
+        let key = if kind == "Motherboard" {
+            format!("mb{i}")
+        } else {
+            prefix.to_string()
+        };
+        let index = *indices.entry(key).or_insert_with(|| {
+            devices.push(Device {
+                kind: kind.into(),
+                name,
+                readings: vec![],
+            });
+            devices.len() - 1
+        });
+        groups.push(index);
+    }
+    for i in 0..l.total {
+        let at = l.readings + i * l.reading_size;
+        let row = &b[at..at + 316];
+        let Some(&index) = groups.get(u32_at(row, 4)) else {
+            return Err(invalid());
+        };
+        let device = &mut devices[index];
+        let kind = match u32_at(row, 0) {
+            1 => "Temperature",
+            3 => "Fan",
+            5 => "Power",
+            6 => "Clock",
+            7 => "Load",
+            _ => continue,
+        };
+        if device.kind == "Motherboard" && kind != "Fan" {
+            continue;
+        }
+        // The original English fields are stable even when the user has renamed
+        // sensors in a localized UI. Value is the first double, not min/max/avg.
+        let label = string(&row[12..140]);
+        let unit = string(&row[268..284]).to_ascii_lowercase();
+        let value = f64::from_le_bytes(row[284..292].try_into().unwrap());
+        let value = match (kind, unit.as_str()) {
+            ("Temperature", u) if u.ends_with('f') => (value - 32.0) / 1.8,
+            ("Temperature", u) if u.ends_with('c') => value,
+            ("Power", "w") | ("Load", "%") | ("Clock", "mhz") | ("Fan", "rpm") => value,
+            ("Power", "mw") => value / 1000.,
+            ("Clock", "ghz") => value * 1000.,
+            _ => continue,
+        };
+        if value.is_finite() {
+            device.readings.push((kind.to_string(), label, value));
+        }
+    }
+    Ok(snapshot(&devices))
+}
+
+// A read-only view is kept only while copying. Reopening on the next tick
+// lets the producer resize or remove the mapping on stop / sensors change.
+fn copy(file: &OwnedHandle, len: usize) -> io::Result<Vec<u8>> {
+    unsafe {
+        let view = MapViewOfFile(file.as_raw_handle(), FILE_MAP_READ, 0, 0, len);
+        if view.Value.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let mut bytes = vec![0u8; len];
+        std::ptr::copy_nonoverlapping(view.Value.cast::<u8>(), bytes.as_mut_ptr(), len);
+        UnmapViewOfFile(view);
+        Ok(bytes)
+    }
+}
+
+struct Guard(OwnedHandle);
+impl Drop for Guard {
+    fn drop(&mut self) {
+        unsafe {
+            ReleaseMutex(self.0.as_raw_handle());
+        }
+    }
+}
+fn read_map(name: &str, mutex: &str) -> io::Result<Vec<u8>> {
+    let file = unsafe {
+        let h = OpenFileMappingW(FILE_MAP_READ, 0, wide(name).as_ptr());
+        if h.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        OwnedHandle::from_raw_handle(h)
+    };
+    let _guard = unsafe {
+        let raw = OpenMutexW(
+            SYNCHRONIZATION_SYNCHRONIZE | MUTEX_MODIFY_STATE,
+            0,
+            wide(mutex).as_ptr(),
+        );
+        if raw.is_null() {
+            let e = io::Error::last_os_error();
+            if e.raw_os_error() != Some(ERROR_FILE_NOT_FOUND as i32) {
+                return Err(e);
+            }
+            None
+        } else {
+            let h = OwnedHandle::from_raw_handle(raw);
+            match WaitForSingleObject(raw, 100) {
+                WAIT_OBJECT_0 | WAIT_ABANDONED => Some(Guard(h)),
+                _ => return Err(io::Error::other("HWiNFO 正忙")),
+            }
+        }
+    };
+    let header = copy(&file, HEADER)?;
+    let l = Layout::parse(&header)?;
+    let bytes = copy(&file, l.len)?;
+    if bytes[..HEADER] != header[..] || copy(&file, HEADER)? != header {
+        return Err(invalid());
+    }
+    Ok(bytes)
+}
+
+pub(super) fn read() -> io::Result<Snapshot> {
+    for prefix in [r"Global\", r"Local\"] {
+        match read_map(
+            &format!("{prefix}HWiNFO_SENS_SM2"),
+            &format!("{prefix}HWiNFO_SM2_MUTEX"),
+        ) {
+            Ok(bytes) => {
+                return decode(
+                    &bytes,
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs(),
+                );
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "请运行 HWiNFO 并开启共享内存",
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn put(b: &mut [u8], at: usize, s: &str) {
+        b[at..at + s.len()].copy_from_slice(s.as_bytes());
+    }
+    fn word(b: &mut [u8], at: usize, n: usize) {
+        b[at..at + 4].copy_from_slice(&(n as u32).to_le_bytes());
+    }
+    fn fixture() -> Vec<u8> {
+        let groups = [
+            "CPU [#0]: Ryzen 9",
+            "CPU [#0]: Ryzen 9: Enhanced",
+            "MSI B850",
+            "GPU [#0]: NVIDIA RTX",
+        ];
+        let rows = [
+            (0, 7, "Total CPU Usage", "%", 2f64),
+            (0, 6, "Core 0 Clock", "MHz", 5030.),
+            (1, 1, "CPU (Tctl/Tdie)", "°F", 111.2),
+            (1, 5, "CPU Package Power", "W", 36.),
+            (2, 3, "CPU", "RPM", 1105.),
+            (3, 1, "GPU Temperature", "°C", 50.),
+            (3, 6, "GPU Clock", "MHz", 2670.),
+            (3, 5, "GPU Power", "W", 28.),
+            (3, 7, "GPU Core Load", "%", 3.),
+        ];
+        let start = 48 + 392 * groups.len();
+        let mut b = vec![0u8; start + 460 * rows.len()];
+        put(&mut b, 0, "SiWH");
+        for (at, n) in [
+            (4, 2),
+            (8, 1),
+            (12, 1000),
+            (20, 48),
+            (24, 392),
+            (28, groups.len()),
+            (32, start),
+            (36, 460),
+            (40, rows.len()),
+            (44, 2000),
+        ] {
+            word(&mut b, at, n);
+        }
+        for (i, g) in groups.iter().enumerate() {
+            put(&mut b, 48 + i * 392 + 8, g);
+        }
+        for (i, (g, k, label, unit, v)) in rows.iter().enumerate() {
+            let at = start + 460 * i;
+            word(&mut b, at, *k);
+            word(&mut b, at + 4, *g);
+            put(&mut b, at + 12, label);
+            put(&mut b, at + 140, "user alias");
+            put(&mut b, at + 268, unit);
+            b[at + 284..at + 292].copy_from_slice(&v.to_le_bytes());
+        }
+        b
+    }
+    #[test]
+    fn decodes_extended_records_and_combines_cpu_groups() {
+        let s = decode(&fixture(), 1001).unwrap();
+        let cpu = s.cpu.unwrap();
+        assert_eq!(
+            (cpu.temp_c, cpu.watts, cpu.usage, cpu.mhz),
+            (44., 36, 2, 5030)
+        );
+        assert_eq!(s.fans["CPU"], 1105);
+        assert_eq!(s.gpu.unwrap().mhz, 2670);
+    }
+    #[test]
+    fn reads_private_windows_mapping_then_releases_all_handles() {
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        let name = format!(r"Local\CH270-{}-fixture", std::process::id());
+        let mutex = format!("{name}-mutex");
+        let b = fixture();
+        unsafe {
+            let raw = CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                std::ptr::null(),
+                PAGE_READWRITE,
+                0,
+                b.len() as u32,
+                wide(&name).as_ptr(),
+            );
+            assert!(!raw.is_null());
+            let file = OwnedHandle::from_raw_handle(raw);
+            let raw_lock = CreateMutexW(std::ptr::null(), 0, wide(&mutex).as_ptr());
+            assert!(!raw_lock.is_null());
+            let _lock = OwnedHandle::from_raw_handle(raw_lock);
+            let view = MapViewOfFile(file.as_raw_handle(), FILE_MAP_WRITE, 0, 0, b.len());
+            assert!(!view.Value.is_null());
+            std::ptr::copy_nonoverlapping(b.as_ptr(), view.Value.cast::<u8>(), b.len());
+            UnmapViewOfFile(view);
+            let data = read_map(&name, &mutex).unwrap();
+            assert_eq!(decode(&data, 1000).unwrap().fans["CPU"], 1105);
+        }
+        assert_eq!(
+            read_map(&name, &mutex).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+    #[test]
+    fn rejects_stale_wrong_signature_bad_indices_and_short_records() {
+        let b = fixture();
+        assert!(decode(&b, 1030).is_err());
+        for n in [0, 43, 44, b.len() - 1] {
+            assert!(decode(&b[..n], 1000).is_err());
+        }
+        for (at, n) in [
+            (0, 0),
+            (24, 0),
+            (28, u32::MAX as usize),
+            (32, 45),
+            (36, 315),
+            (40, 99999),
+            (48 + 392 * 4 + 4, 4),
+        ] {
+            let mut bad = b.clone();
+            word(&mut bad, at, n);
+            assert!(decode(&bad, 1000).is_err());
+        }
+    }
+}

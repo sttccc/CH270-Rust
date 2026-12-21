@@ -1,0 +1,65 @@
+[
+  {
+    "id": "BlackSharp.Core",
+    "version": "1.2.0",
+    "cache": "blacksharp.core-1.2.0.zip",
+    "item": "lib/net472/BlackSharp.Core.dll",
+    "sha256": "6D53D6FA58A6CD9A1F7BA843E4B3EB6B9D72033044FD9E31C54E377744CE299B"
+  },
+  {
+    "id": "DiskInfoToolkit",
+    "version": "2.2.0",
+    "cache": "diskinfotoolkit-2.2.0.zip",
+    "item": "lib/net472/DiskInfoToolkit.dll",
+    "sha256": "5C1BA6B2AFEBA986A8C34B6F973AA2672455503E928DA6EA3065AC2FDD24BF2A"
+  },
+  {
+    "id": "RAMSPDToolkit-NDD",
+    "version": "1.6.1",
+    "cache": "ramspdtoolkit-ndd-1.6.1.zip",
+    "item": "lib/net472/RAMSPDToolkit-NDD.dll",
+    "sha256": "432FADD5EBE21A64A70BEDF4C7A058D519203D02149DE1BBF76B1C1E3C6475F6"
+  },
+  {
+    "id": "System.Buffers",
+    "version": "4.6.1",
+    "cache": "system.buffers.zip",
+    "item": "lib/net462/System.Buffers.dll",
+    "sha256": "B00451E91D016FBEC091AD1E361F3A7015E1D91D4047F7E48A74455B2A673D79"
+  },
+  {
+    "id": "System.Memory",
+    "version": "4.6.3",
+    "cache": "system.memory.zip",
+    "item": "lib/net462/System.Memory.dll",
+    "sha256": "26078AEB758C9AE985E8BF851F973026061DA6A5EB4837204D0C2D2204C72955"
+  },
+  {
+    "id": "System.Numerics.Vectors",
+    "version": "4.6.1",
+    "cache": "system.numerics.vectors.zip",
+    "item": "lib/net462/System.Numerics.Vectors.dll",
+    "sha256": "2BC500A86DCB02F2032D6D877F9E2D6E9E4A79080E57239B4198679D4031F2C7"
+  },
+  {
+    "id": "System.Runtime.CompilerServices.Unsafe",
+    "version": "6.1.2",
+    "cache": "system.runtime.compilerservices.unsafe.zip",
+    "item": "lib/net462/System.Runtime.CompilerServices.Unsafe.dll",
+    "sha256": "5F6A7F53AF3465F92BEB6DA873EBE0E496206C313313B98BADEE4355A6B25937"
+  },
+  {
+    "id": "HidSharp",
+    "version": "2.6.4",
+    "cache": "hidsharp.zip",
+    "item": "lib/net35/HidSharp.dll",
+    "sha256": "CF55D4B4D7B42DC1D8496B7B592BA00D1ECD48A70BC07BD8DABD3E9976D108E7"
+  },
+  {
+    "id": "LibreHardwareMonitorLib",
+    "version": "0.9.7-pre746",
+    "cache": "candidate-0.9.7-pre746.zip",
+    "item": "runtimes/win-x64/lib/net472/LibreHardwareMonitorLib.dll",
+    "sha256": "DA07B8CBD6BFE68B19D0D919BC754360F47AD0174E3AF98DB5A1212777A0ABFB"
+  }
+]

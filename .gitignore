@@ -1,0 +1,13 @@
+/target/
+/.cargo-local/
+/.work/
+/dist/
+/CH270-Rust-v*-Windows-x64.zip
+/CH270-Rust-v*-Windows-x64.zip.sha256
+ch270-report-*.txt
+settings.json
+.env
+.env.*
+*.pdb
+*.log
+/.vs/

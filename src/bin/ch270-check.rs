@@ -1,0 +1,159 @@
+//! With no arguments this tool never opens the HID device for writing.
+use ch270::{
+    display::{self, Frame, Screen},
+    model::{Metrics, Mode, Page, Settings, Snapshot, Source},
+    sensors::Sensors,
+    win,
+};
+use std::{
+    env,
+    fs::File,
+    io::{self, Write},
+    thread,
+    time::{Duration, Instant},
+};
+
+const HELP: &str = "ch270-check.exe [--source auto|pawnio|hwinfo|deepcool] [--mode cpu|gpu] [--samples 1..60] [--report] [--test]";
+
+fn main() -> io::Result<()> {
+    let mut args = env::args().skip(1);
+    let mut s = Settings::load()?;
+    let mut test = false;
+    let mut report = false;
+    let mut count = 1;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--test" => test = true,
+            "--report" => report = true,
+            "--mode" => {
+                s.mode = match args.next().as_deref() {
+                    Some("cpu") => Mode::Cpu,
+                    Some("gpu") => Mode::Gpu,
+                    _ => return Err(io::Error::other(HELP)),
+                }
+            }
+            "--samples" => {
+                count = args
+                    .next()
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .filter(|v| (1..=60).contains(v))
+                    .ok_or_else(|| io::Error::other(HELP))?
+            }
+            "--source" => {
+                s.source = match args.next().as_deref() {
+                    Some("auto") => Source::Auto,
+                    Some("pawnio") => Source::PawnIo,
+                    Some("hwinfo") => Source::Hwinfo,
+                    Some("deepcool") => Source::DeepCool,
+                    _ => return Err(io::Error::other(HELP)),
+                }
+            }
+            "--help" => {
+                println!("{HELP}");
+                return Ok(());
+            }
+            _ => return Err(io::Error::other(HELP)),
+        }
+    }
+    let mut log: Box<dyn Write> = if report {
+        let name = format!("ch270-report-{}.txt", std::process::id());
+        let file = File::create_new(&name)?;
+        println!("Report: {name}");
+        Box::new(file)
+    } else {
+        Box::new(io::stdout())
+    };
+    let result = check(&s, test, count, report, &mut log);
+    if let Err(e) = &result {
+        writeln!(log, "Error: {e}")?;
+    }
+    result
+}
+
+fn check(
+    s: &Settings,
+    test: bool,
+    count: u32,
+    report: bool,
+    log: &mut dyn Write,
+) -> io::Result<()> {
+    let vendor = win::vendor_running()?;
+    writeln!(
+        log,
+        "CH270 {} | DeepCool.exe running = {vendor}  |  write test = {test}",
+        env!("CARGO_PKG_VERSION")
+    )?;
+    let probe = display::probe();
+    writeln!(log, "PID={} admin={}", std::process::id(), win::elevated())?;
+    writeln!(log, "USB 3633:0016  {probe:?}")?;
+    writeln!(log, "Settings  {s:?}")?;
+    let mut sensors = Sensors::default();
+    for i in 1..=count {
+        if i > 1 {
+            thread::sleep(Duration::from_secs(1));
+        }
+        let mut details = String::new();
+        let result = sensors.sample_with_details(s, (report && i == 1).then_some(&mut details));
+        if !details.is_empty() {
+            write!(log, "{details}")?;
+        }
+        let sample = match result {
+            Ok(sample) => sample,
+            Err(err) if i < count && !test => {
+                writeln!(log, "#{i} Error: {err}")?;
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        writeln!(log, "#{i} {}  {:?}", sample.active.label(), sample.snapshot)?;
+        if let Some(note) = sample.note {
+            writeln!(log, "Fallback: {note}")?;
+        }
+        let page = Page::select(s, &sample.snapshot);
+        let preview = Frame::encode(page, s, &sample.snapshot);
+        writeln!(log, "Preview {page:?}  {:02X?}", preview.bytes())?;
+        log.flush()?;
+    }
+    if !test {
+        return Ok(());
+    }
+    probe?;
+    let _guard = win::instance_lock()?;
+    if vendor {
+        return Err(io::Error::other("请先从托盘退出原厂 DeepCool"));
+    }
+    let mut screen = Screen::connect()?;
+    // Fixed, known readings make it possible to compare the physical digits
+    // without chasing moving temperatures, clocks, and RPM samples.
+    let fixture = Snapshot {
+        cpu: Some(Metrics {
+            temp_c: 44.0,
+            watts: 36,
+            usage: 2,
+            mhz: 5030,
+        }),
+        fans: [("CPU".to_string(), 1105)].into(),
+        ..Snapshot::default()
+    };
+    let frame = Frame::encode(Page::CpuFan, &Settings::default(), &fixture);
+    println!(
+        "20 s display check (fixed values, not sensor readings): 44 C | 36 W | 2 % | 1105 RPM"
+    );
+    println!("Test frame: {:02X?}", frame.bytes());
+    let start = Instant::now();
+    for t in 0..20 {
+        screen.send(&frame)?;
+        thread::sleep(Duration::from_secs(t + 1).saturating_sub(start.elapsed()));
+    }
+    let snap = match sensors.sample(s) {
+        Ok(current) => current.snapshot,
+        Err(err) => {
+            screen.send(&Frame::off())?;
+            return Err(err);
+        }
+    };
+    let restored = Page::select(s, &snap);
+    screen.send(&Frame::encode(restored, s, &snap))?;
+    println!("20 fixed frames written. Restored {restored:?} with fresh data.");
+    Ok(())
+}
