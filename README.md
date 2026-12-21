@@ -1,6 +1,6 @@
 # CH270 Rust
 
-[下载 v0.3.1 测试版 · Windows x64](https://github.com/sttccc/CH270-Rust/releases/download/v0.3.1/CH270-Rust-v0.3.1-Windows-x64.zip) · [所有版本](https://github.com/sttccc/CH270-Rust/releases) · [反馈兼容性](https://github.com/sttccc/CH270-Rust/issues/new/choose) · [English](#english)
+[下载 v0.3.1 测试版 · Windows x64](https://github.com/sttccc/CH270-Rust/releases/download/v0.3.1/CH270-Rust-v0.3.1-Windows-x64.zip) · [开发历程](#开发历程) · [所有版本](https://github.com/sttccc/CH270-Rust/releases) · [反馈兼容性](https://github.com/sttccc/CH270-Rust/issues/new/choose) · [English](#english)
 
 CH270 Rust 是九州风神 **CH270 DIGITAL** 机箱数显底座的非官方 Windows 控制软件。它通过 USB HID 每秒刷新一次读数。CPU 第四栏可以固定显示风扇转速或主频，两个选项之间只会手动切换。
 
@@ -20,6 +20,15 @@ CH270 Rust 是九州风神 **CH270 DIGITAL** 机箱数显底座的非官方 Wind
 | 已验证配置 | Ryzen 9 9950X、RTX 5060 Ti、Nuvoton NCT6687D-R 风扇接口、PawnIO 2.2.0 |
 
 本版本已在实体底座核对 CPU 页四项读数。HWiNFO 读取器通过了模拟共享内存测试，仍需要更多实机反馈。
+
+## 开发历程
+
+| 版本 | 实测与改进 |
+| --- | --- |
+| v0.1.0 · 原型 | 通过原厂服务获取读数，用 USB HID 驱动底座。首次实测发现占用率正确，温度、功耗和转速却与窗口不符。 |
+| [v0.2.0 · 历史测试版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.2.0) | 修正多字节数值的发送顺序，取消转速与频率轮播。用固定值连续测试 20 秒，实体屏正确显示 44 °C、36 W、2% 和 1105 RPM。此版仍需原厂服务。[查看当时的源码和界面](https://github.com/sttccc/CH270-Rust/tree/v0.2.0) |
+| v0.3.0 · 内测 | 加入 PawnIO 和 HWiNFO 两种独立采集方式。实测发现，即使以管理员身份运行，部分硬件仍无法通过 PawnIO 取得完整读数。 |
+| [v0.3.1 · 推荐测试版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.3.1) | 更新 PawnIO 采集模块，增加权限标识、管理员重启和逐项诊断。在已验证的硬件上，CPU 页四项实时读数均已恢复。 |
 
 ## 开始使用
 
