@@ -1,0 +1,143 @@
+use super::*;
+use windows_sys::Win32::UI::Shell::*;
+
+fn icon(hwnd: HWND) -> NOTIFYICONDATAW {
+    unsafe {
+        NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uCallbackMessage: TRAY,
+            hIcon: LoadIconW(GetModuleHandleW(null()), 1 as PCWSTR),
+            ..Default::default()
+        }
+    }
+}
+
+pub(super) fn update(hwnd: HWND, create: bool) {
+    let (tip, add, changed) = with_app(|a| {
+        let text = format!(
+            "CH270 DIGITAL · {}\n{}",
+            a.settings.mode.label(),
+            a.hint().1
+        );
+        let changed = text != a.last_tip;
+        (text, create || !a.tray_ok, changed)
+    });
+    if !changed && !add {
+        return;
+    }
+    let mut data = icon(hwnd);
+    for (cell, ch) in data.szTip[..127].iter_mut().zip(tip.encode_utf16()) {
+        *cell = ch;
+    }
+    let ok = unsafe { Shell_NotifyIconW(if add { NIM_ADD } else { NIM_MODIFY }, &data) != 0 };
+    change_app(|a| {
+        a.tray_ok = ok;
+        a.last_tip = tip;
+    });
+}
+
+pub(super) fn remove(hwnd: HWND) {
+    unsafe {
+        Shell_NotifyIconW(NIM_DELETE, &icon(hwnd));
+    }
+}
+
+struct Menu(HMENU);
+
+impl Menu {
+    fn new() -> Self {
+        Self(unsafe { CreatePopupMenu() })
+    }
+    fn add(&self, id: usize, label: &str, checked: bool) {
+        let flags = if checked {
+            MF_STRING | MF_CHECKED
+        } else {
+            MF_STRING
+        };
+        let label = wide(&label.replace('&', "&&"));
+        unsafe {
+            AppendMenuW(self.0, flags, id, label.as_ptr());
+        }
+    }
+    fn separate(&self) {
+        unsafe {
+            AppendMenuW(self.0, MF_SEPARATOR, 0, null());
+        }
+    }
+    fn pick(&self, hwnd: HWND, x: i32, y: i32) -> Option<usize> {
+        unsafe {
+            SetForegroundWindow(hwnd);
+            let id = TrackPopupMenu(
+                self.0,
+                TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
+                x,
+                y,
+                0,
+                hwnd,
+                null(),
+            );
+            PostMessageW(hwnd, WM_NULL, 0, 0);
+            (id > 0).then_some(id as usize)
+        }
+    }
+}
+impl Drop for Menu {
+    fn drop(&mut self) {
+        unsafe {
+            DestroyMenu(self.0);
+        }
+    }
+}
+
+pub(super) fn context(hwnd: HWND) -> Option<usize> {
+    let menu = Menu::new();
+    menu.add(SHOW, "打开数显设置", false);
+    menu.separate();
+    with_app(|a| {
+        menu.add(POWER, "开启底座显示", a.settings.enabled);
+        for (id, label) in [
+            (CPU, "CPU · 处理器"),
+            (GPU, "GPU · 显卡"),
+            (PSU, "PSU · 电源"),
+        ] {
+            menu.add(id, label, a.selected(id));
+        }
+        if a.settings.mode == Mode::Cpu {
+            menu.separate();
+            menu.add(RPM, "第四栏 · 转速", a.selected(RPM));
+            menu.add(CLOCK_OR_POWER, "第四栏 · 频率", a.selected(CLOCK_OR_POWER));
+        }
+    });
+    menu.separate();
+    menu.add(QUIT, "退出程序", false);
+    let mut pos = POINT::default();
+    unsafe {
+        GetCursorPos(&mut pos);
+    }
+    menu.pick(hwnd, pos.x, pos.y)
+}
+
+pub(super) fn choose_fan(hwnd: HWND) -> Option<String> {
+    let menu = Menu::new();
+    let names = with_app(|a| {
+        let mut names = Vec::new();
+        for (name, rpm) in &a.status.snapshot.fans {
+            names.push(name.clone());
+            menu.add(
+                names.len(),
+                &format!("{name}     {rpm} RPM"),
+                name == &a.settings.fan,
+            );
+        }
+        names
+    });
+    let mut rect = RECT::default();
+    unsafe {
+        GetWindowRect(GetDlgItem(hwnd, FAN as i32), &mut rect);
+    }
+    let id = menu.pick(hwnd, rect.left, rect.bottom)?;
+    names.get(id - 1).cloned()
+}

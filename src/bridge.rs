@@ -1,0 +1,186 @@
+//! Read-only client of the locally installed JZFS Sensor Bridge v2.
+//! Pull snapshots on demand. No SET_GPU, fan service, or persistent subscription.
+use crate::{
+    model::{Metrics, Snapshot},
+    win::Port,
+};
+use serde_json::Value;
+use std::{
+    fs::OpenOptions,
+    io::{self, Read, Write},
+    os::windows::fs::OpenOptionsExt,
+};
+use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OVERLAPPED, SECURITY_IDENTIFICATION};
+
+const PIPE: &str = r"\\.\pipe\jzfs_sensor_bridge_v2";
+const MAX_BODY: usize = 1024 * 1024;
+const HELLO: &str = "HELLO";
+const SNAPSHOT: &str = "GET_SENSOR_SNAPSHOT";
+
+fn bad(msg: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, msg)
+}
+
+fn frame(kind: u8, seq: u32, payload: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(20 + payload.len());
+    bytes.extend_from_slice(b"DCS2");
+    bytes.extend([2, kind, 0, 0]);
+    bytes.extend((payload.len() as u32).to_le_bytes());
+    bytes.extend(seq.to_le_bytes());
+    bytes.extend(crc32fast::hash(payload).to_le_bytes());
+    bytes.extend(payload);
+    bytes
+}
+
+fn response(reader: &mut impl Read, expected_seq: u32, op: &str) -> io::Result<Value> {
+    let mut header = [0u8; 20];
+    reader.read_exact(&mut header)?;
+    let word = |i| u32::from_le_bytes(header[i..i + 4].try_into().unwrap());
+    let size = word(8) as usize;
+    if &header[..8] != b"DCS2\x02\x02\0\0" || size > MAX_BODY || word(12) != expected_seq {
+        return Err(bad("传感器响应头无效"));
+    }
+    let mut payload = vec![0; size];
+    reader.read_exact(&mut payload)?;
+    if crc32fast::hash(&payload) != word(16) {
+        return Err(bad("传感器响应校验失败"));
+    }
+    let mut reply: Value = serde_json::from_slice(&payload)?;
+    if reply["op"] != op || reply["ok"] != true || reply["body"].is_null() {
+        return Err(bad("传感器服务暂时没有可用数据"));
+    }
+    Ok(reply["body"].take())
+}
+
+fn parse(body: &Value) -> io::Result<Snapshot> {
+    let metric = |name: &str| body[name]["Value"].as_f64().filter(|x| x.is_finite());
+    let group = |names: [&str; 4]| -> Option<Metrics> {
+        let temp_c = metric(names[0])?;
+        if !(-80.0..=250.0).contains(&temp_c) {
+            return None;
+        }
+        Some(Metrics {
+            temp_c: temp_c as f32,
+            watts: metric(names[1])?.clamp(0.0, 9999.0) as u16,
+            usage: metric(names[2])?.clamp(0.0, 100.0) as u8,
+            mhz: metric(names[3])?.clamp(0.0, 9999.0) as u16,
+        })
+    };
+    let cpu = group(["CPU Temperature", "CPU Power", "CPU Usage", "CPU Clock"]);
+    let gpu = group(["Gpu temperature", "Gpu power", "Gpu usage", "Gpu clock"]);
+    if cpu.is_none() && gpu.is_none() {
+        return Err(bad("没有完整的 CPU 或 GPU 读数"));
+    }
+    let fans = body["Fan list"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| {
+            let n = v.as_f64()?;
+            if k.is_empty()
+                || k.chars().count() > 100
+                || k.chars().any(char::is_control)
+                || !(0.0..=65535.0).contains(&n)
+            {
+                return None;
+            }
+            Some((k.clone(), n as u16))
+        })
+        .collect();
+    Ok(Snapshot { cpu, gpu, fans })
+}
+
+pub struct Bridge {
+    pipe: Port,
+    seq: u32,
+}
+impl Bridge {
+    pub fn connect() -> io::Result<Self> {
+        let f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .security_qos_flags(SECURITY_IDENTIFICATION)
+            .custom_flags(FILE_FLAG_OVERLAPPED)
+            .open(PIPE)?;
+        let mut conn = Self {
+            pipe: Port(f),
+            seq: 0,
+        };
+        let hello = conn.request(HELLO)?;
+        if hello["version"] != 2 || hello["server"] != "SensorBridge" {
+            return Err(bad("仅支持 SensorBridge v2"));
+        }
+        Ok(conn)
+    }
+
+    fn request(&mut self, op: &str) -> io::Result<Value> {
+        self.seq = self.seq.wrapping_add(1).max(1);
+        let body = serde_json::to_vec(&serde_json::json!({"op":op,"body":{}}))?;
+        self.pipe.write_all(&frame(1, self.seq, &body))?;
+        response(&mut self.pipe, self.seq, op)
+    }
+
+    pub fn snapshot(&mut self) -> io::Result<Snapshot> {
+        parse(&self.request(SNAPSHOT)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn accepts_real_hello_header() {
+        let data=br#"{"body":{"gitSha":"b1017708d6a1","productVersion":"2.0.0","server":"SensorBridge","version":2},"ok":true,"op":"HELLO"}"#;
+        let packet = frame(2, 1, data);
+        assert_eq!(
+            &packet[..20],
+            b"DCS2\x02\x02\0\0\x76\0\0\0\x01\0\0\0\xd7\x16\x97\xa8"
+        );
+        assert_eq!(
+            response(&mut packet.as_slice(), 1, HELLO).unwrap()["version"],
+            2
+        );
+    }
+
+    #[test]
+    fn rejects_corruption_mismatch_and_oversize() {
+        let frame = frame(2, 1, br#"{"ok":true,"op":"HELLO","body":{}}"#);
+        assert!(response(&mut frame.as_slice(), 2, HELLO).is_err());
+        assert!(response(&mut frame.as_slice(), 1, SNAPSHOT).is_err());
+        for i in [0, 5, 6, 11, 13, 16, 22] {
+            let mut packet = frame.clone();
+            packet[i] ^= 1;
+            assert!(response(&mut packet.as_slice(), 1, HELLO).is_err());
+        }
+        assert!(response(&mut &frame[..21], 1, HELLO).is_err());
+    }
+
+    #[test]
+    fn reads_vendor_metric_names_and_preserves_stopped_fan() {
+        let mut body = json!({
+            "CPU Temperature":{"Value":46.5}, "CPU Usage":{"Value":103.1},
+            "CPU Clock":{"Value":5675.0}, "CPU Power":{"Value":41.76},
+            "Gpu temperature":{"Value":50.25},"Gpu power":{"Value":29.254},
+            "Gpu usage":{"Value":2.0}, "Gpu clock":{"Value":2670.0},
+            "Fan list":{"CPU":1117.0,"System 1":0.0,"bad":-1}
+        });
+        let s = parse(&body).unwrap();
+        assert_eq!(
+            s.cpu,
+            Some(Metrics {
+                temp_c: 46.5,
+                watts: 41,
+                usage: 100,
+                mhz: 5675
+            })
+        );
+        assert_eq!(s.gpu.unwrap().mhz, 2670);
+        assert_eq!(s.fans.len(), 2);
+        assert_eq!(s.fans["System 1"], 0);
+        body["CPU Power"]["Value"] = Value::Null;
+        assert_eq!(parse(&body).unwrap().cpu, None);
+        assert!(parse(&json!({})).is_err());
+    }
+}
