@@ -1,7 +1,7 @@
 //! Read-only client of the locally installed JZFS Sensor Bridge v2.
 //! Pull snapshots on demand. No SET_GPU, fan service, or persistent subscription.
 use crate::{
-    model::{Metrics, Snapshot},
+    model::{Metrics, Snapshot, package_watts},
     win::Port,
 };
 use serde_json::Value;
@@ -61,7 +61,7 @@ fn parse(body: &Value) -> io::Result<Snapshot> {
         }
         Some(Metrics {
             temp_c: temp_c as f32,
-            watts: metric(names[1])?.clamp(0.0, 9999.0) as u16,
+            watts: package_watts(metric(names[1])?)?,
             usage: metric(names[2])?.clamp(0.0, 100.0) as u8,
             mhz: metric(names[3])?.clamp(0.0, 9999.0) as u16,
         })
@@ -157,6 +157,22 @@ mod tests {
         assert!(response(&mut &frame[..21], 1, HELLO).is_err());
     }
 
+    #[test]
+    fn discards_impossible_power_only_for_affected_device() {
+        let mut data = json!({
+            "CPU Temperature":{"Value":44}, "CPU Usage":{"Value":2},
+            "CPU Clock":{"Value":5030}, "CPU Power":{"Value":3157},
+            "Gpu temperature":{"Value":50.25},"Gpu power":{"Value":320.0},
+            "Gpu usage":{"Value":2.0}, "Gpu clock":{"Value":2670.0}
+        });
+        let snap = parse(&data).unwrap();
+        assert!(snap.cpu.is_none());
+        assert_eq!(snap.gpu.unwrap().watts, 320);
+        data["Gpu power"]["Value"] = json!(4096.0);
+        assert!(parse(&data).is_err());
+        data["CPU Power"]["Value"] = json!(36.9);
+        assert_eq!(parse(&data).unwrap().cpu.unwrap().watts, 36);
+    }
     #[test]
     fn reads_vendor_metric_names_and_preserves_stopped_fan() {
         let mut body = json!({

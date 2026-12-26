@@ -1,16 +1,21 @@
-﻿CH270 DIGITAL 数显底座 0.3.1 测试版  |  Windows x64
+﻿CH270 DIGITAL 数显底座 0.3.2 测试版  |  Windows x64
 
-只用 PawnIO 就能测试，无需安装 DeepCool 或 FanControl。
+使用 PawnIO 或 HWiNFO 即可独立运行，无需安装 DeepCool 或 FanControl。
 
-1. 完整解压 ZIP，保留 sensors 文件夹。已装 PawnIO 的电脑可跳过第 2 步。
-2. 从 https://pawnio.eu/ 安装标准签名版 PawnIO 驱动。
-3. 如果正在运行原厂 DeepCool，请从托盘退出原厂程序。
-4. 打开 ch270.exe，点击“以管理员身份重启”，在 Windows 提示中确认。也可右键直接以管理员身份运行。请核对顶部显示“管理员”。
-5. 在“传感器来源”点 PawnIO。状态栏会显示实际来源。默认固定显示 CPU 风扇转速。请核对温度、功耗、占用率、转速是否与底座一致。
-6. 可以手动切换 GPU、频率、温度单位和熄屏。右上角关闭窗口会收进托盘，点“退出程序”才会完全退出。
+1. 请完整解压 ZIP，保留 sensors 文件夹。从托盘退出旧版 CH270。
+2. 如果原厂 DeepCool 正在写屏，请先确认退出桌面程序不会影响调速，再从托盘退出。原厂传感器服务可以保留。
+3. 打开 ch270.exe。没有检测到采集来源时会显示“安装选项”。也可从主窗口或托盘手动打开。
+   PawnIO 标准签名版驱动 https://pawnio.eu/
+   DeepCool 原厂软件 https://global.deepcool.com/downloadpage/
+   软件只打开所选官网。安装后如需开机自动读取 PawnIO，按下一步设置。
+4. 选择“自动”或“PawnIO”，勾选“登录时自动启动”并确认管理员授权。升级旧版后请在新版本勾选一次。
+   看到“已启用管理员登录任务”后，下次登录会从 Program Files 自动启动，约 5 秒后连接。取消勾选可删除任务。
+   不需要自启动时，使用“以管理员身份重启”即可本次读取 CPU 和风扇。
+5. 默认固定显示 CPU 风扇转速。可手动切换 GPU、频率、温度单位和熄屏。右上角关闭窗口会收进托盘，点“退出程序”才会完全退出。
+6. 唤醒后会重新初始化采集。等待有效读数时屏幕可能短暂熄灭，恢复后自动刷新。
 
-已使用 HWiNFO64 的电脑也可以不装 PawnIO。运行 HWiNFO64 传感器监控，在设置里打开 Shared Memory Support，然后选 HWiNFO。
-若使用“自动”，程序按 PawnIO、HWiNFO、DeepCool 的顺序选择可用来源。要单独测试某个来源，请手动选它。
+使用 HWiNFO64 时请打开传感器监控，在设置里启用 Shared Memory Support，然后选 HWiNFO。
+若使用“自动”，程序按 PawnIO、HWiNFO、DeepCool 的顺序选择可用来源。
 
 如果没有转速，先检查 CPU 风扇接口。不同主板支持情况不同。PSU 页暂时没有真实电源数据。
 如有问题，请提供 CPU、主板和显卡型号、界面截图及底座照片。诊断命令和登录启动权限说明见 README.md。

@@ -127,9 +127,14 @@ impl Settings {
     }
     pub fn save(&self) -> io::Result<()> {
         let path = Self::path()?;
-        let tmp = path.with_extension("tmp");
+        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
         fs::create_dir_all(path.parent().unwrap())?;
-        fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        // The GUI can now be elevated at logon. Never truncate a pre-existing
+        // file or follow a link in the user's settings directory.
+        let data = serde_json::to_vec_pretty(self)?;
+        let mut file = fs::File::create_new(&tmp)?;
+        std::io::Write::write_all(&mut file, &data)?;
+        drop(file);
         fs::rename(tmp, path)
     }
 
@@ -155,6 +160,12 @@ pub struct Metrics {
     pub watts: u16,
     pub usage: u8,
     pub mhz: u16,
+}
+
+/// Sanity limit per package / board for this desktop display. A counter
+/// reset must invalidate the reading, never turn into a clipped wattage.
+pub(crate) fn package_watts(value: f64) -> Option<u16> {
+    (0.0..=1500.0).contains(&value).then_some(value as u16)
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]

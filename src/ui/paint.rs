@@ -322,12 +322,14 @@ impl Canvas {
         self.text((44, 451, 118, 37), "传感器来源", 14, true, INK, DT_LEFT);
         let footer = if a.preview {
             "预览模式下不修改登录启动项"
-        } else if a.other_autorun {
+        } else if a.startup.other {
             "另一份 CH270 已设置登录启动，勾选后改用当前程序"
-        } else if a.autorun && a.vendor_autorun {
+        } else if a.startup.enabled() && a.startup.vendor {
             "原厂也会自启，自动接管需在原厂关闭自启动"
-        } else if a.autorun && matches!(a.settings.source, Source::Auto | Source::PawnIo) {
-            "登录启动使用普通权限，读取 PawnIO 的 CPU 数据需以管理员身份运行"
+        } else if a.startup.login == Login::PawnIo {
+            "已启用管理员登录任务 · 登录后自动连接 PawnIO"
+        } else if a.startup.enabled() {
+            "普通权限启动 · 使用 PawnIO 时请重新选择采集来源"
         } else if a.tray_ok {
             "关闭窗口后，程序将在系统托盘继续运行"
         } else {
@@ -340,7 +342,7 @@ impl Canvas {
         let selected = app.selected(b.id);
         let dim = state & ODS_DISABLED != 0 || !app.enabled(b.id);
         let pressed = state & ODS_SELECTED != 0;
-        let base = if matches!(b.id, POWER | AUTO | QUIT | ADMIN) {
+        let base = if matches!(b.id, POWER | AUTO | QUIT | ADMIN | SETUP) {
             BACK
         } else {
             WHITE
@@ -403,7 +405,7 @@ impl Canvas {
                     DT_LEFT,
                 );
             }
-            QUIT => {
+            QUIT | SETUP => {
                 self.block(0, 0, b.w, b.h, 8, if pressed { GREEN } else { 0xd4dfe2 });
                 self.block(
                     1,

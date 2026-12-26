@@ -1,6 +1,6 @@
 [package]
 name = "ch270"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 default-run = "ch270"
 description = "Windows controller for the DeepCool CH270 DIGITAL base"
@@ -12,15 +12,24 @@ publish = false
 crc32fast = "1.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+windows = { version = "0.62", default-features = false, features = [
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_TaskScheduler",
+    "Win32_System_Variant",
+] }
 windows-sys = { version = "0.61", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Com",
     "Win32_System_IO",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",

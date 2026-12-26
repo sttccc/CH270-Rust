@@ -42,6 +42,9 @@ fn preview_updates_settings_without_writing() {
         }
     };
     wait_for(Page::CpuFan);
+    worker.resume();
+    wait_for(Page::CpuFan);
+    assert!(worker.status().snapshot.cpu.unwrap().watts <= 1500);
     // Keep watching through every former page duration, not just the first tick.
     for _ in 0..16 {
         thread::sleep(Duration::from_millis(500));

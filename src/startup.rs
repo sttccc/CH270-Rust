@@ -1,5 +1,9 @@
-//! Only access the current user's Run settings. Never edit the DeepCool entry.
+//! Keep one login mechanism per user. Never edit the DeepCool entry.
+mod runtime;
+mod task;
+use crate::model::Source;
 use std::{env, io, os::windows::ffi::OsStrExt, ptr::null_mut};
+pub use task::{start_registered, user_sid};
 use windows_sys::{
     Win32::{Foundation::*, System::Registry::*},
     core::{PCWSTR, w},
@@ -49,17 +53,62 @@ fn entry(value: PCWSTR) -> Option<Vec<u16>> {
         Some(data)
     }
 }
-pub fn enabled() -> bool {
-    command().is_ok_and(|cmd| entry(NAME).as_ref() == Some(&cmd))
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Login {
+    #[default]
+    Off,
+    Standard,
+    PawnIo,
 }
-pub fn other_copy_enabled() -> bool {
-    entry(NAME).is_some() && !enabled()
+
+#[derive(Default, Clone, Copy)]
+pub struct State {
+    pub login: Login,
+    pub other: bool,
+    pub vendor: bool,
 }
+
+impl State {
+    pub fn enabled(self) -> bool {
+        self.login != Login::Off
+    }
+}
+
+pub fn preferred(source: Source, installed: bool) -> Login {
+    if installed && matches!(source, Source::PawnIo | Source::Auto) {
+        Login::PawnIo
+    } else {
+        Login::Standard
+    }
+}
+
+pub fn state() -> State {
+    let found = entry(NAME);
+    let current = command().is_ok_and(|cmd| found.as_ref() == Some(&cmd));
+    let task = task::state().unwrap_or(task::State::None);
+    let login = if task == task::State::Current {
+        Login::PawnIo
+    } else if current {
+        Login::Standard
+    } else {
+        Login::Off
+    };
+    State {
+        login,
+        other: (found.is_some() && !current) || task == task::State::Other,
+        vendor: vendor_enabled(),
+    }
+}
+
+pub fn needs_admin(next: Login) -> io::Result<bool> {
+    Ok(next == Login::PawnIo || task::state()? != task::State::None)
+}
+
 pub fn vendor_enabled() -> bool {
     entry(w!("DeepCool")).is_some()
 }
 
-pub fn set(enable: bool) -> io::Result<()> {
+fn set_run(enable: bool) -> io::Result<()> {
     let code = if enable {
         let entry = command()?;
         unsafe {
@@ -79,5 +128,47 @@ pub fn set(enable: bool) -> io::Result<()> {
         Ok(())
     } else {
         Err(io::Error::from_raw_os_error(code as i32))
+    }
+}
+
+pub fn set(next: Login) -> io::Result<()> {
+    let privileged = needs_admin(next)?;
+    if privileged && !crate::win::elevated() {
+        return Err(io::Error::other("更改 PawnIO 登录启动需要管理员授权"));
+    }
+    if next == Login::PawnIo {
+        // Keep the working Run entry until Windows confirms the new task.
+        task::enable()?;
+        if task::state()? != task::State::Current {
+            return Err(io::Error::other("无法确认管理员登录任务，已保留原启动项"));
+        }
+        set_run(false)?;
+    } else {
+        set_run(next == Login::Standard)?;
+        if privileged {
+            task::disable()?;
+        }
+    }
+    if state().login != next {
+        return Err(io::Error::other(
+            "无法确认登录启动状态，请检查 Windows 任务计划程序",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn elevate_only_for_active_pawnio_installations() {
+        for source in [Source::Auto, Source::PawnIo] {
+            assert_eq!(preferred(source, true), Login::PawnIo);
+            assert_eq!(preferred(source, false), Login::Standard);
+        }
+        for source in [Source::Hwinfo, Source::DeepCool] {
+            assert_eq!(preferred(source, true), Login::Standard);
+        }
     }
 }

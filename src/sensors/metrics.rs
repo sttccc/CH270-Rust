@@ -1,5 +1,5 @@
 //! Translate original sensor labels, never display aliases or historical peaks.
-use crate::model::{Metrics, Snapshot};
+use crate::model::{Metrics, Snapshot, package_watts};
 use serde::Deserialize;
 
 #[derive(Default, Deserialize)]
@@ -130,7 +130,6 @@ impl Device {
         // When driver access is denied some LHM backends return all-zero counters.
         // Zero load and a stopped fan, on the other hand, are valid readings.
         if !(-50.0..=150.0).contains(&temp)
-            || !(0.0..=9999.0).contains(&watts)
             || !(0.0..=9999.0).contains(&clock)
             || usage < 0.0
             || (cpu && (temp == 0.0 || watts == 0.0))
@@ -140,7 +139,7 @@ impl Device {
         }
         Some(Metrics {
             temp_c: temp as f32,
-            watts: watts as u16,
+            watts: package_watts(watts)?,
             usage: usage.min(100.0) as u8,
             mhz: clock as u16,
         })
@@ -226,6 +225,22 @@ pub(super) fn snapshot(devices: &[Device]) -> Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn invalid_package_delta_is_not_shown_or_clamped_and_next_sample_recovers() {
+        let mut cpu: Device = serde_json::from_str(
+            r#"{"kind":"Cpu","name":"Ryzen","readings":[
+            ["Power","Package",3299.75],["Temperature","CPU Package",48],["Load","CPU Total",2]
+        ]}"#,
+        )
+        .unwrap();
+        for bad in [3299.75, 9999., -1., f64::NAN, f64::INFINITY] {
+            cpu.readings[0].2 = bad;
+            assert!(snapshot(std::slice::from_ref(&cpu)).cpu.is_none());
+        }
+        cpu.readings[0].2 = 47.91;
+        assert_eq!(snapshot(&[cpu]).cpu.unwrap().watts, 47);
+    }
+
     #[test]
     fn ryzen_and_nuvoton_sample_encodes_the_observed_fan_frame() {
         use crate::{

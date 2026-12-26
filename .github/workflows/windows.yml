@@ -56,6 +56,11 @@ jobs:
           foreach ($file in $files) {
             if (!(Test-Path -LiteralPath (Join-Path $root $file) -PathType Leaf)) { throw "Missing $file" }
           }
+          $program = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Join-Path $root 'ch270.exe')))
+          foreach ($sensor in (Get-ChildItem -LiteralPath (Join-Path $root 'sensors') -File)) {
+            $digest = (Get-FileHash -LiteralPath $sensor.FullName -Algorithm SHA256).Hash
+            if (!$program.Contains($digest)) { throw "Unverified startup file $($sensor.Name)" }
+          }
           "artifact=$name" >> $env:GITHUB_OUTPUT
         id: package
 

@@ -3,6 +3,11 @@
 mod hwinfo;
 mod metrics;
 mod pawnio;
+pub use pawnio::installed as pawnio_installed;
+
+pub fn hwinfo_available() -> bool {
+    hwinfo::read().is_ok_and(|snapshot| snapshot.cpu.is_some() || snapshot.gpu.is_some())
+}
 
 use crate::{
     bridge::Bridge,
@@ -25,6 +30,38 @@ pub struct Sensors {
     bridge: Option<Bridge>,
     retry: Option<Instant>,
     last: Option<(Source, Mode)>,
+    health: CollectorHealth,
+}
+
+// LHM enumerates devices at Open(). At login it can find only the GPU
+// before the CPU / Super I/O driver is ready and keep returning that subset.
+#[derive(Default)]
+struct CollectorHealth {
+    incomplete: u8,
+    next_restart: Option<Instant>,
+}
+
+impl CollectorHealth {
+    fn restart(&mut self, s: &Settings, snap: &Snapshot, now: Instant) -> bool {
+        let missing = match s.page() {
+            Page::CpuFan => snap.cpu.is_none() || !snap.fans.contains_key(&s.fan),
+            Page::CpuClock => snap.cpu.is_none_or(|m| m.mhz == 0),
+            Page::Gpu => snap.gpu.is_none(),
+            _ => false,
+        };
+        if !missing {
+            self.incomplete = 0;
+            return false;
+        }
+        self.incomplete = self.incomplete.saturating_add(1);
+        if self.incomplete < 3 || self.next_restart.is_some_and(|t| now < t) {
+            return false;
+        }
+        self.incomplete = 0;
+        // Don't repeatedly re-enumerate a permanently unsupported sensor.
+        self.next_restart = Some(now + Duration::from_secs(60));
+        true
+    }
 }
 
 fn select(
@@ -91,6 +128,7 @@ impl Sensors {
         let key = (s.source, s.mode);
         if self.last != Some(key) {
             self.retry = None;
+            self.health = CollectorHealth::default();
             self.last = Some(key);
             if !matches!(s.source, Source::Auto | Source::PawnIo) {
                 self.collector = None;
@@ -100,7 +138,7 @@ impl Sensors {
             }
         }
         let result = select(s, |source| match source {
-            Source::PawnIo => self.pawn(s.mode, details.take()),
+            Source::PawnIo => self.pawn(s, details.take()),
             Source::Hwinfo => hwinfo::read(),
             Source::DeepCool => self.deepcool(),
             Source::Auto => unreachable!(),
@@ -111,8 +149,8 @@ impl Sensors {
         result
     }
 
-    fn pawn(&mut self, mode: Mode, details: Option<&mut String>) -> io::Result<Snapshot> {
-        if mode == Mode::Cpu && !crate::win::elevated() {
+    fn pawn(&mut self, s: &Settings, details: Option<&mut String>) -> io::Result<Snapshot> {
+        if s.mode == Mode::Cpu && !crate::win::elevated() {
             self.collector = None;
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -130,13 +168,20 @@ impl Sensors {
             if self.retry.is_some_and(|t| Instant::now() < t) {
                 return Err(io::Error::other("PawnIO 采集暂不可用，稍后重试"));
             }
-            self.retry = Some(Instant::now() + Duration::from_secs(15));
+            self.retry = Some(Instant::now() + Duration::from_secs(5));
             self.collector = Some(pawnio::Collector::start()?);
         }
         let result = self.collector.as_mut().unwrap().read(details);
-        if result.is_err() {
-            self.collector = None;
-            self.retry = Some(Instant::now() + Duration::from_secs(15));
+        match &result {
+            Err(_) => {
+                self.collector = None;
+                self.retry = Some(Instant::now() + Duration::from_secs(5));
+            }
+            Ok(snap) if self.health.restart(s, snap, Instant::now()) => {
+                self.collector = None;
+                self.retry = None;
+            }
+            _ => {}
         }
         result
     }
@@ -169,6 +214,27 @@ mod tests {
         }
         snap
     }
+    #[test]
+    fn retries_partial_enumeration_at_boot_but_rate_limits_permanent_gaps() {
+        let mut health = CollectorHealth::default();
+        let t = Instant::now();
+        let s = Settings::default();
+        let gpu = Snapshot {
+            gpu: Some(Metrics::default()),
+            ..Default::default()
+        };
+        assert!(!health.restart(&s, &gpu, t));
+        assert!(!health.restart(&s, &cpu(true), t));
+        assert!(!health.restart(&s, &gpu, t));
+        assert!(!health.restart(&s, &gpu, t));
+        assert!(health.restart(&s, &gpu, t));
+        for _ in 0..10 {
+            assert!(!health.restart(&s, &cpu(false), t + Duration::from_secs(10)));
+        }
+        assert!(health.restart(&s, &cpu(false), t + Duration::from_secs(61)));
+        assert!(!health.restart(&s, &cpu(true), t + Duration::from_secs(62)));
+    }
+
     #[test]
     fn fan_page_does_not_depend_on_clock_telemetry() {
         let settings = Settings {

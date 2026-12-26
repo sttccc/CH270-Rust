@@ -2,12 +2,13 @@
 //! takes place on a separate worker, including when the window is in the tray.
 mod instance;
 mod paint;
+mod setup;
 mod tray;
 
 use ch270::{
     model::{CpuField, Mode, Page, PsuField, Settings, Source, Unit},
     runner::{Output, Status, Worker},
-    startup,
+    startup::{self, Login},
     win::{elevated, instance_lock, wide},
 };
 use std::{
@@ -32,7 +33,7 @@ use windows_sys::{
 
 const CLASS: PCWSTR = w!("Ch270Rust.MainWindow");
 const PREVIEW_CLASS: PCWSTR = w!("Ch270Rust.PreviewWindow");
-const TITLE: PCWSTR = w!("CH270 DIGITAL · 数显底座  v0.3.1");
+const TITLE: &str = concat!("CH270 DIGITAL · 数显底座  v", env!("CARGO_PKG_VERSION"));
 const WIDTH: i32 = 708;
 const HEIGHT: i32 = 586;
 const STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
@@ -55,6 +56,7 @@ const SOURCE_PAWN: usize = 114;
 const SOURCE_HWINFO: usize = 115;
 const SOURCE_DEEPCOOL: usize = 116;
 const ADMIN: usize = 117;
+const SETUP: usize = 118;
 
 #[derive(Clone, Copy)]
 struct Button {
@@ -76,7 +78,7 @@ const fn button(id: usize, text: &'static str, x: i32, y: i32, w: i32, h: i32) -
         h,
     }
 }
-const BUTTONS: [Button; 16] = [
+const BUTTONS: [Button; 17] = [
     button(POWER, "数显开关", 624, 17, 58, 34),
     button(CPU, "CPU", 44, 313, 94, 37),
     button(GPU, "GPU", 145, 313, 94, 37),
@@ -91,17 +93,16 @@ const BUTTONS: [Button; 16] = [
     button(SOURCE_HWINFO, "HWiNFO", 401, 451, 124, 37),
     button(SOURCE_DEEPCOOL, "DeepCool", 532, 451, 132, 37),
     button(AUTO, "登录时自动启动", 24, 519, 179, 36),
-    button(ADMIN, "以管理员身份重启", 410, 527, 160, 36),
-    button(QUIT, "退出程序", 584, 527, 100, 36),
+    button(SETUP, "安装选项", 260, 516, 130, 34),
+    button(ADMIN, "以管理员身份重启", 402, 516, 170, 34),
+    button(QUIT, "退出程序", 584, 516, 100, 34),
 ];
 
 struct App {
     settings: Settings,
     status: Status,
     worker: Worker,
-    autorun: bool,
-    vendor_autorun: bool,
-    other_autorun: bool,
+    startup: startup::State,
     preview: bool,
     admin: bool,
     taskbar: u32,
@@ -123,7 +124,7 @@ impl App {
         let s = &self.settings;
         match id {
             POWER => s.enabled,
-            AUTO => self.autorun,
+            AUTO => self.startup.enabled(),
             CPU => s.mode == Mode::Cpu,
             GPU => s.mode == Mode::Gpu,
             PSU => s.mode == Mode::Psu,
@@ -157,13 +158,6 @@ impl App {
                 if let Some(name) = fan {
                     s.fan = name;
                 }
-            }
-            AUTO => {
-                startup::set(!self.autorun)?;
-                self.autorun = startup::enabled();
-                self.vendor_autorun = startup::vendor_enabled();
-                self.other_autorun = startup::other_copy_enabled();
-                return Ok(());
             }
             _ => return Ok(()),
         }
@@ -256,7 +250,12 @@ fn change_app<T>(f: impl FnOnce(&mut App) -> T) -> T {
 
 pub fn error(hwnd: HWND, text: &str) {
     unsafe {
-        MessageBoxW(hwnd, wide(text).as_ptr(), TITLE, MB_OK | MB_ICONERROR);
+        MessageBoxW(
+            hwnd,
+            wide(text).as_ptr(),
+            wide(TITLE).as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
     }
 }
 
@@ -326,12 +325,13 @@ fn refresh(hwnd: HWND) {
         }
     }
 }
+fn refresh_startup() {
+    let state = startup::state();
+    change_app(|a| a.startup = state);
+}
+
 fn show(hwnd: HWND) {
-    change_app(|a| {
-        a.autorun = startup::enabled();
-        a.vendor_autorun = startup::vendor_enabled();
-        a.other_autorun = startup::other_copy_enabled();
-    });
+    refresh_startup();
     unsafe {
         ShowWindow(hwnd, SW_RESTORE);
         SetForegroundWindow(hwnd);
@@ -339,11 +339,68 @@ fn show(hwnd: HWND) {
     refresh(hwnd);
 }
 
+fn configure_startup(hwnd: HWND, toggle: bool) -> io::Result<()> {
+    let (preview, source, login) = with_app(|a| (a.preview, a.settings.source, a.startup.login));
+    if preview || (!toggle && login == Login::Off) {
+        return Ok(());
+    }
+    let next = if toggle && login != Login::Off {
+        Login::Off
+    } else {
+        startup::preferred(source, ch270::sensors::pawnio_installed())
+    };
+    if login == next {
+        return Ok(());
+    }
+    if next == Login::PawnIo {
+        let ok = unsafe {
+            MessageBoxW(
+                hwnd,
+                w!(
+                    "启用后，程序会把当前版本和采集模块复制到 Program Files，并为当前用户创建登录任务。\n\n以后登录时，CH270 会以管理员权限在托盘运行。可随时取消勾选来删除任务。是否继续？"
+                ),
+                w!("CH270 DIGITAL · PawnIO 登录启动"),
+                MB_YESNO | MB_ICONQUESTION,
+            )
+        };
+        if ok != IDYES {
+            return Ok(());
+        }
+    }
+    if !elevated() && startup::needs_admin(next)? {
+        let action = match next {
+            Login::PawnIo => "pawnio",
+            Login::Standard => "standard",
+            Login::Off => "off",
+        };
+        instance::restart_as_admin(
+            hwnd,
+            &format!("--configure-login {action} {}", startup::user_sid()?),
+        )?;
+        // The elevated copy takes over only after a successful registration.
+        unsafe {
+            SetTimer(hwnd, 2, 1800, None);
+        }
+        return Ok(());
+    }
+    startup::set(next)
+}
+
+fn apply_startup(hwnd: HWND, toggle: bool) {
+    if let Err(e) = configure_startup(hwnd, toggle) {
+        error(hwnd, &format!("未能更新登录启动设置。\n{e}"));
+    }
+    refresh_startup();
+    refresh(hwnd);
+}
+
 fn command(hwnd: HWND, id: usize) {
     match id {
         SHOW => show(hwnd),
+        AUTO => apply_startup(hwnd, true),
+        SETUP if with_app(|a| a.enabled(SETUP)) => setup::choose(hwnd),
         ADMIN if with_app(|a| a.enabled(ADMIN)) => {
-            if let Err(e) = instance::restart_as_admin(hwnd) {
+            if let Err(e) = instance::restart_as_admin(hwnd, "") {
                 error(hwnd, &e.to_string());
             }
         }
@@ -358,6 +415,8 @@ fn command(hwnd: HWND, id: usize) {
             };
             if let Err(e) = change_app(|a| a.change(id, fan)) {
                 error(hwnd, &format!("设置未能保存。\n{e}"));
+            } else if (SOURCE_AUTO..=SOURCE_DEEPCOOL).contains(&id) {
+                apply_startup(hwnd, false);
             }
             refresh(hwnd);
         }
@@ -407,7 +466,19 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 }
             }
             WM_COMMAND if wp >> 16 == BN_CLICKED as usize => command(hwnd, wp & 0xffff),
+            WM_TIMER if wp == 2 => {
+                KillTimer(hwnd, 2);
+                refresh_startup();
+                refresh(hwnd);
+            }
             WM_TIMER => poll(hwnd),
+            WM_POWERBROADCAST
+                if matches!(wp as u32, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMECRITICAL) =>
+            {
+                with_app(|a| a.worker.resume());
+                poll(hwnd);
+                return 1;
+            }
             WM_DPICHANGED => {
                 let r = &*(lp as *const RECT);
                 let (w, h) = dimensions((wp & 0xffff) as u32);
@@ -458,11 +529,32 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 pub fn run() -> io::Result<()> {
     let mut hidden = false;
     let mut preview = false;
-    for arg in env::args().skip(1) {
-        match arg.as_str() {
-            "--tray" => hidden = true,
-            "--preview" => preview = true,
-            _ => return Err(io::Error::other("支持的启动参数为 --tray 和 --preview")),
+    let args: Vec<_> = env::args().skip(1).collect();
+    if let [flag, action, sid] = args.as_slice()
+        && flag == "--configure-login"
+    {
+        if !elevated() || *sid != startup::user_sid()? {
+            return Err(io::Error::other(
+                "请用当前登录的管理员账户授权，未修改启动项",
+            ));
+        }
+        let next = match action.as_str() {
+            "pawnio" if ch270::sensors::pawnio_installed() => Login::PawnIo,
+            "standard" => Login::Standard,
+            "off" => Login::Off,
+            _ => return Err(io::Error::other("请先安装 PawnIO 标准驱动")),
+        };
+        startup::set(next)?;
+        if next != Login::PawnIo || instance::hand_over_to_task()? {
+            return Ok(());
+        }
+    } else {
+        for arg in args {
+            match arg.as_str() {
+                "--tray" => hidden = true,
+                "--preview" => preview = true,
+                _ => return Err(io::Error::other("支持的启动参数为 --tray 和 --preview")),
+            }
         }
     }
     unsafe {
@@ -498,9 +590,7 @@ pub fn run() -> io::Result<()> {
             worker: Worker::start(settings.clone(), preview),
             settings,
             status: Status::default(),
-            autorun: startup::enabled(),
-            vendor_autorun: startup::vendor_enabled(),
-            other_autorun: startup::other_copy_enabled(),
+            startup: startup::state(),
             preview,
             admin: elevated(),
             taskbar: RegisterWindowMessageW(w!("TaskbarCreated")),
@@ -516,7 +606,7 @@ pub fn run() -> io::Result<()> {
         let hwnd = CreateWindowExW(
             0,
             class_name,
-            TITLE,
+            wide(TITLE).as_ptr(),
             STYLE,
             x,
             y,
@@ -537,6 +627,9 @@ pub fn run() -> io::Result<()> {
             ShowWindow(hwnd, SW_SHOWNORMAL);
         }
         SetTimer(hwnd, 1, 500, None);
+        if !preview && !hidden && setup::needs_setup() {
+            PostMessageW(hwnd, WM_COMMAND, SETUP, 0);
+        }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             if msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE as usize {

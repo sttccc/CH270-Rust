@@ -14,7 +14,7 @@ use windows_sys::Win32::{
     UI::Shell::ShellExecuteW,
 };
 
-pub(super) fn restart_as_admin(hwnd: HWND) -> io::Result<()> {
+pub(super) fn restart_as_admin(hwnd: HWND, parameters: &str) -> io::Result<()> {
     let exe = env::current_exe()?;
     let path: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
     // The existing window stays alive until a user-approved instance asks it
@@ -24,7 +24,7 @@ pub(super) fn restart_as_admin(hwnd: HWND) -> io::Result<()> {
             hwnd,
             w!("runas"),
             path.as_ptr(),
-            null(),
+            wide(parameters).as_ptr(),
             null(),
             SW_SHOWNORMAL,
         )
@@ -61,7 +61,7 @@ fn is_admin(process: &OwnedHandle) -> io::Result<bool> {
 }
 
 fn should_replace(admin: bool, previous_admin: bool, title: &str, exe: &str) -> bool {
-    if previous_admin || !exe.eq_ignore_ascii_case("ch270.exe") {
+    if !exe.eq_ignore_ascii_case("ch270.exe") {
         return false;
     }
     let Some(version) = title.strip_prefix("CH270 DIGITAL · 数显底座  v") else {
@@ -69,7 +69,11 @@ fn should_replace(admin: bool, previous_admin: bool, title: &str, exe: &str) -> 
     };
     // These releases share our window class, writer lock and normal Exit
     // command. Never send that command to an unknown release.
-    matches!(version, "0.2.0" | "0.3.0") || (admin && version == env!("CARGO_PKG_VERSION"))
+    if previous_admin {
+        return admin && version == "0.3.1";
+    }
+    matches!(version, "0.2.0" | "0.3.0" | "0.3.1")
+        || (admin && version == env!("CARGO_PKG_VERSION"))
 }
 
 fn replace_if_needed(hwnd: HWND) -> io::Result<bool> {
@@ -121,6 +125,31 @@ fn replace_if_needed(hwnd: HWND) -> io::Result<bool> {
     }
 }
 
+/// The user approved elevation for login. Release the previous writer
+/// before starting the registered copy. The caller can fall back to the
+/// current process if Windows won't start the task on demand.
+pub(super) fn hand_over_to_task() -> io::Result<bool> {
+    let Some(lock) = claim(false)? else {
+        return Ok(true);
+    };
+    drop(lock);
+    if startup::start_registered().is_err() {
+        return Ok(false);
+    }
+    let title = wide(TITLE);
+    for _ in 0..80 {
+        let hwnd = unsafe { FindWindowW(CLASS, title.as_ptr()) };
+        if !hwnd.is_null() {
+            unsafe {
+                PostMessageW(hwnd, OPEN, 0, 0);
+            }
+            return Ok(true);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Ok(false)
+}
+
 // None means an existing GUI keeps ownership. A preview never calls claim().
 pub(super) fn claim(hidden: bool) -> io::Result<Option<OwnedHandle>> {
     match instance_lock() {
@@ -169,6 +198,13 @@ mod tests {
             "CH270 DIGITAL · 数显底座  v99.0",
             "ch270.exe"
         ));
+    }
+    #[test]
+    fn only_an_elevated_upgrade_can_take_over_the_previous_admin_copy() {
+        let title = "CH270 DIGITAL · 数显底座  v0.3.1";
+        assert!(!should_replace(false, true, title, "ch270.exe"));
+        assert!(should_replace(true, true, title, "ch270.exe"));
+        assert!(!should_replace(true, true, title, "DeepCool.exe"));
     }
     #[test]
     fn older_non_elevated_gui_can_hand_over_on_upgrade() {

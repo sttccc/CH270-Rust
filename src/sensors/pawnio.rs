@@ -17,7 +17,7 @@ use windows_sys::{
     core::w,
 };
 
-pub(super) fn installed() -> bool {
+pub fn installed() -> bool {
     let mut len = 0;
     unsafe {
         RegGetValueW(

@@ -115,6 +115,10 @@ pub(super) fn context(hwnd: HWND) -> Option<usize> {
             let id = SOURCE_AUTO + i;
             menu.add(id, &format!("传感器 · {}", source.label()), a.selected(id));
         }
+        if a.enabled(SETUP) {
+            menu.separate();
+            menu.add(SETUP, "传感器安装选项", false);
+        }
         if a.enabled(ADMIN) {
             menu.separate();
             menu.add(ADMIN, "以管理员身份重启", false);

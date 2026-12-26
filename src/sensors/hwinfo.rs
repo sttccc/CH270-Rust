@@ -313,6 +313,23 @@ mod tests {
         b
     }
     #[test]
+    fn ignores_post_resume_wattage_spikes_without_losing_the_other_page() {
+        let mut b = fixture();
+        let start = u32_at(&b, 32);
+        let size = u32_at(&b, 36);
+        let cpu = start + 3 * size + 284;
+        let gpu = start + 7 * size + 284;
+        b[cpu..cpu + 8].copy_from_slice(&3176f64.to_le_bytes());
+        let sample = decode(&b, 1001).unwrap();
+        assert!(sample.cpu.is_none());
+        assert_eq!(sample.gpu.unwrap().watts, 28);
+        b[cpu..cpu + 8].copy_from_slice(&36f64.to_le_bytes());
+        b[gpu..gpu + 8].copy_from_slice(&3512f64.to_le_bytes());
+        let recovered = decode(&b, 1002).unwrap();
+        assert_eq!(recovered.cpu.unwrap().watts, 36);
+        assert!(recovered.gpu.is_none());
+    }
+    #[test]
     fn decodes_extended_records_and_combines_cpu_groups() {
         let s = decode(&fixture(), 1001).unwrap();
         let cpu = s.cpu.unwrap();
