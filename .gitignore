@@ -5,6 +5,7 @@
 /CH270-Rust-v*-Windows-x64.zip
 /CH270-Rust-v*-Windows-x64.zip.sha256
 ch270-report-*.txt
+/CH270-licenses-v*/
 settings.json
 .env
 .env.*

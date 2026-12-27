@@ -2,15 +2,16 @@
 use super::*;
 use windows_sys::Win32::UI::Controls::{ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED};
 
-const BACK: u32 = 0xf3f6f7;
-const WHITE: u32 = 0xffffff;
-const INK: u32 = 0x18272f;
-const SOFT: u32 = 0x566772;
-const GREEN: u32 = 0x007c70;
-const MINT: u32 = 0x55e8c1;
-const LIGHT: u32 = 0xeff4f5;
-const PANEL: u32 = 0x11242a;
-const DIM: u32 = 0x21383f;
+use twin::Part;
+const BACK: u32 = 0xffffff;
+const INK: u32 = 0x12292d;
+const SOFT: u32 = 0x50676c;
+const DIM: u32 = 0x76898c;
+const TEAL: u32 = 0x007768;
+const TINT: u32 = 0xe0faf4;
+const FILL: u32 = 0xf1f5f5;
+const RULE: u32 = 0xdfe9e8;
+const WARN: u32 = 0xa85b0e;
 
 fn color(c: u32) -> u32 {
     c.swap_bytes() >> 8
@@ -30,7 +31,7 @@ fn buffered(hwnd: HWND, target: HDC, w: i32, h: i32, render: impl FnOnce(&Canvas
             SetBkMode(dc, TRANSPARENT as i32);
             render(&Canvas {
                 dc,
-                dpi: GetDpiForWindow(hwnd),
+                dpi: scale(hwnd),
             });
             BitBlt(target, 0, 0, w, h, dc, 0, 0, SRCCOPY);
             SelectObject(dc, previous);
@@ -130,196 +131,474 @@ impl Canvas {
         }
     }
 
-    // Each numeral is 24 x 44 logical pixels. Segments are ordered a..g.
-    fn digit(&self, x: i32, y: i32, glyph: u8) {
-        let mask = match glyph {
-            b'0'..=b'9' => [0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f]
-                [(glyph - b'0') as usize],
-            b'-' => 0x40,
-            _ => 0,
-        };
-        let lit = |bit: u8| {
-            if mask & (1 << bit) != 0 {
-                0xf2fffd
-            } else {
-                DIM
-            }
-        };
-        for (bit, dy) in [(0, 0), (6, 20), (3, 40)] {
-            let h = y + dy;
-            self.poly(
-                &[
-                    (x + 2, h + 2),
-                    (x + 4, h),
-                    (x + 20, h),
-                    (x + 22, h + 2),
-                    (x + 20, h + 4),
-                    (x + 4, h + 4),
-                ],
-                lit(bit),
-            );
+    fn line(&self, a: (i32, i32), b: (i32, i32), c: u32) {
+        unsafe {
+            let pen = SelectObject(self.dc, GetStockObject(DC_PEN));
+            SetDCPenColor(self.dc, color(c));
+            MoveToEx(self.dc, self.s(a.0), self.s(a.1), null_mut());
+            LineTo(self.dc, self.s(b.0), self.s(b.1));
+            SelectObject(self.dc, pen);
         }
-        for (bit, dx, dy) in [(1, 20, 0), (2, 20, 20), (4, 0, 20), (5, 0, 0)] {
-            let (a, b) = (x + dx, y + dy);
-            self.poly(
-                &[
-                    (a + 2, b + 3),
-                    (a + 4, b + 5),
-                    (a + 4, b + 19),
-                    (a + 2, b + 21),
-                    (a, b + 19),
-                    (a, b + 5),
-                ],
-                lit(bit),
-            );
-        }
-    }
-    fn metric(&self, center: i32, label: &str, value: Option<u16>, unit: &str, off: bool) {
-        let digits = match value {
-            _ if off => "  ".to_string(),
-            Some(n) => n.min(9999).to_string(),
-            None => "--".to_string(),
-        };
-        let unit_width = if unit.len() >= 3 && unit.is_ascii() {
-            34
-        } else {
-            20
-        };
-        let length = digits.len() as i32 * 29 - 5;
-        let start = center - (length + 6 + unit_width) / 2;
-        for (i, digit) in digits.bytes().enumerate() {
-            self.digit(start + i as i32 * 29, 119, digit);
-        }
-        self.text(
-            (start + length + 6, 139, unit_width + 4, 26),
-            unit,
-            14,
-            true,
-            if off { 0x567078 } else { MINT },
-            DT_LEFT,
-        );
-        self.text(
-            (center - 72, 173, 144, 28),
-            label,
-            14,
-            false,
-            0xb1c5ca,
-            DT_CENTER,
-        );
-    }
-
-    fn panel(&self, a: &App) {
-        let s = &a.settings;
-        let snap = &a.status.snapshot;
-        let page = s.page();
-        let fan = page == Page::CpuFan;
-        let reading = match s.mode {
-            Mode::Cpu => snap.cpu,
-            Mode::Gpu => snap.gpu,
-            Mode::Psu => None,
-        };
-        let title = match s.mode {
-            Mode::Cpu => "CPU  /  处理器",
-            Mode::Gpu => "GPU  /  显卡",
-            Mode::Psu => "PSU  /  电源",
-        };
-        let right = match s.mode {
-            _ if !s.enabled => "已关闭显示".to_owned(),
-            Mode::Cpu if fan => format!("固定显示转速  ·  {}", s.fan),
-            Mode::Cpu | Mode::Gpu => "固定显示频率".into(),
-            Mode::Psu => "暂无电源传感器读数".into(),
-        };
-        self.block(24, 68, 660, 154, 15, PANEL);
-        self.text((46, 78, 210, 26), title, 14, true, MINT, DT_LEFT);
-        self.text((256, 78, 406, 26), &right, 13, false, 0xb1c5ca, DT_RIGHT);
-        // Give the four-digit field room for its MHz or RPM suffix.
-        for x in [181, 338, 495] {
-            self.block(x, 119, 1, 77, 0, 0x30474d);
-        }
-        self.metric(
-            103,
-            "温度",
-            reading.map(|m| s.unit.convert(m.temp_c).max(0.) as u16),
-            s.unit.label(),
-            !s.enabled,
-        );
-        self.metric(260, "功耗", reading.map(|m| m.watts), "W", !s.enabled);
-        self.metric(
-            417,
-            "占用率",
-            reading.map(|m| m.usage as u16),
-            "%",
-            !s.enabled,
-        );
-        let last = if fan {
-            snap.fans.get(&s.fan).copied()
-        } else {
-            reading.map(|m| m.mhz)
-        };
-        let label = match page {
-            Page::CpuFan | Page::PsuFan => "转速",
-            Page::PsuPower => "输出功率",
-            _ => "频率",
-        };
-        self.metric(590, label, last, page.last_unit(), !s.enabled);
     }
 
     fn window(&self, a: &App) {
         self.block(0, 0, WIDTH + 2, HEIGHT + 2, 0, BACK);
+        self.block(0, twin::TOP - 1, WIDTH, 1, 0, RULE);
+        for (x, h) in [(29, 12), (38, 23), (47, 17)] {
+            self.block(x, 41 - h, 5, h, 1, ACCENT);
+        }
+        self.block(28, 45, 25, 3, 1, INK);
+        self.text(
+            (67, 0, 178, twin::TOP),
+            "CH270 DIGITAL",
+            22,
+            true,
+            INK,
+            DT_LEFT,
+        );
+        self.block(247, 24, 1, 20, 0, RULE);
+        self.text(
+            (267, 0, 78, twin::TOP),
+            "数字孪生",
+            16,
+            false,
+            SOFT,
+            DT_LEFT,
+        );
+        self.text(
+            (346, 1, 60, twin::TOP),
+            concat!("v", env!("CARGO_PKG_VERSION")),
+            13,
+            false,
+            DIM,
+            DT_LEFT,
+        );
+
+        let w = self.s(twin::WIDTH) as usize;
+        let h = (self.s(twin::TOP + twin::HEIGHT) - self.s(twin::TOP)) as usize;
+        a.view.draw(
+            w,
+            h,
+            a.settings_open.then_some(PANEL.left / 2),
+            twin::display(&a.settings, &a.status.snapshot),
+            |image| {
+                self.model(image);
+                if !a.settings_open && !a.view.hide_labels {
+                    self.labels(a, image);
+                }
+            },
+        );
+        self.block(0, HEIGHT - 52, WIDTH, 1, 0, RULE);
+        if a.settings_open {
+            self.text(
+                (0, HEIGHT - 51, PANEL.left, 51),
+                "点击空白处或按 Esc 返回原视角",
+                13,
+                false,
+                SOFT,
+                DT_CENTER,
+            );
+            self.settings(a);
+        } else {
+            self.detail(a);
+        }
+    }
+
+    fn model(&self, image: &twin::Image) {
+        let (w, h) = (image.width as i32, image.height as i32);
+        let bitmap = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         unsafe {
-            let icon = LoadIconW(GetModuleHandleW(null()), 1 as PCWSTR);
-            DrawIconEx(
+            SetDIBitsToDevice(
                 self.dc,
-                self.s(25),
-                self.s(17),
-                icon,
-                self.s(34),
-                self.s(34),
                 0,
-                null_mut(),
-                DI_NORMAL,
+                self.s(twin::TOP),
+                w as u32,
+                h as u32,
+                0,
+                0,
+                0,
+                h as u32,
+                image.pixels.as_ptr().cast(),
+                &bitmap,
+                DIB_RGB_COLORS,
             );
         }
-        self.text((71, 13, 183, 40), "CH270 DIGITAL", 23, true, INK, DT_LEFT);
-        self.text((252, 15, 85, 40), "数显底座", 16, false, SOFT, DT_LEFT);
-        let (badge, bg, fg) = if a.admin {
-            ("管理员", 0xd9f4eb, GREEN)
+    }
+    fn labels(&self, a: &App, image: &twin::Image) {
+        let snap = &a.status.snapshot;
+        let s = &a.settings;
+        let angle = a.view.angle();
+        for (i, tag) in angle.labels().iter().enumerate() {
+            let (x, top) = tag.pos;
+            let part = tag.part;
+            let name = match part {
+                Part::Cpu => "CPU   处理器",
+                Part::Gpu => "GPU   显卡",
+                Part::Top if i == 1 => "顶部风扇   01",
+                Part::Top => "顶部风扇   02",
+                Part::Side if i == 1 => "侧面风扇   01",
+                Part::Side => "侧面风扇   02",
+                Part::Psu if angle != twin::Angle::Orbit => "ATX   电源",
+                Part::Psu => "PSU   电源",
+                _ => "FAN   风扇",
+            };
+            let y = top + twin::TOP;
+            let focus = a.view.selected == part;
+            let right = x > twin::WIDTH / 2;
+            let start = if right { x - 4 } else { x + 136 };
+            let mid = y + 14;
+            if let Some((px, py)) = image.anchors[i] {
+                let py = py + twin::TOP;
+                let sign = if right { -1 } else { 1 };
+                if (px - start) * sign > 16 && py < twin::TOP + twin::HEIGHT {
+                    let elbow = px - sign * (py - mid).abs().min((px - start).abs() / 2);
+                    let line = if focus { TEAL } else { 0x6ca8a1 };
+                    self.line((start, mid), (elbow, mid), line);
+                    self.line((elbow, mid), (px, py), line);
+                    self.block(px - 5, py - 5, 10, 10, 5, TEAL);
+                    self.block(px - 4, py - 4, 8, 8, 4, BACK);
+                    self.block(px - 2, py - 2, 4, 4, 2, TEAL);
+                }
+            }
+            if focus || a.view.exploded() || !a.view.centered() {
+                self.block(
+                    x - 9,
+                    y - 6,
+                    146,
+                    if part == Part::Psu && angle == twin::Angle::Orbit {
+                        68
+                    } else {
+                        92
+                    },
+                    7,
+                    if focus { TINT } else { BACK },
+                );
+            }
+            self.block(x, y + 7, 3, 14, 1, ACCENT);
+            self.text((x + 12, y, 120, 27), name, 14, true, TEAL, DT_LEFT);
+            let label = |v: String, unit: &str, caption: String| {
+                let ww = if unit == "RPM" {
+                    81
+                } else if v.len() > 2 {
+                    58
+                } else {
+                    39
+                };
+                self.text((x, y + 23, ww + 2, 37), &v, 28, true, INK, DT_LEFT);
+                self.text((x + ww, y + 29, 50, 30), unit, 14, true, TEAL, DT_LEFT);
+                self.text((x, y + 59, 132, 21), &caption, 13, false, SOFT, DT_LEFT);
+            };
+            match part {
+                Part::Psu if angle != twin::Angle::Orbit => {
+                    let ch270::chassis::V(w, h, d) = ch270::chassis::PSU_SIZE;
+                    let dims = if angle == twin::Angle::Top {
+                        format!("{w} × {d} mm")
+                    } else {
+                        format!("{d} × {h} mm")
+                    };
+                    self.text((x, y + 23, 132, 37), "PQ650P", 23, true, INK, DT_LEFT);
+                    self.text((x, y + 59, 132, 21), &dims, 14, false, SOFT, DT_LEFT);
+                }
+                Part::Side | Part::Top => label("120".into(), "mm", "厚度  25 mm".into()),
+                Part::Psu => {
+                    self.text(
+                        (x, y + 29, 132, 26),
+                        "暂无传感器数据",
+                        13,
+                        false,
+                        SOFT,
+                        DT_LEFT,
+                    );
+                }
+                Part::Fan => {
+                    let rpm = snap.fans.get(&s.fan);
+                    label(
+                        rpm.map_or("--".into(), u16::to_string),
+                        "RPM",
+                        format!("接口  {}", s.fan),
+                    );
+                }
+                _ => {
+                    let m = if part == Part::Cpu {
+                        snap.cpu
+                    } else {
+                        snap.gpu
+                    };
+                    let temp = m
+                        .map(|v| (s.unit.convert(v.temp_c).max(0.) as u16).to_string())
+                        .unwrap_or("--".into());
+                    let caption = m
+                        .map(|v| format!("{} W   /   {}%", v.watts, v.usage))
+                        .unwrap_or("暂无读数".into());
+                    label(temp, s.unit.label(), caption);
+                }
+            }
+        }
+    }
+    fn detail(&self, a: &App) {
+        let snap = &a.status.snapshot;
+        let s = &a.settings;
+        let p = a.view.selected;
+        let line = match p {
+            Part::Empty | Part::Display => {
+                let (status, tint) = Self::connection(a);
+                self.block(29, HEIGHT - 30, 8, 8, 4, tint);
+                self.text((47, HEIGHT - 51, 220, 51), &status, 13, true, SOFT, DT_LEFT);
+                self.text(
+                    (260, HEIGHT - 51, 440, 51),
+                    "左键旋转    ·    右键平移    ·    滚轮缩放    ·    单击部件查看详情",
+                    13,
+                    false,
+                    SOFT,
+                    DT_CENTER,
+                );
+                return;
+            }
+            Part::Case => "296 × 225 × 486 mm     /     玻璃侧板".to_string(),
+            Part::Cpu | Part::Gpu => {
+                let m = if p == Part::Cpu { snap.cpu } else { snap.gpu };
+                m.map(|v| {
+                    let mhz = if v.mhz == 0 {
+                        "--".into()
+                    } else {
+                        v.mhz.to_string()
+                    };
+                    format!(
+                        "{} {}     /     {} W     /     {}%     /     {} MHz",
+                        s.unit.convert(v.temp_c).max(0.) as u16,
+                        s.unit.label(),
+                        v.watts,
+                        v.usage,
+                        mhz
+                    )
+                })
+                .unwrap_or("当前采集来源没有完整读数".into())
+            }
+            Part::Fan => match snap.fans.get(&s.fan) {
+                Some(f) => format!("所选接口  {}     /     {f} RPM", s.fan),
+                None => format!("所选接口  {} 暂无转速读数", s.fan),
+            },
+            Part::Psu => "模型 PQ650P    /    150 × 140 × 86 mm    /    暂无电源读数".into(),
+            Part::Top | Part::Side => "2 × 120 mm    /    未绑定到主板接口".into(),
+            Part::Bottom => "120 mm    /    未绑定到主板接口".into(),
+            Part::Memory => "两条内存位置示意，未采集内存数据".into(),
+            Part::Board => format!("已识别 {} 个风扇接口", snap.fans.len()),
+        };
+        self.block(28, HEIGHT - 34, 3, 16, 1, ACCENT);
+        self.text(
+            (42, HEIGHT - 51, 113, 51),
+            p.label(),
+            14,
+            true,
+            TEAL,
+            DT_LEFT,
+        );
+        self.text((165, HEIGHT - 51, 452, 51), &line, 14, false, INK, DT_LEFT);
+        self.text(
+            (623, HEIGHT - 51, 109, 51),
+            "点空白取消",
+            12,
+            false,
+            SOFT,
+            DT_RIGHT,
+        );
+    }
+
+    fn digit(&self, x: i32, y: i32, ch: u8) {
+        let mask = twin::segments(ch);
+        for (i, dx, dy, h) in [
+            (0, 0, 0, true),
+            (1, 14, 1, false),
+            (2, 14, 15, false),
+            (3, 0, 28, true),
+            (4, 0, 15, false),
+            (5, 0, 1, false),
+            (6, 0, 14, true),
+        ] {
+            let color = if mask & (1 << i) != 0 {
+                0x143537
+            } else {
+                0xe1eeeb
+            };
+            let (l, t) = (x + dx, y + dy);
+            if h {
+                self.poly(
+                    &[
+                        (l + 1, t + 1),
+                        (l + 3, t),
+                        (l + 14, t),
+                        (l + 16, t + 1),
+                        (l + 14, t + 3),
+                        (l + 3, t + 3),
+                    ],
+                    color,
+                )
+            } else {
+                self.poly(
+                    &[
+                        (l + 1, t + 1),
+                        (l + 3, t + 3),
+                        (l + 3, t + 12),
+                        (l + 1, t + 14),
+                        (l, t + 12),
+                        (l, t + 3),
+                    ],
+                    color,
+                )
+            }
+        }
+    }
+    fn connection(a: &App) -> (String, u32) {
+        let source = a.status.active.unwrap_or(a.settings.source).label();
+        let warning = a.display_hint().0 == "warn";
+        let output = match &a.status.output {
+            _ if a.preview => "只读预览",
+            Output::Active if warning => "请检查读数",
+            Output::Active if a.settings.enabled => "底座已连接",
+            Output::Active => "底座已熄屏",
+            Output::Starting => "正在连接",
+            Output::Unavailable(_) => "底座未连接",
+            Output::Vendor => "原厂运行中",
+            Output::Preview => "只读预览",
+        };
+        (
+            format!("{source}   ·   {output}"),
+            if warning { WARN } else { TEAL },
+        )
+    }
+
+    fn readings(&self, a: &App) {
+        let s = &a.settings;
+        self.block(500, 90, 408, 96, 12, 0xf0f8f6);
+        let field = match s.page() {
+            Page::CpuFan | Page::PsuFan => "转速",
+            Page::PsuPower => "输出功率",
+            _ => "频率",
+        };
+        let cells = [
+            ("温度", s.unit.label()),
+            ("功耗", "W"),
+            ("占用率", "%"),
+            (field, s.page().last_unit()),
+        ];
+        let values = twin::readings(s, &a.status.snapshot);
+        // Leave room for a four-digit wattage and four digits plus RPM/MHz.
+        let bounds = [500, 588, 696, 782, 908];
+        for (i, (label, unit)) in cells.iter().enumerate() {
+            let x = bounds[i];
+            let w = bounds[i + 1] - x;
+            if i > 0 {
+                self.block(x, 111, 1, 54, 0, 0xd6e7e3);
+            }
+            self.text((x, 102, w, 23), label, 13, false, SOFT, DT_CENTER);
+            let digits = if s.enabled {
+                values[i].map_or("--".into(), |v| v.min(9999).to_string())
+            } else {
+                "  ".into()
+            };
+            let num = 21 * digits.len() as i32;
+            let unit_w = if matches!(*unit, "RPM" | "MHz") {
+                34
+            } else {
+                17
+            };
+            let start = x + (w - num - unit_w) / 2;
+            for (j, b) in digits.bytes().enumerate() {
+                self.digit(start + 21 * j as i32, 134, b);
+            }
+            self.text(
+                (start + num, 143, unit_w + 2, 25),
+                unit,
+                13,
+                true,
+                if s.enabled { TEAL } else { DIM },
+                DT_LEFT,
+            );
+        }
+    }
+
+    fn settings(&self, a: &App) {
+        let (x, y) = (PANEL.left, PANEL.top);
+        let (w, h) = (PANEL.right - x, PANEL.bottom - y);
+        // Soft edge on the floating white sheet.
+        for (pad, tint) in [
+            (14, 0xf8fbfb),
+            (10, 0xf1f6f5),
+            (7, 0xebf1f0),
+            (4, 0xe3ecea),
+            (1, 0xd8e5e3),
+        ] {
+            self.block(
+                x - pad,
+                y - pad / 2,
+                w + 2 * pad,
+                h + 2 * pad,
+                18 + pad,
+                tint,
+            );
+        }
+        self.block(x, y, w, h, 18, BACK);
+        self.text((500, 36, 106, 44), "底座设置", 20, true, INK, DT_LEFT);
+        let mode = if a.settings.enabled {
+            a.settings.mode.label()
         } else {
-            ("普通权限", 0xe4ebee, SOFT)
+            "已熄屏"
         };
-        self.block(340, 22, 78, 26, 8, bg);
-        self.text((340, 22, 78, 26), badge, 13, true, fg, DT_CENTER);
-        self.text((500, 17, 116, 34), "底座显示", 15, true, INK, DT_RIGHT);
-        self.panel(a);
-        let (level, status) = a.hint();
-        let tint = match level {
-            "ok" => GREEN,
-            "warn" => 0xac4312,
-            _ => 0x956313,
-        };
-        self.block(30, 241, 8, 8, 4, tint);
-        self.text((47, 225, 633, 40), &status, 14, false, tint, DT_LEFT);
-        self.block(24, 268, 660, 238, 14, WHITE);
-        self.text((44, 278, 280, 32), "显示模式", 14, true, INK, DT_LEFT);
-        self.text((368, 278, 280, 32), "温度单位", 14, true, INK, DT_LEFT);
-        self.text(
-            (44, 356, 290, 32),
-            "CPU 风扇接口",
-            14,
-            true,
-            if a.enabled(FAN) { INK } else { SOFT },
-            DT_LEFT,
+        self.block(598, 46, 62, 24, 6, TINT);
+        self.text((598, 46, 62, 24), mode, 13, true, TEAL, DT_CENTER);
+        self.text((692, 39, 100, 38), "底座显示", 14, false, SOFT, DT_RIGHT);
+        self.block(866, 48, 1, 20, 0, RULE);
+        self.readings(a);
+
+        for (x, y, title, enabled) in [
+            (500, 196, "显示模式", true),
+            (500, 273, "温度单位", true),
+            (712, 273, "第四栏固定显示", a.enabled(RPM)),
+            (500, 360, "CPU 风扇接口", a.enabled(FAN)),
+            (500, 416, "传感器来源", true),
+        ] {
+            self.text(
+                (x, y, 150, 28),
+                title,
+                14,
+                true,
+                if enabled { INK } else { DIM },
+                DT_LEFT,
+            );
+        }
+        self.block(500, 407, 408, 1, 0, RULE);
+        let (status, tint) = Self::connection(a);
+        self.text((657, 416, 251, 28), &status, 13, true, tint, DT_RIGHT);
+        let (level, mut status) = a.display_hint();
+        if level == "ok" {
+            status = if !a.settings.enabled {
+                "仅监测硬件，底座显示已关闭".into()
+            } else {
+                a.status.note.clone().unwrap_or("正在同步实时读数".into())
+            };
+        } else if status.starts_with("仅预览 · ") {
+            status = status.trim_start_matches("仅预览 · ").into();
+        }
+        self.wrap(
+            500,
+            498,
+            408,
+            42,
+            &status,
+            if level == "warn" { WARN } else { SOFT },
         );
-        self.text(
-            (368, 356, 280, 32),
-            "第四栏固定显示",
-            14,
-            true,
-            if a.enabled(RPM) { INK } else { SOFT },
-            DT_LEFT,
-        );
-        self.block(44, 439, 620, 1, 0, LIGHT);
-        self.text((44, 451, 118, 37), "传感器来源", 14, true, INK, DT_LEFT);
+        self.block(500, 539, 408, 1, 0, RULE);
         let footer = if a.preview {
             "预览模式下不修改登录启动项"
         } else if a.startup.other {
@@ -327,136 +606,206 @@ impl Canvas {
         } else if a.startup.enabled() && a.startup.vendor {
             "原厂也会自启，自动接管需在原厂关闭自启动"
         } else if a.startup.login == Login::PawnIo {
-            "已启用管理员登录任务 · 登录后自动连接 PawnIO"
+            "已启用管理员登录任务，登录后自动连接 PawnIO"
         } else if a.startup.enabled() {
-            "普通权限启动 · 使用 PawnIO 时请重新选择采集来源"
+            "普通权限启动，使用 PawnIO 时请重新选择采集来源"
         } else if a.tray_ok {
             "关闭窗口后，程序将在系统托盘继续运行"
         } else {
             "系统托盘暂不可用，关闭窗口将退出程序"
         };
-        self.text((28, 552, 548, 24), footer, 13, false, SOFT, DT_LEFT);
+        self.text(
+            (731, 544, 177, 36),
+            if a.admin {
+                "管理员权限"
+            } else {
+                "普通权限"
+            },
+            13,
+            false,
+            SOFT,
+            DT_RIGHT,
+        );
+        self.wrap(500, 585, 408, 43, footer, SOFT);
+        self.block(500, 635, 408, 1, 0, RULE);
+    }
+
+    fn wrap(&self, x: i32, y: i32, w: i32, h: i32, text: &str, tint: u32) {
+        let mut rect = self.rect(x, y, w, h);
+        unsafe {
+            let font = CreateFontW(
+                -self.s(13),
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                0,
+                0,
+                CLEARTYPE_QUALITY as u32,
+                0,
+                w!("Microsoft YaHei UI"),
+            );
+            let prev = SelectObject(self.dc, font);
+            SetTextColor(self.dc, color(tint));
+            DrawTextW(
+                self.dc,
+                wide(text).as_ptr(),
+                -1,
+                &mut rect,
+                DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+            SelectObject(self.dc, prev);
+            DeleteObject(font);
+        }
     }
 
     fn button(&self, b: Button, app: &App, state: u32) {
         let selected = app.selected(b.id);
         let dim = state & ODS_DISABLED != 0 || !app.enabled(b.id);
         let pressed = state & ODS_SELECTED != 0;
-        let base = if matches!(b.id, POWER | AUTO | QUIT | ADMIN | SETUP) {
-            BACK
+        let tool = !b.in_panel();
+        self.block(0, 0, b.w + 2, b.h + 2, 0, BACK);
+        let (fill, text) = if dim {
+            if selected {
+                (0xe0eeeb, 0x52716d)
+            } else {
+                (0xf5f7f7, DIM)
+            }
+        } else if pressed {
+            (0x9deedc, INK)
+        } else if b.id == DONE {
+            (ACCENT, 0x062f2a)
+        } else if selected {
+            (TINT, TEAL)
         } else {
-            WHITE
-        };
-        self.block(0, 0, b.w + 1, b.h + 1, 0, base);
-        let fill = match (dim, pressed, selected) {
-            (true, _, true) => 0xe0e8e9,
-            (true, _, _) => 0xf3f6f6,
-            (_, true, _) => 0x075b54,
-            (_, _, true) => GREEN,
-            _ => LIGHT,
-        };
-        let text = if dim {
-            0x829197
-        } else if selected || pressed {
-            WHITE
-        } else {
-            INK
+            (FILL, INK)
         };
         match b.id {
-            ADMIN => {
-                if !dim {
-                    self.block(0, 0, b.w, b.h, 8, if pressed { 0x075b54 } else { GREEN });
-                    self.text((0, 0, b.w, b.h), b.text, 14, true, WHITE, DT_CENTER);
+            OPEN_SETTINGS => {
+                self.text(
+                    (0, 0, 125, b.h),
+                    b.text,
+                    13,
+                    true,
+                    if pressed { INK } else { TEAL },
+                    DT_RIGHT,
+                );
+                self.block(136, 6, 34, 24, 5, if pressed { TINT } else { RULE });
+                self.block(137, 7, 32, 22, 4, if pressed { TINT } else { FILL });
+                self.text((136, 6, 34, 24), "F2", 13, true, SOFT, DT_CENTER);
+            }
+            CLOSE_SETTINGS => {
+                if pressed {
+                    self.block(0, 0, b.w, b.h, 7, FILL);
+                }
+                for x in [10, 11] {
+                    self.line((x, 10), (x + 13, 23), SOFT);
+                    self.line((x, 22), (x + 13, 9), SOFT);
                 }
             }
             POWER => {
-                self.block(4, 4, 50, 26, 13, if selected { GREEN } else { 0x8b999f });
-                self.block(if selected { 31 } else { 7 }, 7, 20, 20, 10, WHITE);
+                self.block(3, 5, 46, 24, 12, if selected { ACCENT } else { 0xa4b3b5 });
+                self.block(if selected { 28 } else { 6 }, 8, 18, 18, 9, BACK);
             }
             AUTO => {
-                self.block(
-                    4,
-                    9,
-                    18,
-                    18,
-                    4,
-                    if dim {
-                        0xd4dddd
-                    } else if selected {
-                        GREEN
-                    } else {
-                        0x97a5ad
-                    },
-                );
+                let c = if dim {
+                    0xb8c9c8
+                } else if selected {
+                    TEAL
+                } else {
+                    SOFT
+                };
+                self.block(0, 9, 18, 18, 4, c);
                 if selected {
                     self.poly(
-                        &[(7, 17), (9, 15), (12, 19), (18, 12), (20, 14), (12, 23)],
-                        WHITE,
+                        &[(3, 17), (5, 15), (8, 19), (14, 12), (16, 14), (8, 23)],
+                        BACK,
                     );
                 } else {
-                    self.block(5, 10, 16, 16, 3, WHITE);
+                    self.block(2, 11, 14, 14, 3, BACK);
                 }
                 self.text(
-                    (31, 0, 148, b.h),
+                    (28, 0, 148, b.h),
                     b.text,
                     14,
                     true,
-                    if dim { SOFT } else { INK },
+                    if dim { DIM } else { INK },
                     DT_LEFT,
                 );
             }
-            QUIT | SETUP => {
-                self.block(0, 0, b.w, b.h, 8, if pressed { GREEN } else { 0xd4dfe2 });
-                self.block(
-                    1,
-                    1,
-                    b.w - 2,
-                    b.h - 2,
-                    7,
-                    if pressed { GREEN } else { WHITE },
-                );
-                self.text((0, 0, b.w, b.h), b.text, 14, false, text, DT_CENTER);
-            }
             FAN => {
-                self.block(0, 0, b.w, b.h, 8, fill);
+                self.block(0, 0, b.w, b.h, 7, fill);
                 let s = &app.settings.fan;
-                self.text((14, 0, 147, b.h), s, 14, true, text, DT_LEFT);
+                self.text((14, 0, b.w - 156, b.h), s, 14, true, text, DT_LEFT);
                 if let Some(rpm) = app.status.snapshot.fans.get(s) {
                     self.text(
-                        (167, 0, 89, b.h),
+                        (b.w - 142, 0, 100, b.h),
                         &format!("{rpm} RPM"),
                         13,
                         false,
-                        if pressed {
-                            WHITE
-                        } else if dim {
-                            text
-                        } else {
-                            SOFT
-                        },
+                        if pressed || dim { text } else { SOFT },
                         DT_RIGHT,
                     );
                 }
+                let x = b.w - 22;
                 self.poly(
                     &[
-                        (267, 16),
-                        (269, 15),
-                        (274, 20),
-                        (279, 15),
-                        (281, 16),
-                        (274, 23),
+                        (x - 7, 16),
+                        (x - 5, 15),
+                        (x, 20),
+                        (x + 5, 15),
+                        (x + 7, 16),
+                        (x, 23),
                     ],
                     text,
                 );
             }
+            ADMIN if dim => {
+                self.text(
+                    (0, 0, b.w, b.h),
+                    if app.admin {
+                        "已使用管理员权限"
+                    } else {
+                        "预览模式"
+                    },
+                    13,
+                    false,
+                    SOFT,
+                    DT_CENTER,
+                );
+            }
             _ => {
-                self.block(0, 0, b.w, b.h, 8, fill);
                 let label = if b.id == CLOCK_OR_POWER && app.settings.mode == Mode::Psu {
                     "功率  W"
                 } else {
                     b.text
                 };
-                self.text((0, 0, b.w, b.h), label, 15, true, text, DT_CENTER);
+                let size = if tool
+                    || (SOURCE_AUTO..=SOURCE_DEEPCOOL).contains(&b.id)
+                    || matches!(b.id, SETUP | ADMIN | QUIT)
+                {
+                    13
+                } else {
+                    14
+                };
+                if selected && !dim {
+                    self.block(0, 0, b.w, b.h, 7, if tool { 0xa6eddd } else { ACCENT });
+                    self.block(1, 1, b.w - 2, b.h - 2, 6, fill);
+                } else {
+                    self.block(0, 0, b.w, b.h, 7, fill);
+                }
+                self.text(
+                    (0, 0, b.w, b.h),
+                    label,
+                    size,
+                    selected || !tool,
+                    text,
+                    DT_CENTER,
+                );
             }
         }
         if state & ODS_FOCUS != 0 && state & ODS_NOFOCUSRECT == 0 {

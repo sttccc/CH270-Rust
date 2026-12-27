@@ -1,7 +1,8 @@
-use std::{env, fs, path::PathBuf};
+use std::{collections::BTreeMap, env, fmt::Write, fs, path::PathBuf};
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    embed_collector();
     let path = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("base.ico");
     fs::write(&path, icon()).unwrap();
     winresource::WindowsResource::new()
@@ -21,7 +22,38 @@ fn main() {
         .unwrap();
 }
 
-// ICO with a dark, rounded base and three illuminated bars. Draw at build
+// build.ps1 lists only the compiled collector and pinned dependencies. Never
+// sweep an arbitrary staging directory into a public executable.
+fn embed_collector() {
+    println!("cargo:rerun-if-env-changed=CH270_SENSOR_DIR");
+    println!("cargo:rerun-if-env-changed=CH270_SENSOR_HASHES");
+    let mut table = String::from("&[\n");
+    if let Some(dir) = env::var_os("CH270_SENSOR_DIR") {
+        let dir = PathBuf::from(dir);
+        let hashes: BTreeMap<String, String> =
+            serde_json::from_str(&env::var("CH270_SENSOR_HASHES").unwrap()).unwrap();
+        assert!(
+            hashes.contains_key("ch270-sensors.exe")
+                && hashes.contains_key("LibreHardwareMonitorLib.dll")
+        );
+        for (name, hash) in hashes {
+            assert!(
+                name.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
+                    && (name.ends_with(".dll") || name == "ch270-sensors.exe")
+            );
+            assert!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
+            let src = dir.join(&name);
+            println!("cargo:rerun-if-changed={}", src.display());
+            writeln!(table, "({name:?}, {hash:?}, include_bytes!({src:?})),").unwrap();
+        }
+    }
+    table.push(']');
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    fs::write(out.join("collector.rs"), table).unwrap();
+}
+
+// ICO with a white, rounded base and three turquoise bars. Draw at build
 // time so the program and tray do not need vendor resources or loose files.
 fn icon() -> Vec<u8> {
     let mut out = vec![0, 0, 1, 0, 3, 0];
@@ -44,15 +76,15 @@ fn icon() -> Vec<u8> {
                 let px = if edge(x) + edge(y) > 16. {
                     [0; 4]
                 } else if (11.0..13.0).contains(&y) && (3.0..13.0).contains(&x) {
-                    [240, 244, 242, 255]
+                    [45, 41, 18, 255]
                 } else if y < 10.0
                     && ((y >= 6. && (3.0..5.0).contains(&x))
                         || (y >= 3. && (7.0..9.0).contains(&x))
                         || (y >= 5. && (11.0..13.0).contains(&x)))
                 {
-                    [183, 232, 65, 255]
+                    [167, 201, 0, 255]
                 } else {
-                    [39, 34, 19, 255]
+                    [251, 252, 250, 255]
                 };
                 data.extend(px);
             }

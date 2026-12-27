@@ -4,6 +4,7 @@ mod instance;
 mod paint;
 mod setup;
 mod tray;
+mod twin;
 
 use ch270::{
     model::{CpuField, Mode, Page, PsuField, Settings, Source, Unit},
@@ -22,7 +23,7 @@ use windows_sys::{
         Graphics::Gdi::*,
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Controls::{DRAWITEMSTRUCT, ODT_BUTTON},
+            Controls::{DRAWITEMSTRUCT, ODT_BUTTON, WM_MOUSELEAVE},
             HiDpi::*,
             Input::KeyboardAndMouse::*,
             WindowsAndMessaging::*,
@@ -34,8 +35,15 @@ use windows_sys::{
 const CLASS: PCWSTR = w!("Ch270Rust.MainWindow");
 const PREVIEW_CLASS: PCWSTR = w!("Ch270Rust.PreviewWindow");
 const TITLE: &str = concat!("CH270 DIGITAL · 数显底座  v", env!("CARGO_PKG_VERSION"));
-const WIDTH: i32 = 708;
-const HEIGHT: i32 = 586;
+const WIDTH: i32 = twin::WIDTH;
+const ACCENT: u32 = 0x00c9a7;
+const HEIGHT: i32 = twin::TOP + twin::HEIGHT + 52;
+const PANEL: RECT = RECT {
+    left: 472,
+    top: 24,
+    right: 936,
+    bottom: HEIGHT - 24,
+};
 const STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
 const TRAY: u32 = WM_APP + 1;
 const OPEN: u32 = WM_APP + 2;
@@ -57,6 +65,14 @@ const SOURCE_HWINFO: usize = 115;
 const SOURCE_DEEPCOOL: usize = 116;
 const ADMIN: usize = 117;
 const SETUP: usize = 118;
+const LABELS: usize = 119;
+const EXPLODE: usize = 120;
+const RESET: usize = 121;
+const TOP_VIEW: usize = 122;
+const LEFT_VIEW: usize = 123;
+const OPEN_SETTINGS: usize = 124;
+const CLOSE_SETTINGS: usize = 125;
+const DONE: usize = 126;
 
 #[derive(Clone, Copy)]
 struct Button {
@@ -78,27 +94,46 @@ const fn button(id: usize, text: &'static str, x: i32, y: i32, w: i32, h: i32) -
         h,
     }
 }
-const BUTTONS: [Button; 17] = [
-    button(POWER, "数显开关", 624, 17, 58, 34),
-    button(CPU, "CPU", 44, 313, 94, 37),
-    button(GPU, "GPU", 145, 313, 94, 37),
-    button(PSU, "PSU", 246, 313, 94, 37),
-    button(C, "摄氏度  °C", 368, 313, 144, 37),
-    button(F, "华氏度  °F", 519, 313, 145, 37),
-    button(FAN, "选择风扇接口", 44, 391, 296, 37),
-    button(RPM, "转速  RPM", 368, 391, 144, 37),
-    button(CLOCK_OR_POWER, "频率  MHz", 519, 391, 145, 37),
-    button(SOURCE_AUTO, "自动", 168, 451, 100, 37),
-    button(SOURCE_PAWN, "PawnIO", 275, 451, 119, 37),
-    button(SOURCE_HWINFO, "HWiNFO", 401, 451, 124, 37),
-    button(SOURCE_DEEPCOOL, "DeepCool", 532, 451, 132, 37),
-    button(AUTO, "登录时自动启动", 24, 519, 179, 36),
-    button(SETUP, "安装选项", 260, 516, 130, 34),
-    button(ADMIN, "以管理员身份重启", 402, 516, 170, 34),
-    button(QUIT, "退出程序", 584, 516, 100, 34),
+impl Button {
+    fn in_panel(self) -> bool {
+        !matches!(
+            self.id,
+            TOP_VIEW | LEFT_VIEW | LABELS | EXPLODE | RESET | OPEN_SETTINGS
+        )
+    }
+}
+
+const BUTTONS: [Button; 25] = [
+    button(TOP_VIEW, "俯视", 484, 17, 56, 34),
+    button(LEFT_VIEW, "左视", 550, 17, 56, 34),
+    button(LABELS, "硬件标注", 616, 17, 98, 34),
+    button(EXPLODE, "拆解视图", 724, 17, 98, 34),
+    button(RESET, "重置视角", 832, 17, 100, 34),
+    button(OPEN_SETTINGS, "点击底座打开设置", 762, HEIGHT - 44, 170, 36),
+    button(CLOSE_SETTINGS, "关闭底座设置", 876, 42, 32, 32),
+    button(POWER, "数显开关", 803, 41, 52, 34),
+    button(CPU, "CPU", 500, 228, 130, 36),
+    button(GPU, "GPU", 639, 228, 130, 36),
+    button(PSU, "PSU", 778, 228, 130, 36),
+    button(C, "摄氏度  °C", 500, 304, 94, 36),
+    button(F, "华氏度  °F", 602, 304, 94, 36),
+    button(RPM, "转速  RPM", 712, 304, 94, 36),
+    button(CLOCK_OR_POWER, "频率  MHz", 814, 304, 94, 36),
+    button(FAN, "选择风扇接口", 608, 356, 300, 36),
+    button(SOURCE_AUTO, "自动", 500, 450, 76, 36),
+    button(SOURCE_PAWN, "PawnIO", 584, 450, 98, 36),
+    button(SOURCE_HWINFO, "HWiNFO", 690, 450, 102, 36),
+    button(SOURCE_DEEPCOOL, "DeepCool", 800, 450, 108, 36),
+    button(AUTO, "登录时自动启动", 500, 544, 179, 36),
+    button(SETUP, "安装选项", 500, 662, 84, 38),
+    button(ADMIN, "以管理员身份重启", 592, 662, 138, 38),
+    button(QUIT, "退出程序", 738, 662, 80, 38),
+    button(DONE, "完成", 830, 662, 78, 38),
 ];
 
 struct App {
+    view: twin::View,
+    settings_open: bool,
     settings: Settings,
     status: Status,
     worker: Worker,
@@ -123,6 +158,10 @@ impl App {
     fn selected(&self, id: usize) -> bool {
         let s = &self.settings;
         match id {
+            TOP_VIEW => self.view.angle() == twin::Angle::Top,
+            LEFT_VIEW => self.view.angle() == twin::Angle::Left,
+            LABELS => !self.view.hide_labels,
+            EXPLODE => self.view.exploded(),
             POWER => s.enabled,
             AUTO => self.startup.enabled(),
             CPU => s.mode == Mode::Cpu,
@@ -262,20 +301,47 @@ pub fn error(hwnd: HWND, text: &str) {
 fn px(dpi: u32, x: i32) -> i32 {
     (x * dpi as i32 + 48) / 96
 }
-fn dimensions(dpi: u32) -> (i32, i32) {
-    let mut r = RECT {
-        right: px(dpi, WIDTH),
-        bottom: px(dpi, HEIGHT),
-        ..Default::default()
-    };
+// Keep the whole settings panel reachable on high-DPI laptops and smaller monitors.
+fn dimensions(dpi: u32, area: RECT) -> (i32, i32) {
+    let mut r = RECT::default();
     unsafe {
         AdjustWindowRectExForDpi(&mut r, STYLE, 0, 0, dpi);
     }
-    (r.right - r.left, r.bottom - r.top)
+    let (dx, dy) = (r.right - r.left, r.bottom - r.top);
+    let available_x = area.right - area.left - dx - 12;
+    let available_y = area.bottom - area.top - dy - 12;
+    let scale = (dpi as i32)
+        .min(available_x * 96 / WIDTH)
+        .min(available_y * 96 / HEIGHT)
+        .clamp(48, 192) as u32;
+    (px(scale, WIDTH) + dx, px(scale, HEIGHT) + dy)
+}
+fn scale(hwnd: HWND) -> u32 {
+    let mut r = RECT::default();
+    unsafe {
+        GetClientRect(hwnd, &mut r);
+    }
+    ((r.right * 96 + WIDTH / 2) / WIDTH).clamp(48, 192) as u32
+}
+fn pointer(hwnd: HWND, lp: LPARAM, screen: bool) -> (i32, i32) {
+    let mut p = POINT {
+        x: lp as i16 as i32,
+        y: (lp >> 16) as i16 as i32,
+    };
+    if screen {
+        unsafe {
+            ScreenToClient(hwnd, &mut p);
+        }
+    }
+    let dpi = scale(hwnd) as i32;
+    (p.x * 96 / dpi, p.y * 96 / dpi - twin::TOP)
+}
+fn on_model(x: i32, y: i32) -> bool {
+    (0..twin::WIDTH).contains(&x) && (0..twin::HEIGHT).contains(&y)
 }
 fn layout(hwnd: HWND, create: bool) -> io::Result<()> {
     unsafe {
-        let dpi = GetDpiForWindow(hwnd);
+        let dpi = scale(hwnd);
         for b in BUTTONS {
             let (x, y, w, h) = (px(dpi, b.x), px(dpi, b.y), px(dpi, b.w), px(dpi, b.h));
             if create {
@@ -283,7 +349,10 @@ fn layout(hwnd: HWND, create: bool) -> io::Result<()> {
                     0,
                     w!("BUTTON"),
                     wide(b.text).as_ptr(),
-                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32,
+                    WS_CHILD
+                        | WS_TABSTOP
+                        | BS_OWNERDRAW as u32
+                        | if b.in_panel() { 0 } else { WS_VISIBLE },
                     x,
                     y,
                     w,
@@ -325,6 +394,40 @@ fn refresh(hwnd: HWND) {
         }
     }
 }
+// Only one group is visible and participates in dialog navigation. Hide the
+// children too, so clicks and Tab cannot reach a control behind the sheet.
+fn settings_panel(hwnd: HWND, open: bool) {
+    if with_app(|a| a.settings_open == open) {
+        return;
+    }
+    unsafe {
+        if GetCapture() == hwnd {
+            ReleaseCapture();
+        }
+        change_app(|a| {
+            a.view.cancel();
+            a.settings_open = open;
+        });
+        for b in BUTTONS {
+            let mode = if b.in_panel() == open {
+                SW_SHOWNA
+            } else {
+                SW_HIDE
+            };
+            ShowWindow(GetDlgItem(hwnd, b.id as i32), mode);
+        }
+        if IsWindowVisible(hwnd) != 0 && GetActiveWindow() == hwnd {
+            SetFocus(if open {
+                GetDlgItem(hwnd, CLOSE_SETTINGS as i32)
+            } else {
+                hwnd
+            });
+        }
+        refresh(hwnd);
+        UpdateWindow(hwnd);
+    }
+}
+
 fn refresh_startup() {
     let state = startup::state();
     change_app(|a| a.startup = state);
@@ -396,7 +499,27 @@ fn apply_startup(hwnd: HWND, toggle: bool) {
 
 fn command(hwnd: HWND, id: usize) {
     match id {
-        SHOW => show(hwnd),
+        LABELS | EXPLODE | RESET | TOP_VIEW | LEFT_VIEW => {
+            change_app(|a| match id {
+                TOP_VIEW => a.view.align(twin::Angle::Top),
+                LEFT_VIEW => a.view.align(twin::Angle::Left),
+                LABELS => a.view.hide_labels = !a.view.hide_labels,
+                EXPLODE => a.view.toggle_explode(),
+                _ => a.view.reset(),
+            });
+            refresh(hwnd);
+        }
+        SHOW => {
+            settings_panel(hwnd, false);
+            show(hwnd);
+        }
+        OPEN_SETTINGS => {
+            if unsafe { IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 } {
+                show(hwnd);
+            }
+            settings_panel(hwnd, true);
+        }
+        CLOSE_SETTINGS | DONE => settings_panel(hwnd, false),
         AUTO => apply_startup(hwnd, true),
         SETUP if with_app(|a| a.enabled(SETUP)) => setup::choose(hwnd),
         ADMIN if with_app(|a| a.enabled(ADMIN)) => {
@@ -451,6 +574,89 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     unsafe {
         match msg {
             WM_ERASEBKGND => return 1,
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
+                let (x, y) = pointer(hwnd, lp, false);
+                if with_app(|a| a.settings_open) {
+                    let inside = (PANEL.left..PANEL.right).contains(&x)
+                        && (PANEL.top..PANEL.bottom).contains(&(y + twin::TOP));
+                    if msg == WM_LBUTTONDOWN && !inside {
+                        settings_panel(hwnd, false);
+                    }
+                    return 0;
+                }
+                if on_model(x, y) && !with_app(|a| a.view.dragging()) {
+                    SetCapture(hwnd);
+                    change_app(|a| a.view.down(x, y, msg == WM_RBUTTONDOWN));
+                }
+            }
+            WM_MOUSEMOVE if !with_app(|a| a.settings_open) => {
+                let (x, y) = pointer(hwnd, lp, false);
+                if with_app(|a| a.view.dragging()) {
+                    if change_app(|a| a.view.motion(x, y)) {
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                    return 0;
+                }
+                let Some(over) = change_app(|a| a.view.hover(Some((x, y)))) else {
+                    return 0;
+                };
+                if over {
+                    TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    });
+                }
+                InvalidateRect(hwnd, null(), 0);
+            }
+            WM_MOUSELEAVE => {
+                if change_app(|a| a.view.hover(None)).is_some() {
+                    InvalidateRect(hwnd, null(), 0);
+                }
+            }
+            WM_LBUTTONUP | WM_RBUTTONUP if with_app(|a| a.view.dragging()) => {
+                let (x, y) = pointer(hwnd, lp, false);
+                let base = change_app(|a| a.view.up(x, y));
+                ReleaseCapture();
+                if base && msg == WM_LBUTTONUP {
+                    settings_panel(hwnd, true);
+                } else {
+                    InvalidateRect(hwnd, null(), 0);
+                }
+            }
+            WM_CAPTURECHANGED => {
+                change_app(|a| a.view.cancel());
+                for id in [TOP_VIEW, LEFT_VIEW] {
+                    InvalidateRect(GetDlgItem(hwnd, id as i32), null(), 0);
+                }
+                InvalidateRect(hwnd, null(), 0);
+            }
+            WM_MOUSEWHEEL => {
+                let (x, y) = pointer(hwnd, lp, true);
+                if on_model(x, y) && !with_app(|a| a.settings_open) {
+                    change_app(|a| a.view.zoom((wp >> 16) as i16 as i32, x, y));
+                    InvalidateRect(hwnd, null(), 0);
+                }
+            }
+            WM_SETCURSOR if lp as u16 == HTCLIENT as u16 && wp == hwnd as usize => {
+                let mut p = POINT::default();
+                GetCursorPos(&mut p);
+                ScreenToClient(hwnd, &mut p);
+                let dpi = scale(hwnd) as i32;
+                let (x, y) = (p.x * 96 / dpi, p.y * 96 / dpi - twin::TOP);
+                let cursor = with_app(|a| {
+                    if a.settings_open || !on_model(x, y) {
+                        IDC_ARROW
+                    } else if a.view.pick(x, y) == twin::Part::Empty {
+                        IDC_SIZEALL
+                    } else {
+                        IDC_HAND
+                    }
+                });
+                SetCursor(LoadCursorW(null_mut(), cursor));
+                return 1;
+            }
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let dc = BeginPaint(hwnd, &mut ps);
@@ -465,7 +671,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     return 1;
                 }
             }
-            WM_COMMAND if wp >> 16 == BN_CLICKED as usize => command(hwnd, wp & 0xffff),
+            WM_COMMAND if wp >> 16 == BN_CLICKED as usize => {
+                if lp == 0 || IsWindowVisible(lp as HWND) != 0 {
+                    command(hwnd, wp & 0xffff);
+                }
+            }
             WM_TIMER if wp == 2 => {
                 KillTimer(hwnd, 2);
                 refresh_startup();
@@ -481,12 +691,17 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             WM_DPICHANGED => {
                 let r = &*(lp as *const RECT);
-                let (w, h) = dimensions((wp & 0xffff) as u32);
+                let mut mon = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                GetMonitorInfoW(MonitorFromRect(r, MONITOR_DEFAULTTONEAREST), &mut mon);
+                let (w, h) = dimensions((wp & 0xffff) as u32, mon.rcWork);
                 SetWindowPos(
                     hwnd,
                     null_mut(),
-                    r.left,
-                    r.top,
+                    r.left.min(mon.rcWork.right - w).max(mon.rcWork.left),
+                    r.top.min(mon.rcWork.bottom - h).max(mon.rcWork.top),
                     w,
                     h,
                     SWP_NOZORDER | SWP_NOACTIVATE,
@@ -507,6 +722,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             WM_CLOSE => {
                 if with_app(|a| a.tray_ok) {
                     ShowWindow(hwnd, SW_HIDE);
+                    settings_panel(hwnd, false);
                 } else {
                     DestroyWindow(hwnd);
                 }
@@ -587,6 +803,8 @@ pub fn run() -> io::Result<()> {
             return Err(io::Error::last_os_error());
         }
         let app = App {
+            view: twin::View::default(),
+            settings_open: false,
             worker: Worker::start(settings.clone(), preview),
             settings,
             status: Status::default(),
@@ -598,9 +816,9 @@ pub fn run() -> io::Result<()> {
             last_tip: String::new(),
         };
         APP.set(Some(app));
-        let (w, h) = dimensions(GetDpiForSystem());
         let mut area = RECT::default();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0);
+        let (w, h) = dimensions(GetDpiForSystem(), area);
         let x = area.left + ((area.right - area.left - w) / 2).max(0);
         let y = area.top + ((area.bottom - area.top - h) / 2).max(0);
         let hwnd = CreateWindowExW(
@@ -620,6 +838,14 @@ pub fn run() -> io::Result<()> {
         if hwnd.is_null() {
             return Err(io::Error::last_os_error());
         }
+        use windows_sys::Win32::Graphics::Dwm::*;
+        let dark = 0i32;
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            (&dark as *const i32).cast(),
+            4,
+        );
         layout(hwnd, true)?;
         tray::update(hwnd, true);
         refresh(hwnd);
@@ -632,8 +858,14 @@ pub fn run() -> io::Result<()> {
         }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            if msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE as usize {
-                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            if msg.message == WM_KEYDOWN && msg.wParam == VK_F2 as usize {
+                settings_panel(hwnd, true);
+            } else if msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE as usize {
+                if with_app(|a| a.settings_open) {
+                    settings_panel(hwnd, false);
+                } else if msg.lParam & (1 << 30) == 0 {
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                }
             } else if IsDialogMessageW(hwnd, &msg) == 0 {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);

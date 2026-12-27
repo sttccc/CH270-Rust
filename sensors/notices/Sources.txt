@@ -1,4 +1,8 @@
-CH270 DIGITAL v0.3.2 • Bundled components and source code
+CH270 DIGITAL v0.4.0 • Bundled components and source code
+
+The standalone ch270.exe includes the collector, dependencies and notices.
+Run ch270.exe --licenses in a writable directory to export these notices
+and the included PawnIO.Modules source archive.
 
 The following unmodified libraries are dynamically loaded by ch270-sensors.exe.
 They are available under the Mozilla Public License 2.0 (see MPL-2.0.txt).

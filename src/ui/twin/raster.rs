@@ -1,0 +1,527 @@
+//! Software triangle rasterizer. A depth buffer resolves opaque geometry and
+//! an ID buffer supports mouse picking. The panes are composited afterwards.
+//! Only the projected LED samples change on a telemetry tick.
+use super::{
+    Angle, Camera, HEIGHT, Part, WIDTH,
+    mesh::{Face, Mesh, V},
+    segments,
+};
+
+#[derive(Default)]
+pub(in crate::ui) struct Image {
+    angle: Angle,
+    pub width: usize,
+    pub height: usize,
+    pub pixels: Vec<u32>,
+    ids: Vec<Part>,
+    spots: Vec<Spot>,
+    base_edge: Vec<(usize, u32)>,
+    pub anchors: [Option<(i32, i32)>; 4],
+}
+struct Spot {
+    pixel: usize,
+    base: u32,
+    column: usize,
+    digit: usize,
+    bit: u8,
+    coverage: u32,
+}
+impl Image {
+    pub(super) fn pick(&self, x: i32, y: i32, labels: bool) -> Part {
+        if labels {
+            for label in self.angle.labels() {
+                let (l, t) = label.pos;
+                if (l..l + 132).contains(&x) && (t..t + 81).contains(&y) {
+                    return label.part;
+                }
+            }
+        }
+        if self.width == 0
+            || self.height == 0
+            || !(0..WIDTH).contains(&x)
+            || !(0..HEIGHT).contains(&y)
+        {
+            return Part::Empty;
+        }
+        self.ids[y as usize * self.height / HEIGHT as usize * self.width
+            + x as usize * self.width / WIDTH as usize]
+    }
+    pub(super) fn update(&mut self, values: Option<[u16; 4]>, highlight: bool) {
+        for &(pixel, original) in &self.base_edge {
+            self.pixels[pixel] = if highlight {
+                crate::ui::ACCENT
+            } else {
+                original
+            };
+        }
+        let mut masks = [[0; 4]; 4];
+        if let Some(data) = values {
+            for (digits, value) in masks.iter_mut().zip(data) {
+                for (d, b) in digits
+                    .iter_mut()
+                    .zip(value.min(9999).to_string().bytes().rev())
+                {
+                    *d = segments(b);
+                }
+            }
+        }
+        for s in &self.spots {
+            self.pixels[s.pixel] = if masks[s.column][s.digit] & s.bit != 0 {
+                mix(s.base, 0xe2fffe, s.coverage)
+            } else {
+                s.base
+            }
+        }
+    }
+}
+
+struct Projection {
+    orthographic: bool,
+    right: V,
+    up: V,
+    eye: V,
+    width: f32,
+    height: f32,
+    scale: f32,
+    exploded: bool,
+}
+const DIST: f32 = 1660.;
+impl Projection {
+    fn new(camera: Camera, w: usize, h: usize) -> Self {
+        let (s, c) = camera.yaw.sin_cos();
+        let (a, b) = camera.pitch.sin_cos();
+        let k = h as f32 / HEIGHT as f32;
+        let fit = h as f32 / 560. * camera.zoom;
+        let mut projection = Self {
+            orthographic: camera.angle != Angle::Orbit,
+            right: V(c, 0., -s),
+            up: V(-s * a, b, -c * a),
+            eye: V(s * b, a, c * b),
+            width: w as f32 * 0.5 + camera.offset.0 * k,
+            height: h as f32 * super::CENTER_Y + camera.offset.1 * k,
+            scale: fit * if camera.exploded { 0.694 } else { 0.91 },
+            exploded: camera.exploded,
+        };
+        // Exact orthogonal bases keep the same mm/pixel at every depth.
+        // Both views use +Z for the glass side (down in plan, right in elevation).
+        if projection.orthographic {
+            let (right, up, eye, scale) = match camera.angle {
+                Angle::Top => (V(1., 0., 0.), V(0., 0., -1.), V(0., 1., 0.), 1.48),
+                Angle::Left => (V(0., 0., 1.), V(0., 1., 0.), V(-1., 0., 0.), 1.01),
+                Angle::Orbit => unreachable!(),
+            };
+            return Self {
+                right,
+                up,
+                eye,
+                scale: if camera.exploded {
+                    projection.scale
+                } else {
+                    fit * scale
+                },
+                ..projection
+            };
+        }
+        // Keep all eight corners in view when orbiting at normal zoom.
+        let (rx, ry, rz) = if camera.exploded {
+            (311., 345., 202.)
+        } else {
+            (148., 243., 113.)
+        };
+        for x in [-rx, rx] {
+            for y in [-ry, ry] {
+                for z in [-rz, rz] {
+                    let p = V(x, y, z);
+                    let screen_y =
+                        p.dot(projection.up).abs() * DIST / (DIST - p.dot(projection.eye));
+                    let limit = if camera.exploded {
+                        302.
+                    } else if p.dot(projection.up) > 0. {
+                        249.
+                    } else {
+                        269.
+                    };
+                    projection.scale = projection.scale.min(fit * limit / screen_y);
+                }
+            }
+        }
+        projection
+    }
+    fn offset(&self, part: Part) -> V {
+        if self.exploded {
+            part.shift()
+        } else {
+            V::default()
+        }
+    }
+    fn point(&self, p: V) -> V {
+        if self.orthographic {
+            return V(
+                self.width + p.dot(self.right) * self.scale,
+                self.height - p.dot(self.up) * self.scale,
+                1. + p.dot(self.eye) / DIST,
+            );
+        }
+        let w = DIST / (DIST - p.dot(self.eye));
+        V(
+            self.width + p.dot(self.right) * self.scale * w,
+            self.height - p.dot(self.up) * self.scale * w,
+            w,
+        )
+    }
+    fn world(&self, x: f32, y: f32, w: f32) -> V {
+        let u = (x - self.width) / self.scale;
+        let v = (self.height - y) / self.scale;
+        if self.orthographic {
+            return self.right * u + self.up * v + self.eye * ((w - 1.) * DIST);
+        }
+        (self.right * u + self.up * v) * (1. / w) + self.eye * (DIST - DIST / w)
+    }
+    fn light(&self, face: &Face, focus: Part) -> u32 {
+        let mut normal = face.normal;
+        let to_eye = if self.orthographic {
+            self.eye
+        } else {
+            self.eye * DIST - face.vertices[0] - self.offset(face.part)
+        };
+        if normal.dot(to_eye) < 0. {
+            normal = normal * (-1.);
+        }
+        let mut col = face.color & 0xffffff;
+        if face.color >> 24 == 0 {
+            let key = normal.dot(V(-0.4, 0.75, 0.52)).max(0.);
+            let rim = (1. - normal.dot(self.eye).abs()).clamp(0., 1.).powi(3);
+            let side = normal.dot(V(0.73, 0.38, -0.55)).max(0.);
+            let a = 0.48 + 0.87 * key + 0.17 * side;
+            let component =
+                |n: u32, f: f32, r: f32| (((col >> n) & 255) as f32 * f + rim * r).min(255.) as u32;
+            col = (component(16, a + 0.028, 22.) << 16)
+                | (component(8, a + 0.046, 28.) << 8)
+                | component(0, a + 0.052, 31.);
+        }
+        if face.part == focus {
+            mix(col, 0x00d4b4, 100)
+        } else if focus != Part::Empty && face.color >> 24 == 0 {
+            mix(col, 0xc1cfd6, 67)
+        } else {
+            col
+        }
+    }
+}
+
+fn mix(a: u32, b: u32, t: u32) -> u32 {
+    let rb = ((a & 0xff00ff) * (256 - t) + (b & 0xff00ff) * t) >> 8;
+    let g = ((a & 0x00ff00) * (256 - t) + (b & 0x00ff00) * t) >> 8;
+    (rb & 0xff00ff) | (g & 0x00ff00)
+}
+
+struct Buffer {
+    w: usize,
+    h: usize,
+    color: Vec<u32>,
+    depth: Vec<f32>,
+    id: Vec<Part>,
+}
+impl Buffer {
+    fn new(w: usize, h: usize) -> Self {
+        Self {
+            w,
+            h,
+            color: vec![0; w * h],
+            depth: vec![0.; w * h],
+            id: vec![Part::Empty; w * h],
+        }
+    }
+    // Interpolate reciprocal distance in perspective, linear depth in orthographic views.
+    fn triangle(&mut self, [a, b, c]: [V; 3], part: Part, color: u32, alpha: u32) {
+        let V(x, y, z) = a;
+        let V(dx, dy, dz) = b - a;
+        let V(ex, ey, ez) = c - a;
+        let det = dx * ey - dy * ex;
+        if det.abs() < 0.0001 {
+            return;
+        }
+        let ix0 = x.min(b.0).min(c.0) as usize;
+        let iy0 = y.min(b.1).min(c.1) as usize;
+        let ix1 = (x.max(b.0).max(c.0).ceil() as usize).min(self.w);
+        let iy1 = (y.max(b.1).max(c.1).ceil() as usize).min(self.h);
+        if ix0 >= ix1 || iy0 >= iy1 {
+            return;
+        }
+        let (ux, uy, vx, vy) = (ey / det, -ex / det, -dy / det, dx / det);
+        let x0 = ix0 as f32 + 0.5 - x;
+        for iy in iy0..iy1 {
+            let y0 = iy as f32 + 0.5 - y;
+            let (mut u, mut v) = (x0 * ux + y0 * uy, x0 * vx + y0 * vy);
+            let row = iy * self.w;
+            for i in row + ix0..row + ix1 {
+                if u >= -1e-5 && v >= -1e-5 && u + v <= 1.00001 {
+                    let w = z + u * dz + v * ez;
+                    if w > self.depth[i] {
+                        if alpha == 0 {
+                            self.depth[i] = w;
+                            self.id[i] = part;
+                            self.color[i] = color;
+                        } else {
+                            self.color[i] = mix(self.color[i], color, alpha);
+                        }
+                    }
+                }
+                u += ux;
+                v += vx;
+            }
+        }
+    }
+    fn shade(&mut self, ss: usize, focus: Part, proj: &Projection) {
+        // Contact shadows on the interior. Sample neighbouring depths at
+        // two radii; distant silhouettes should not shadow the whole case.
+        let r = (self.h / 200).max(2);
+        let outer = 2 * r;
+        for y in outer..self.h.saturating_sub(outer) {
+            for x in outer..self.w.saturating_sub(outer) {
+                let i = y * self.w + x;
+                let part = self.id[i];
+                if part == Part::Empty {
+                    continue;
+                }
+                let z = self.depth[i];
+                let mut sum = 0;
+                for step in [
+                    r,
+                    r * self.w,
+                    outer + outer * self.w,
+                    outer * self.w - outer,
+                ] {
+                    for j in [i - step, i + step] {
+                        let d = self.depth[j] - z;
+                        if d > 0.003 && d < 0.055 {
+                            sum += 19;
+                        }
+                    }
+                }
+                // Soft reflections across the aluminium. Work in object
+                // space so the finish stays attached to moving parts.
+                let p = proj.world(x as f32, y as f32, z) - proj.offset(part);
+                let key = (p.0 + 0.31 * p.1 + 0.32 * p.2) * 0.006;
+                let sheen = (1. - (key + 0.52).abs() * 1.5).max(0.).powi(2);
+                let edge = (1. - (key - 0.63).abs() * 5.).max(0.).powi(2);
+                let lit = (self.color[i] >> 8) & 255;
+                if lit > 68 && lit < 246 {
+                    let white = ((sheen * 79. + edge * 71.) * (lit as f32 / 180.)) as u32;
+                    self.color[i] = mix(self.color[i], 0xf5feff, white);
+                    let falloff = ((120. - p.2) * 0.22 + (240. - p.1) * 0.039).clamp(0., 64.);
+                    sum += falloff as u32;
+                }
+                if sum > 0 {
+                    self.color[i] = mix(self.color[i], 0x0f2331, sum);
+                }
+                if part == focus
+                    && [i - ss, i + ss, i - ss * self.w, i + ss * self.w]
+                        .iter()
+                        .any(|&j| self.id[j] != part)
+                {
+                    self.color[i] = 0x00a78e;
+                }
+            }
+        }
+    }
+}
+
+// A radial studio wash, faint registration grid and a projected floor.
+fn background(x: f32, y: f32, camera: Camera) -> u32 {
+    let dx = x - WIDTH as f32 * 0.5 - camera.offset.0;
+    let dy = y - HEIGHT as f32 * super::CENTER_Y - camera.offset.1;
+    let t = (1. - (dx / 481.).powi(2) - (dy / 412.).powi(2)).max(0.);
+    let mut c = mix(0xffffff, 0xe3f2f1, (t * 220.) as u32);
+    if y < 460. {
+        let dot = ((x + 16.) % 32. - 16.).abs().max((y % 32. - 16.).abs());
+        if dot < 0.94 {
+            c = mix(c, 0x7aaba9, 68);
+        }
+    } else {
+        let d = (y - 460.) / (HEIGHT as f32 - 460.);
+        let dist = |a: f32| (a - a.round()).abs();
+        let line = dist(dx / (22. + 70. * d)).min(dist(38. / (1. + 2.8 * d)) * 0.5);
+        if line < 0.029 {
+            c = mix(
+                c,
+                0x82ada9,
+                ((0.029 - line) * 1700. * d * (1. - d) * 3.) as u32,
+            );
+        }
+    }
+    if camera.angle != Angle::Top {
+        let ground = if camera.exploded { 249. } else { 267. };
+        let shadow =
+            (1. - (dx / camera.zoom / 258.).powi(2) - ((dy / camera.zoom - ground) / 45.).powi(2))
+                .max(0.);
+        c = mix(c, 0x4b7279, (shadow * shadow * 117.) as u32);
+    }
+    c
+}
+
+// Record seven-segment coordinates on the actual visible display surface.
+// Covered pixels have another part or a different depth and never light up.
+fn spot(p: V, pixel: usize, base: u32) -> Option<Spot> {
+    if (p.2 - 111.8).abs() > 0.18 || (p.1 + 200.).abs() > 7. {
+        return None;
+    }
+    let y = p.1 + 200.;
+    for (column, x) in [-60., -18., 23., 68.].into_iter().enumerate() {
+        let left = x - p.0;
+        if !(0.0..35.).contains(&left) {
+            continue;
+        }
+        let digit = (left / 8.75) as usize;
+        let u = left % 8.75 - 4.375;
+        let h = (y.abs() - 5.55).abs().min(y.abs()).max(u.abs() - 2.7);
+        let v = (u.abs() - 2.75).abs().max((y.abs() - 2.8).abs() - 2.2);
+        let bit = if h < v {
+            if y > 2.8 {
+                0
+            } else if y < -2.8 {
+                3
+            } else {
+                6
+            }
+        } else if u < 0. {
+            if y > 0. { 1 } else { 2 }
+        } else if y > 0. {
+            5
+        } else {
+            4
+        };
+        let coverage = ((1.25 - h.min(v)) * 270.).clamp(0., 256.) as u32;
+        if coverage > 0 {
+            return Some(Spot {
+                pixel,
+                base,
+                column,
+                digit,
+                bit: 1 << bit,
+                coverage,
+            });
+        }
+    }
+    None
+}
+
+pub(super) fn render(
+    scene: &Mesh,
+    cam: Camera,
+    focus: Part,
+    width: usize,
+    height: usize,
+    quick: bool,
+) -> Image {
+    let ss = if quick || width * height > 1_350_000 {
+        1
+    } else {
+        2
+    };
+    let (w, h) = (width * ss, height * ss);
+    let proj = Projection::new(cam, w, h);
+    let mut fb = Buffer::new(w, h);
+    let mut transparent = vec![];
+    for face in &scene.faces {
+        if cam.exploded && face.part == Part::Case {
+            continue;
+        }
+        let delta = proj.offset(face.part);
+        let tri = face.vertices.map(|v| proj.point(v + delta));
+        let rgb = proj.light(face, focus);
+        let alpha = face.color >> 24;
+        if alpha == 0 || alpha == 255 {
+            fb.triangle(tri, face.part, rgb, 0);
+        } else {
+            transparent.push((tri, rgb, alpha));
+        }
+    }
+    if !quick {
+        fb.shade(ss, focus, &proj);
+    }
+    let sx = WIDTH as f32 / w as f32;
+    let sy = HEIGHT as f32 / h as f32;
+    let sky = |x: usize, y: usize| background(x as f32 * sx, y as f32 * sy, cam);
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            if fb.id[i] == Part::Empty {
+                fb.color[i] = sky(x, y);
+            }
+        }
+    }
+    transparent.sort_unstable_by(|a, b| {
+        let depth = |t: [V; 3]| t[0].2 + t[1].2 + t[2].2;
+        depth(a.0).total_cmp(&depth(b.0))
+    });
+    for (tri, rgb, alpha) in transparent {
+        fb.triangle(tri, Part::Case, rgb, alpha);
+    }
+    let mut out = Image {
+        angle: cam.angle,
+        width,
+        height,
+        pixels: Vec::with_capacity(width * height),
+        ids: Vec::with_capacity(width * height),
+        ..Default::default()
+    };
+    let mut best = [f32::INFINITY; 4];
+    // Cache the visible outline while the full-resolution ID buffer is
+    // available. Hovering shouldn't trigger another 3D render.
+    let edge = (2 * width / WIDTH as usize).max(1) * ss;
+    let targets: Vec<_> = cam
+        .angle
+        .labels()
+        .iter()
+        .map(|tag| (tag.part, proj.point(tag.pin + proj.offset(tag.part))))
+        .collect();
+    for y in 0..height {
+        for x in 0..width {
+            let i = y * ss * w + x * ss;
+            let c = if ss == 1 {
+                fb.color[i]
+            } else {
+                let p = mix(fb.color[i], fb.color[i + 1], 128);
+                let q = mix(fb.color[i + w], fb.color[i + w + 1], 128);
+                mix(p, q, 128)
+            };
+            let part = fb.id[i];
+            if part == Part::Display
+                && !quick
+                && x * ss >= edge
+                && x * ss + edge < w
+                && y * ss >= edge
+                && y * ss + edge < h
+                && [i - edge, i + edge, i - edge * w, i + edge * w]
+                    .iter()
+                    .any(|&j| fb.id[j] != Part::Display)
+            {
+                out.base_edge.push((out.pixels.len(), c));
+            }
+            let (u, v) = (x as f32 * ss as f32 + 0.5, y as f32 * ss as f32 + 0.5);
+            if part == Part::Display
+                && let Some(s) = spot(
+                    proj.world(u, v, fb.depth[i]) - proj.offset(part),
+                    out.pixels.len(),
+                    c,
+                )
+            {
+                out.spots.push(s);
+            }
+            for (j, &(target_part, target)) in targets.iter().enumerate() {
+                if target_part != part {
+                    continue;
+                }
+                let d = (target.0 - u).powi(2) + (target.1 - v).powi(2);
+                if d < best[j] {
+                    best[j] = d;
+                    out.anchors[j] = Some(((u * sx) as i32, (v * sy) as i32));
+                }
+            }
+            out.pixels.push(c);
+            out.ids.push(part);
+        }
+    }
+    out
+}

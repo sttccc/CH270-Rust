@@ -1,12 +1,35 @@
 # CH270 Rust
 
-[下载 v0.3.2 测试版 · Windows x64](https://github.com/sttccc/CH270-Rust/releases/download/v0.3.2/CH270-Rust-v0.3.2-Windows-x64.zip) · [登录启动](#登录启动) · [开发历程](#开发历程) · [所有版本](https://github.com/sttccc/CH270-Rust/releases) · [反馈兼容性](https://github.com/sttccc/CH270-Rust/issues/new/choose) · [English](#english)
+**[下载 v0.4.0 单文件版 · ch270.exe](https://github.com/sttccc/CH270-Rust/releases/download/v0.4.0/ch270.exe)** · [完整 ZIP](https://github.com/sttccc/CH270-Rust/releases/download/v0.4.0/CH270-Rust-v0.4.0-Windows-x64.zip) · [版本说明和校验文件](https://github.com/sttccc/CH270-Rust/releases/tag/v0.4.0) · [3D 机箱](#3d-机箱) · [登录启动](#登录启动) · [开发历程](#开发历程) · [反馈兼容性](https://github.com/sttccc/CH270-Rust/issues/new/choose) · [English](#english)
 
 CH270 Rust 是九州风神 **CH270 DIGITAL** 机箱数显底座的非官方 Windows 控制软件。它通过 USB HID 每秒刷新一次读数。CPU 第四栏可以固定显示风扇转速或主频，两个选项之间只会手动切换。
 
+下载并双击 `ch270.exe` 即可打开白色 3D 主界面并控制底座。主程序内置模型、采集模块和诊断工具，可以单独放在任意固定目录。ZIP 中的程序完全相同，另附使用说明、截图、可编辑的 GLB 模型和第三方许可。
+
 使用 **PawnIO** 或 **HWiNFO** 即可独立运行，无需安装 DeepCool 或 FanControl。程序只读取传感器并更新底座，不接管风扇、水泵或灯效。
 
-![CH270 Rust v0.3.2 只读预览，显示 CPU 温度、功耗、占用率和风扇转速](docs/CH270.png)
+![CH270 Rust v0.4.0 只读预览，白色主界面上的半透明机箱和实时硬件标注](docs/CH270.png)
+
+## 3D 机箱
+
+**点击 3D 机箱下方的数显底座**，即可打开[底座设置和四项读数预览](docs/CH270-settings.png)。熄屏时也能点。看不到底座时可按 `F2`，或右键点击托盘图标，选择“底座设置”。
+
+**只想看 3D 效果**时，在程序所在目录打开 PowerShell，执行 `.\ch270.exe --preview`。预览可与旧版并行，读取已有设置和传感器，不写屏、不保存设置、不更新登录任务。预览仍需相应的传感器权限。
+
+| 操作 | 效果 |
+| --- | --- |
+| 按住左键拖动、按住右键拖动、滚轮 | 分别旋转、平移、缩放。滚轮放大时以鼠标位置为中心 |
+| [俯视](docs/CH270-top.png)、[左视](docs/CH270-left.png) | 正投影显示电源和两把 120 mm 风扇的位置与尺寸。拖动左键返回自由旋转，右键平移仍保留正投影 |
+| 单击 CPU、显卡等部件或标注 | 高亮部件，查看下方详情。单击空白处或再点一次取消，实体屏保持当前模式 |
+| 硬件标注、拆解视图、重置视角 | 隐藏或显示读数，分开查看内部件，恢复初始视图 |
+| 单击数显底座或按 `F2` | 机箱转到正面，右侧弹出设置。可切换页面、单位和传感器来源。模型底座与面板中的预览同步更新 |
+| 点“完成”、面板右上角的 ×、面板外空白处或按 `Esc` | 关闭设置，恢复原来的视角和部件选择。正常运行时更改即时生效，关闭面板不会撤销更改 |
+
+外形参考 [CH270 DIGITAL WH 产品规格](https://global.deepcool.com/products/Cases/CH270-Digital-WH-High-Airflow-Vertical-M-ATX-Compact-Case-with-Data-Screen/2025/20033.shtml)，长宽高为 296 × 225 × 486 毫米。内部布局按一台白色装机样例近似建模，含竖装显卡、塔式散热器、双内存和机箱风扇。电源按[九州风神 PQ650P 白金统治者](https://cn.deepcool.com/products/PowerSupplyUnits/powersupplyunits/PQ650P-ATX3.1-Modular-Power-Supply/2024/19146.shtml)的 150 × 140 × 86 mm 外廓竖装在背板侧，风扇和格栅均在外廓内。两把顶扇和两把侧扇靠近玻璃。模型省略全部线材，标注尺寸仅描述模型，不能用于装机间隙校核。
+
+常规视图的风扇读数来自选定的 CPU 风扇接口，其他风扇的叶片仅作结构展示。电源型号为建模参考，PSU 暂无遥测。预览内容表示当前所选页面，连接状态和实际采集来源可在底座设置的“传感器来源”一栏查看。
+
+应用内置模型，无需联网加载。[查看拆解视图](docs/CH270-exploded.png)。压缩包另附 `docs/CH270.glb`，可在 Blender 中查看和编辑 11 组部件。独立文件只含几何与材质。
 
 ## 适用范围
 
@@ -29,24 +52,27 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 | [v0.2.0 · 历史测试版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.2.0) | 修正多字节数值的发送顺序，取消转速与频率轮播。用固定值连续测试 20 秒，实体屏正确显示 44 °C、36 W、2% 和 1105 RPM。此版仍需原厂服务。[查看当时的源码和界面](https://github.com/sttccc/CH270-Rust/tree/v0.2.0) |
 | v0.3.0 · 内测 | 加入 PawnIO 和 HWiNFO 两种独立采集方式。实测发现，即使以管理员身份运行，部分硬件仍无法通过 PawnIO 取得完整读数。 |
 | [v0.3.1](https://github.com/sttccc/CH270-Rust/releases/tag/v0.3.1) | 更新 PawnIO 采集模块，增加权限标识、管理员重启和逐项诊断。在已验证的硬件上，CPU 页四项实时读数均已恢复。 |
-| [v0.3.2 · 推荐测试版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.3.2) | 唤醒后重建采集连接，过滤异常功耗。增加传感器安装选项和一次授权的 PawnIO 登录启动。 |
+| [v0.3.2](https://github.com/sttccc/CH270-Rust/releases/tag/v0.3.2) | 唤醒后重建采集连接，过滤异常功耗。增加传感器安装选项和一次授权的 PawnIO 登录启动。 |
+| [v0.4.0 · 单文件 3D 测试版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.4.0) | 3D 机箱、底座控制、传感器采集与诊断共用一个 EXE。点击模型底座弹出设置。支持拆解、俯视、左视和只读预览。 |
 
 ## 开始使用
 
-1. 将整个压缩包解压到一个固定目录。请保留 ch270.exe 同级的 sensors 文件夹。采集模块使用 Windows 的 .NET Framework 4.7.2 或更高版本，建议使用 Windows 10 / 11 x64 和 .NET Framework 4.8。
+1. 保存 `ch270.exe` 到固定目录，或解压完整 ZIP。两种方式任选其一。采集模块使用 Windows 的 .NET Framework 4.7.2 或更高版本，建议使用 Windows 10 / 11 x64 和 .NET Framework 4.8。
 2. 如正在运行 DeepCool 桌面程序，请从托盘退出它。无需卸载或停服务。若原厂软件同时负责调速，先确认退出它不会影响你的调速方案。
-3. 打开 `ch270.exe`。未检测到 PawnIO、DeepCool 或可用的 HWiNFO 共享内存时，程序会显示“安装选项”。可以前往 [PawnIO 官网](https://pawnio.eu/) 安装标准签名版驱动，或访问 [DeepCool 下载中心](https://global.deepcool.com/downloadpage/)。也可跳过，之后从主窗口或托盘再打开。程序不会静默安装驱动。
-4. 使用 PawnIO 读取 CPU 和主板风扇时，推荐按下方[登录启动](#登录启动)设置一次。只想本次使用时，点击“以管理员身份重启”。窗口顶部应显示“管理员”。HWiNFO 或 DeepCool 服务可按普通权限运行。
-5. 默认显示 CPU、摄氏度和 CPU 风扇转速。选中“PawnIO”可单独测试独立采集。请检查面板下方的实际来源和四个数值，核对界面与底座。如主板使用通用接口名，请手动选择对应风扇接口。
-6. 关闭窗口会收进托盘。单击图标可打开设置，右键可切换来源、模式或退出。切回旧版前请点“退出程序”。显示设置自动保存到 `%APPDATA%\CH270-Rust\settings.json`。
+3. 打开 `ch270.exe`。未检测到 PawnIO、DeepCool 或可用的 HWiNFO 共享内存时，程序会显示“安装选项”。可以前往 [PawnIO 官网](https://pawnio.eu/) 安装标准签名版驱动，或访问 [DeepCool 下载中心](https://global.deepcool.com/downloadpage/)。也可跳过，之后从底座设置或托盘再打开。程序不会静默安装驱动。
+4. 单击模型底座打开设置。使用 PawnIO 读取 CPU 和主板风扇时，推荐按下方[登录启动](#登录启动)设置一次。只想本次使用时，点击“以管理员身份重启”。重启后再次打开底座设置，可在登录启动选项旁确认“管理员权限”。HWiNFO 或 DeepCool 服务可按普通权限运行。
+5. 默认显示 CPU、摄氏度和 CPU 风扇转速。选中“PawnIO”可单独测试独立采集。请在“传感器来源”旁确认实际来源，并核对面板顶部的预览与实体底座的四项读数。如主板使用通用接口名，请手动选择对应风扇接口。
+6. 关闭窗口会收进托盘。单击托盘图标可显示机箱，右键可打开底座设置、切换来源和模式或退出。切回旧版前请点“退出程序”。显示设置自动保存到 `%APPDATA%\CH270-Rust\settings.json`。
 
 ## 登录启动
 
-1. 已安装 PawnIO 的用户选择“自动”或“PawnIO”，勾选“登录时自动启动”，阅读提示后确认 Windows 管理员授权。升级旧版时，请在新版本中勾选一次，让启动项指向新版本。
+1. 已安装 PawnIO 的用户在底座设置中选择“自动”或“PawnIO”，勾选“登录时自动启动”，阅读提示后确认 Windows 管理员授权。升级旧版时，请在新版本中勾选一次，让启动项指向新版本。
 2. 看到“已启用管理员登录任务”后，下次登录约 5 秒后程序会自动在托盘启动。若开机时主板驱动未就绪，采集模块会重试。原厂程序也在自启动时，请在原厂关闭桌面程序自启动以免争用底座。
 3. 取消勾选会移除本程序的登录任务。改选 HWiNFO 或 DeepCool 时，已启用的自启动改用普通权限。安装 PawnIO 前就启用了普通自启动的用户，可再次点击“PawnIO”来更新启动方式。
 
-管理员登录任务仅适用于当前管理员账户。程序先核对采集模块的 SHA-256，将运行所需文件放入 `%ProgramFiles%\CH270 Rust\<用户 SID>\<版本>`，然后注册名为 `CH270-Rust-<用户 SID>` 的交互式登录任务。任务不保存密码。普通自启动使用当前用户的 Run 项。彻底卸载前先取消自启动并退出程序，再删除自己的程序副本。
+管理员登录任务仅适用于当前管理员账户。程序先核对采集模块的 SHA-256，将运行所需文件放入 `%ProgramFiles%\CH270 Rust\<用户 SID>\<版本>`，然后注册名为 `CH270-Rust-<用户 SID>` 的交互式登录任务。任务不保存密码。普通自启动使用当前用户的 Run 项。卸载前先取消自启动并退出程序，再删除自己的程序副本及对应版本的采集目录。
+
+首次使用 PawnIO 时，程序核对内置组件并按需展开。普通权限使用 `%LOCALAPPDATA%\CH270-Rust\0.4.0\`，管理员权限使用 `%ProgramFiles%\CH270 Rust\<用户 SID>\0.4.0\`。后台采集进程 `ch270-sensors.exe` 由主程序管理，不需要手动启动。PawnIO 驱动仍需另外安装。使用 HWiNFO 或 DeepCool 时直接读取对应服务。
 
 ## 传感器来源
 
@@ -66,23 +92,26 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 - PSU 仅保留原有页面和手动选项，尚无电源遥测。窗口显示横线，底座对应栏位为 0。
 - 可切换 °C / °F 和熄屏。程序不会设置风扇转速、灯效或水泵，不控制其他屏幕。温度、功耗、风扇及显卡监控能否完整读取取决于具体硬件。
 - Windows 通知唤醒或检测到采样中断至少 5 秒时，程序会释放旧连接并重新采样。CPU 或 GPU 的单个功耗值超过 1500 W 时会丢弃该组读数，防止将异常值写入屏幕。等待有效数据期间可能短暂熄屏。
-- 升级前建议从托盘正常退出旧版。新版可接替普通权限的 v0.2.0、v0.3.0 和 v0.3.1，也可在获得管理员授权后接替管理员权限的 v0.3.1。保留已有显示设置。取消授权时原窗口继续运行。
+- 升级前建议从托盘正常退出旧版。新版可接替普通权限的 v0.2.0、v0.3.0、v0.3.1 和 v0.3.2，也可在获得管理员授权后接替管理员权限的 v0.3.1 或 v0.3.2。保留已有显示设置。取消授权时原窗口继续运行。
 - 仅支持一台 CH270 DIGITAL。运行中检测到 DeepCool.exe 时会停止写屏。设备重连后会自动重试。
 
 ## 诊断
 
-在解压目录打开 PowerShell。下列命令均不写屏，诊断参数不会保存到设置。使用 --report 时在当前目录生成 ch270-report-进程号.txt，包含进程权限、硬件型号、所选设置、读数、报文和错误信息。使用 PawnIO 时，第一帧还会列出驱动版本、采集模块权限和原始传感器读数。分享前请检查内容。
+在 `ch270.exe` 所在目录打开 PowerShell。诊断已合入主程序，原来的 `ch270-check.exe` 命令改用 `ch270.exe --check`。下列命令均不写屏，诊断参数不会保存到设置。`| Out-Host` 让 PowerShell 等待图形程序的命令行输出。使用 `--report` 时在当前目录生成 ch270-report-进程号.txt，包含进程权限、硬件型号、所选设置、读数、报文和错误信息。使用 PawnIO 时，第一帧还会列出驱动版本、采集模块权限和原始传感器读数。分享前请检查内容。
 
 ```powershell
 .\ch270.exe --preview
-.\ch270-check.exe
-.\ch270-check.exe --source pawnio --mode cpu --samples 5 --report
-.\ch270-check.exe --source pawnio --mode gpu --samples 3
-.\ch270-check.exe --source hwinfo
-.\ch270-check.exe --source deepcool
+.\ch270.exe --verify | Out-Host
+.\ch270.exe --check | Out-Host
+.\ch270.exe --check --source pawnio --mode cpu --samples 5 --report | Out-Host
+.\ch270.exe --check --source pawnio --mode gpu --samples 3 | Out-Host
+.\ch270.exe --check --source hwinfo | Out-Host
+.\ch270.exe --check --source deepcool | Out-Host
 ```
 
-若需单独核对数字编码，先退出所有写屏程序，并确认有可用的实时来源，再执行 `.\ch270-check.exe --test`。该命令会向底座写入固定的 **44 °C、36 W、2%、1105 RPM** 共 20 秒。完成后按设置写入一帧实时数据，然后退出。需要持续刷新时重新打开主程序。
+`--verify` 只校验内置采集文件，成功返回退出码 0。单独下载 EXE 的用户可在可写目录中执行 `.\ch270.exe --licenses | Out-Host`，将许可、来源说明和模块源码导出到新目录 `CH270-licenses-v0.4.0`。
+
+若需单独核对数字编码，先退出所有写屏程序，并确认有可用的实时来源，再执行 `.\ch270.exe --check --test | Out-Host`。该命令会向底座写入固定的 **44 °C、36 W、2%、1105 RPM** 共 20 秒。完成后按设置写入一帧实时数据，然后退出。需要持续刷新时重新打开主程序。
 
 ## 从源码构建
 
@@ -94,8 +123,9 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 
 构建结果位于 `dist\CH270-Rust-v<版本>-Windows-x64\`，项目根目录会生成 ZIP 及其 `.sha256` 文件。[GitHub Actions](https://github.com/sttccc/CH270-Rust/actions/workflows/windows.yml) 会对主分支、拉取请求和 `v*` 标签执行格式检查、Clippy、单元测试与打包。云端任务不写入硬件，正式的下载文件请从 Releases 获取。
 
-- 主程序使用 Rust 2024、MSVC x64 工具链和 Windows SDK。sensors/Collector.cs 使用 .NET Framework 自带的 x64 C# 编译器构建。采集子进程只接受读取请求，通过标准输入输出和 Rust 传输数据。请用 `build.ps1` 为主程序嵌入采集模块的校验清单，单独执行 `cargo build` 的产物不能注册管理员登录任务。
+- 主程序使用 Rust 2024、MSVC x64 工具链和 Windows SDK。sensors/Collector.cs 使用 .NET Framework 自带的 x64 C# 编译器构建。采集子进程只接受读取请求，通过标准输入输出和 Rust 传输数据。用 `build.ps1` 构建会把采集模块、所需 DLL 和校验清单嵌入主程序。直接使用 `cargo build` 的开发版不含 PawnIO 采集组件，不能注册管理员登录任务。
 - 有完整依赖缓存时可加 `-Offline`。`sensors/packages.json` 列出了每个 NuGet 包的版本、文件及 SHA-256。第三方许可与源码说明随包附在 licenses 目录。
+- `src/chassis.rs` 生成三维网格，`src/ui/twin` 负责相机、拾取、深度缓冲和屏幕投影。独立导出可运行 `cargo run --locked --example export_glb -- CH270.glb`，需要指定尚不存在的输出文件。
 - `src/sensors` 管理来源选择、独立采集和 [HWiNFO 共享内存](https://www.hwinfo.com/forum/threads/shared-memory-interface-v2.1032/)。`src/bridge.rs` 只用于原厂兼容模式。USB 报文沿用 v0.2.0 已验证的大端格式，参见 [CH 系列第二代映射表](https://github.com/Nortank12/deepcool-digital-linux/blob/main/device-list/tables/ch-series-gen2.md)。
 - `cargo test --locked` 运行单元测试。连接底座并运行 JZFS 服务时，可执行 `cargo test --locked --test hardware -- --ignored --test-threads=1` 进行只读集成测试。
 
@@ -109,8 +139,10 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 
 CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGITAL** case display (USB `3633:0016`). The Rust application updates the display over USB HID. It reads fan speeds without changing fan curves.
 
-1. [Download the Windows build](https://github.com/sttccc/CH270-Rust/releases/download/v0.3.2/CH270-Rust-v0.3.2-Windows-x64.zip) and extract the entire archive. Keep the `sensors` folder next to `ch270.exe`.
-2. Install [PawnIO](https://pawnio.eu/) and run `ch270.exe` as administrator for CPU and motherboard readings. Alternatively, run HWiNFO64 with **Shared Memory Support** enabled. The DeepCool sensor service is optional.
+Starting with v0.4.0, drag with the left mouse button to orbit, right-drag to pan, and scroll to zoom. Click a component to inspect it, or select **拆解视图** for an exploded view. Click the display base on the model or press **F2** to open [display settings](docs/CH270-settings.png). Press **Esc** or click outside the panel to return to your original view. Changes take effect immediately in normal mode. Run `ch270.exe --preview` for a read-only session alongside an older installation. The case interior is illustrative. The included `docs/CH270.glb` is a static model.
+
+1. [Download the standalone Windows x64 app](https://github.com/sttccc/CH270-Rust/releases/download/v0.4.0/ch270.exe) or extract the ZIP for the same executable plus documentation and the GLB model. Run `ch270.exe --check` for diagnostics, `--verify` to check the bundled collector or `--licenses` to export license notices and module sources.
+2. Install [PawnIO](https://pawnio.eu/) and run `ch270.exe` as administrator for CPU and motherboard readings. The app extracts its verified collector on demand. Alternatively, run HWiNFO64 with **Shared Memory Support** enabled. The DeepCool sensor service is optional.
 3. Exit other programs that write to the same case display. The Chinese UI defaults to CPU temperature, package power, usage and fan RPM. Select **频率** for clock speed or **转速** for RPM.
 4. **安装选项** opens the sensor setup choices. With PawnIO installed, select **自动** or **PawnIO**, enable **登录时自动启动** and approve elevation once. A per-user logon task starts the verified copy from Program Files at subsequent logins. Uncheck the option to remove the task. HWiNFO and DeepCool use regular startup.
 5. Closing the window minimizes it to the tray. Use **退出程序** to exit. The app reconnects to sensors after wake and rejects implausible package power.

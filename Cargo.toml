@@ -1,6 +1,6 @@
 [package]
 name = "ch270"
-version = "0.3.2"
+version = "0.4.0"
 edition = "2024"
 default-run = "ch270"
 description = "Windows controller for the DeepCool CH270 DIGITAL base"
@@ -23,6 +23,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
@@ -44,11 +45,12 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [build-dependencies]
+serde_json = "1"
 winresource = "0.1"
 
 [profile.release]
 lto = "thin"
 strip = true
 codegen-units = 1
-opt-level = "s"
+opt-level = 3
 panic = "abort"

@@ -94,7 +94,8 @@ impl Drop for Menu {
 
 pub(super) fn context(hwnd: HWND) -> Option<usize> {
     let menu = Menu::new();
-    menu.add(SHOW, "打开数显设置", false);
+    menu.add(SHOW, "显示 3D 机箱", false);
+    menu.add(OPEN_SETTINGS, "底座设置\tF2", false);
     menu.separate();
     with_app(|a| {
         menu.add(POWER, "开启底座显示", a.settings.enabled);

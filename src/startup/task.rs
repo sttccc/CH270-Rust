@@ -1,5 +1,5 @@
 //! One visible interactive logon task per Windows user, no password or service.
-use super::runtime;
+use crate::runtime;
 use std::{
     io,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},

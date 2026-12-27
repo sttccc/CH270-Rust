@@ -70,9 +70,9 @@ fn should_replace(admin: bool, previous_admin: bool, title: &str, exe: &str) -> 
     // These releases share our window class, writer lock and normal Exit
     // command. Never send that command to an unknown release.
     if previous_admin {
-        return admin && version == "0.3.1";
+        return admin && matches!(version, "0.3.1" | "0.3.2");
     }
-    matches!(version, "0.2.0" | "0.3.0" | "0.3.1")
+    matches!(version, "0.2.0" | "0.3.0" | "0.3.1" | "0.3.2")
         || (admin && version == env!("CARGO_PKG_VERSION"))
 }
 
@@ -201,6 +201,10 @@ mod tests {
     }
     #[test]
     fn only_an_elevated_upgrade_can_take_over_the_previous_admin_copy() {
+        let last = "CH270 DIGITAL · 数显底座  v0.3.2";
+        assert!(!should_replace(false, true, last, "ch270.exe"));
+        assert!(should_replace(true, true, last, "ch270.exe"));
+        assert!(should_replace(false, false, last, "ch270.exe"));
         let title = "CH270 DIGITAL · 数显底座  v0.3.1";
         assert!(!should_replace(false, true, title, "ch270.exe"));
         assert!(should_replace(true, true, title, "ch270.exe"));

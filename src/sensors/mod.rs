@@ -3,6 +3,7 @@
 mod hwinfo;
 mod metrics;
 mod pawnio;
+pub use crate::runtime::verify_bundle;
 pub use pawnio::installed as pawnio_installed;
 
 pub fn hwinfo_available() -> bool {

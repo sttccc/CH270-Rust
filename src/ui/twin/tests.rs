@@ -1,0 +1,298 @@
+use super::*;
+use ch270::model::{CpuField, Metrics, Unit};
+
+fn fixture() -> Snapshot {
+    Snapshot {
+        cpu: Some(Metrics {
+            temp_c: 44.,
+            watts: 36,
+            usage: 2,
+            mhz: 5321,
+        }),
+        gpu: Some(Metrics {
+            temp_c: 50.,
+            watts: 87,
+            usage: 73,
+            mhz: 2700,
+        }),
+        fans: [("CPU".into(), 1105), ("Pump".into(), 2100)].into(),
+    }
+}
+
+#[test]
+fn base_matches_fixed_fields_and_units() {
+    let mut s = Settings::default();
+    let snap = fixture();
+    assert_eq!(display(&s, &snap), Some([44, 36, 2, 1105]));
+    s.fan = "Pump".into();
+    assert_eq!(display(&s, &snap), Some([44, 36, 2, 2100]));
+    s.cpu_field = CpuField::Clock;
+    assert_eq!(display(&s, &snap), Some([44, 36, 2, 5321]));
+    s.mode = Mode::Gpu;
+    s.unit = Unit::F;
+    assert_eq!(display(&s, &snap), Some([122, 87, 73, 2700]));
+    s.enabled = false;
+    assert_eq!(display(&s, &snap), None);
+}
+
+#[test]
+fn unknown_telemetry_does_not_become_a_measurement() {
+    let mut s = Settings::default();
+    let mut snap = fixture();
+    snap.fans.clear();
+    assert_eq!(readings(&s, &snap)[3], None);
+    assert_eq!(display(&s, &snap), Some([44, 36, 2, 0]));
+    s.cpu_field = CpuField::Clock;
+    snap.cpu.as_mut().unwrap().mhz = 0;
+    assert_eq!(display(&s, &snap), None);
+    assert_eq!(display(&s, &Snapshot::default()), None);
+    s.mode = Mode::Psu;
+    assert_eq!(readings(&s, &snap), [None; 4]);
+    assert_eq!(display(&s, &snap), Some([0; 4]));
+}
+
+#[test]
+fn labels_and_gestures_only_change_the_view() {
+    let mut v = View::default();
+    for tag in Angle::Orbit.labels() {
+        let (x, y) = tag.pos;
+        v.down(x + 8, y + 8, false);
+        v.up(x + 8, y + 8);
+        assert_eq!(v.selected, tag.part);
+    }
+    let selected = v.selected;
+    v.down(300, 240, false);
+    v.motion(320, 242);
+    v.up(300, 240);
+    assert_eq!(v.selected, selected);
+    v.down(301, 202, true);
+    v.up(390, 370);
+    assert_ne!(v.camera.offset, (0., 0.));
+    v.zoom(120000, 54, 65);
+    assert_eq!(v.camera.zoom, 2.25);
+    v.zoom(-120000, 54, 65);
+    assert_eq!(v.camera.zoom, 0.64);
+    v.toggle_explode();
+    assert!(v.exploded());
+    v.hide_labels = true;
+    v.reset();
+    assert_eq!(v.camera, Camera::default());
+    assert_eq!(v.selected, Part::Empty);
+    assert!(!v.hide_labels);
+}
+
+#[test]
+fn geometry_is_finite_and_case_dimensions_are_in_millimetres() {
+    let scene = mesh::case();
+    let mut extent = V::default();
+    for f in &scene.faces {
+        assert!((f.normal.dot(f.normal) - 1.).abs() < 0.001);
+        for v in f.vertices {
+            assert!(v.dot(v).is_finite());
+            if matches!(f.part, Part::Case | Part::Display) {
+                extent = V(
+                    extent.0.max(v.0.abs()),
+                    extent.1.max(v.1.abs()),
+                    extent.2.max(v.2.abs()),
+                );
+            }
+        }
+    }
+    assert_eq!((extent.0, extent.1), (148., 243.));
+    assert_eq!(extent.2, 112.5);
+}
+
+#[test]
+fn installed_atx_envelope_and_fan_rows_match_both_views() {
+    let scene = mesh::case();
+    let bounds = |part: Part| {
+        let mut lo = V(f32::MAX, f32::MAX, f32::MAX);
+        let mut hi = lo * (-1.);
+        for v in scene
+            .faces
+            .iter()
+            .filter(|f| f.part == part)
+            .flat_map(|f| f.vertices)
+        {
+            lo = V(lo.0.min(v.0), lo.1.min(v.1), lo.2.min(v.2));
+            hi = V(hi.0.max(v.0), hi.1.max(v.1), hi.2.max(v.2));
+        }
+        (lo, hi)
+    };
+    let (p, q) = bounds(Part::Psu);
+    let size = q - p;
+    assert_eq!((size.0, size.1, size.2), (150., 140., 86.));
+    let (top, t) = bounds(Part::Top);
+    let (side, s) = bounds(Part::Side);
+    for (v, expected) in [
+        (t - top, V(240., 25., 120.)),
+        (s - side, V(25., 330., 120.)),
+    ] {
+        assert!((v - expected).dot(v - expected) < 0.00001);
+    }
+    assert!((p.0 - top.0).abs() < 0.001);
+    assert!(q.2 < top.2 && q.2 < side.2 && q.1 < top.1);
+    assert!((top.2 - side.2).abs() < 0.001 && (t.2 - s.2).abs() < 0.001);
+    for part in [
+        Part::Board,
+        Part::Memory,
+        Part::Cpu,
+        Part::Gpu,
+        Part::Fan,
+        Part::Bottom,
+    ] {
+        let (lo, hi) = bounds(part);
+        assert!(
+            q.0 < lo.0 || p.0 > hi.0 || q.1 < lo.1 || p.1 > hi.1 || q.2 < lo.2 || p.2 > hi.2,
+            "PSU intersects {part:?}"
+        );
+    }
+}
+
+#[test]
+fn plan_and_left_pins_land_on_their_parts_and_keep_the_drawing_orientation() {
+    let mut v = View::default();
+    for angle in [Angle::Top, Angle::Left] {
+        v.align(angle);
+        v.draw(WIDTH as usize, HEIGHT as usize, None, None, |img| {
+            for (tag, pos) in angle.labels().iter().zip(img.anchors) {
+                let (x, y) = pos.expect("visible part in orthographic view");
+                assert_eq!(img.pick(x, y, false), tag.part);
+                assert_eq!(img.pick(tag.pos.0 + 5, tag.pos.1 + 10, true), tag.part);
+            }
+            let (px, py) = img.anchors[0].unwrap();
+            let (ax, ay) = img.anchors[1].unwrap();
+            let (bx, by) = img.anchors[2].unwrap();
+            if angle == Angle::Top {
+                assert!(py < ay && ax < bx && (ay - by).abs() <= 1);
+            } else {
+                assert!(px < ax && ay < by && (ax - bx).abs() <= 1);
+            }
+        });
+        v.down(410, 270, true);
+        v.up(430, 285);
+        assert_eq!(v.angle(), angle);
+        v.down(410, 270, false);
+        v.up(430, 285);
+        assert_eq!(v.angle(), Angle::Orbit);
+    }
+}
+
+#[test]
+fn visible_parts_can_be_picked_and_leds_reuse_the_camera() {
+    let mut v = View::default();
+    let w = WIDTH as usize;
+    let h = HEIGHT as usize;
+    let mut dark = vec![];
+    v.draw(w, h, None, None, |img| {
+        assert_eq!(img.pixels.len(), w * h);
+        for (tag, pos) in Angle::Orbit.labels().iter().zip(img.anchors) {
+            let (x, y) = pos.expect("expected visible part");
+            assert_eq!(img.pick(x, y, false), tag.part);
+        }
+        dark = img.pixels.clone();
+    });
+    v.draw(w, h, None, Some([44, 36, 2, 1105]), |img| {
+        let changes = img
+            .pixels
+            .iter()
+            .zip(&dark)
+            .enumerate()
+            .filter(|(_, (a, b))| a != b);
+        let mut lit = 0;
+        for (i, _) in changes {
+            assert_eq!(
+                img.pick((i % w) as i32, (i / w) as i32, false),
+                Part::Display
+            );
+            lit += 1;
+        }
+        assert!(lit > 100);
+    });
+    v.draw(w, h, None, None, |img| assert_eq!(img.pixels, dark));
+    v.down(300, 200, false);
+    v.up(300, 2000);
+    assert_eq!(v.camera.pitch, 1.45);
+    v.toggle_explode();
+    v.draw(w / 4, h / 4, None, None, |image| {
+        assert!(image.anchors.iter().any(Option::is_some))
+    });
+}
+
+#[test]
+fn only_clicking_the_visible_base_opens_settings() {
+    let mut v = View::default();
+    let (w, h) = (WIDTH as usize, HEIGHT as usize);
+    for exploded in [false, true] {
+        v.reset();
+        if exploded {
+            v.toggle_explode();
+        }
+        v.selected = Part::Cpu;
+        let camera = v.camera;
+        let mut base = None;
+        v.draw(w, h, None, None, |img| {
+            base = (0..HEIGHT)
+                .rev()
+                .find(|&y| img.pick(WIDTH / 2, y, false) == Part::Display);
+        });
+        let (x, y) = (WIDTH / 2, base.expect("base visible while off"));
+        v.down(x, y, false);
+        assert!(v.up(x, y));
+        assert!(!v.dragging());
+        assert!(!v.up(x, y));
+        v.draw(w, h, Some(236), Some([44, 36, 2, 1105]), |img| {
+            assert!((0..HEIGHT).any(|y| img.pick(236, y, false) == Part::Display));
+        });
+        v.draw(w, h, None, Some([44, 36, 2, 1105]), |img| {
+            assert_eq!(img.pick(x, y, false), Part::Display);
+        });
+        assert_eq!(v.camera, camera);
+        assert_eq!(v.selected, Part::Cpu);
+        v.down(x, y, true);
+        assert!(!v.up(x, y));
+        v.down(x, y, false);
+        v.motion(x + 15, y);
+        assert!(!v.up(x, y));
+        v.down(x, y, false);
+        v.cancel();
+        assert!(!v.up(x, y));
+        v.down(4, 4, false);
+        assert!(!v.up(4, 4));
+    }
+}
+
+#[test]
+fn hover_follows_the_visible_base_at_different_scales() {
+    let mut v = View::default();
+    let led = Some([44, 36, 2, 1105]);
+    for scale in [0.75, 1., 1.25, 1.5] {
+        let w = (WIDTH as f32 * scale) as usize;
+        let h = (HEIGHT as f32 * scale) as usize;
+        let mut before = vec![];
+        v.draw(w, h, None, led, |img| before = img.pixels.clone());
+        let base = (430, 605 - TOP);
+        assert_eq!(v.hover(Some((8, 8))), None);
+        assert_eq!(v.hover(Some(base)), Some(true));
+        assert_eq!(v.hover(Some(base)), None);
+        v.draw(w, h, None, led, |img| {
+            let mut n = 0;
+            for (i, (&original, &current)) in before.iter().zip(&img.pixels).enumerate() {
+                if original != current {
+                    assert_eq!(current, crate::ui::ACCENT);
+                    if w == WIDTH as usize {
+                        assert_eq!(
+                            img.pick((i % w) as i32, (i / w) as i32, false),
+                            Part::Display
+                        );
+                    }
+
+                    n += 1;
+                }
+            }
+            assert!(n > 300);
+        });
+        assert_eq!(v.hover(None), Some(false));
+        v.draw(w, h, None, led, |img| assert_eq!(img.pixels, before));
+    }
+}

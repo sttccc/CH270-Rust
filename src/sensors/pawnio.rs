@@ -3,7 +3,6 @@ use super::metrics::{Device, snapshot};
 use crate::model::Snapshot;
 use serde::Deserialize;
 use std::{
-    env,
     fmt::Write as _,
     io::{self, BufRead, BufReader, Read, Write},
     os::windows::process::CommandExt,
@@ -74,7 +73,7 @@ pub(super) struct Collector {
 
 impl Collector {
     pub(super) fn start() -> io::Result<Self> {
-        let dir = env::current_exe()?.with_file_name("sensors");
+        let dir = crate::runtime::collector_dir()?;
         let mut child = Command::new(dir.join("ch270-sensors.exe"))
             .current_dir(&dir)
             .creation_flags(CREATE_NO_WINDOW)
@@ -84,7 +83,7 @@ impl Collector {
             .spawn()
             .map_err(|e| {
                 if e.kind() == io::ErrorKind::NotFound {
-                    io::Error::other("缺少 sensors 采集模块，请完整解压")
+                    io::Error::other("找不到内置采集模块，请检查防护软件的隔离记录")
                 } else {
                     e
                 }
@@ -128,7 +127,7 @@ impl Collector {
                 std::sync::mpsc::RecvTimeoutError::Timeout => {
                     io::Error::new(io::ErrorKind::TimedOut, "PawnIO 采集超时")
                 }
-                _ => io::Error::other("采集模块已退出，请检查 sensors 目录和 .NET Framework"),
+                _ => io::Error::other("采集模块已退出，请检查 .NET Framework 和防护软件的隔离记录"),
             })??;
         if let Some(dst) = details {
             data.describe(dst);

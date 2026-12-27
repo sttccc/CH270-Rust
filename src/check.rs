@@ -1,4 +1,4 @@
-//! With no arguments this tool never opens the HID device for writing.
+//! Diagnostics share the controller executable. Only --check --test can write.
 use ch270::{
     display::{self, Frame, Screen},
     model::{Metrics, Mode, Page, Settings, Snapshot, Source},
@@ -13,10 +13,33 @@ use std::{
     time::{Duration, Instant},
 };
 
-const HELP: &str = "ch270-check.exe [--source auto|pawnio|hwinfo|deepcool] [--mode cpu|gpu] [--samples 1..60] [--report] [--test]";
+const HELP: &str = "ch270.exe --check [--source auto|pawnio|hwinfo|deepcool] [--mode cpu|gpu] [--samples 1..60] [--report] [--test]\nch270.exe --verify | --licenses | --preview | --tray";
 
-fn main() -> io::Result<()> {
-    let mut args = env::args().skip(1);
+pub fn licenses() -> io::Result<()> {
+    let dir = env::current_dir()?.join(concat!("CH270-licenses-v", env!("CARGO_PKG_VERSION")));
+    std::fs::create_dir(&dir)?;
+    File::create_new(dir.join("LICENSE"))?.write_all(include_bytes!("../LICENSE"))?;
+    macro_rules! export {
+        ($($name:literal),*) => {$(
+            File::create_new(dir.join($name))?.write_all(
+                include_bytes!(concat!("../sensors/notices/", $name)))?;
+        )*}
+    }
+    export!(
+        "Sources.txt",
+        "Rust.txt",
+        "HidSharp.txt",
+        "Microsoft.txt",
+        "MPL-2.0.txt",
+        "LibreHardwareMonitor.txt",
+        "PawnIO.Modules-0.2.11-source.zip"
+    );
+    println!("{}", dir.display());
+    Ok(())
+}
+
+pub fn run() -> io::Result<()> {
+    let mut args = env::args().skip(2);
     let mut s = Settings::load()?;
     let mut test = false;
     let mut report = false;
@@ -136,10 +159,11 @@ fn check(
         ..Snapshot::default()
     };
     let frame = Frame::encode(Page::CpuFan, &Settings::default(), &fixture);
-    println!(
+    writeln!(
+        log,
         "20 s display check (fixed values, not sensor readings): 44 C | 36 W | 2 % | 1105 RPM"
-    );
-    println!("Test frame: {:02X?}", frame.bytes());
+    )?;
+    writeln!(log, "Test frame: {:02X?}", frame.bytes())?;
     let start = Instant::now();
     for t in 0..20 {
         screen.send(&frame)?;
@@ -154,6 +178,9 @@ fn check(
     };
     let restored = Page::select(s, &snap);
     screen.send(&Frame::encode(restored, s, &snap))?;
-    println!("20 fixed frames written. Restored {restored:?} with fresh data.");
+    writeln!(
+        log,
+        "20 fixed frames written. Restored {restored:?} with fresh data."
+    )?;
     Ok(())
 }
