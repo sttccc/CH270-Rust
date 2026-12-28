@@ -5,7 +5,9 @@ use windows_sys::Win32::UI::Controls::{ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT,
 use ch270::chassis::Drive;
 use twin::Part;
 mod fans;
+mod general;
 pub(super) mod inspector;
+mod navigation;
 const BACK: u32 = 0xffffff;
 const INK: u32 = 0x12292d;
 const SOFT: u32 = 0x50676c;
@@ -207,14 +209,14 @@ impl Canvas {
         a.view.draw(
             w,
             h,
-            (a.panel != Panel::Closed).then_some(PANEL.left / 2),
+            a.panel.sheet().then_some(PANEL.left / 2),
             twin::display(&a.settings, &a.status.snapshot),
             |image| {
                 self.model(image);
-                if a.panel == Panel::Closed && a.view.labels_visible() {
+                if !a.panel.sheet() && a.view.labels_visible() {
                     self.labels(a, image);
                 }
-                if a.panel == Panel::Closed && !a.view.animating() {
+                if !a.panel.sheet() && !a.view.animating() {
                     match a.view.selected {
                         Part::Cpu => self.cpu_labels(a, image),
                         Part::Board | Part::Storage => self.board_labels(a, image),
@@ -232,7 +234,7 @@ impl Canvas {
         self.block(391, 22, 62, 24, 6, fill);
         self.text((391, 22, 62, 24), label, 12, true, ink, DT_CENTER);
         self.block(0, HEIGHT - 52, WIDTH, 1, 0, RULE);
-        if a.panel != Panel::Closed {
+        if a.panel.sheet() {
             self.text(
                 (0, HEIGHT - 51, PANEL.left, 51),
                 "点击空白处或按 Esc 返回原视角",
@@ -241,13 +243,13 @@ impl Canvas {
                 SOFT,
                 DT_CENTER,
             );
-            self.sheet();
-            if a.panel == Panel::Fans {
-                self.fan_layout(a);
-            } else if a.panel == Panel::Dynamics {
-                self.dynamics(a);
-            } else {
-                self.settings(a);
+            self.sheet(PANEL);
+            match a.panel {
+                Panel::General => self.general(a),
+                Panel::Base => self.base(a),
+                Panel::Fans => self.fan_layout(a),
+                Panel::Dynamics => self.dynamics(a),
+                Panel::Closed | Panel::View => unreachable!(),
             }
         } else {
             self.detail(a);
@@ -260,6 +262,11 @@ impl Canvas {
                         RestoreDC(self.dc, saved);
                     }
                 }
+            }
+            if a.panel == Panel::View {
+                self.sheet(VIEW_MENU);
+                self.block(606, 143, 314, 1, 0, RULE);
+                self.block(762, 161, 1, 22, 0, RULE);
             }
         }
     }
@@ -698,9 +705,9 @@ impl Canvas {
             (6, 0, 14, true),
         ] {
             let color = if mask & (1 << i) != 0 {
-                0x143537
+                0xf0fffc
             } else {
-                0xe1eeeb
+                0x213e40
             };
             let (l, t) = (x + dx, y + dy);
             if h {
@@ -751,7 +758,7 @@ impl Canvas {
 
     fn readings(&self, a: &App) {
         let s = &a.settings;
-        self.block(500, 90, 408, 96, 12, 0xf0f8f6);
+        self.block(500, 158, 408, 110, 12, 0x122e31);
         let field = match s.page() {
             Page::CpuFan | Page::PsuFan => "转速",
             Page::PsuPower => "输出功率",
@@ -770,9 +777,9 @@ impl Canvas {
             let x = bounds[i];
             let w = bounds[i + 1] - x;
             if i > 0 {
-                self.block(x, 111, 1, 54, 0, 0xd6e7e3);
+                self.block(x, 181, 1, 64, 0, 0x305153);
             }
-            self.text((x, 102, w, 23), label, 13, false, SOFT, DT_CENTER);
+            self.text((x, 173, w, 23), label, 13, false, 0xbbd6d4, DT_CENTER);
             let digits = if s.enabled {
                 values[i].map_or("--".into(), |v| v.min(9999).to_string())
             } else {
@@ -786,22 +793,22 @@ impl Canvas {
             };
             let start = x + (w - num - unit_w) / 2;
             for (j, b) in digits.bytes().enumerate() {
-                self.digit(start + 21 * j as i32, 134, b);
+                self.digit(start + 21 * j as i32, 211, b);
             }
             self.text(
-                (start + num, 143, unit_w + 2, 25),
+                (start + num, 220, unit_w + 2, 25),
                 unit,
                 13,
                 true,
-                if s.enabled { TEAL } else { DIM },
+                if s.enabled { 0x53e8c7 } else { DIM },
                 DT_LEFT,
             );
         }
     }
 
-    fn sheet(&self) {
-        let (x, y) = (PANEL.left, PANEL.top);
-        let (w, h) = (PANEL.right - x, PANEL.bottom - y);
+    fn sheet(&self, bounds: RECT) {
+        let (x, y) = (bounds.left, bounds.top);
+        let (w, h) = (bounds.right - x, bounds.bottom - y);
         // Soft edge on the floating white sheet.
         for (pad, tint) in [
             (14, 0xf8fbfb),
@@ -822,101 +829,79 @@ impl Canvas {
         self.block(x, y, w, h, 18, BACK);
     }
 
-    fn settings(&self, a: &App) {
-        self.text((500, 36, 106, 44), "底座设置", 20, true, INK, DT_LEFT);
+    fn base(&self, a: &App) {
+        self.text((500, 90, 106, 44), "底座显示", 20, true, INK, DT_LEFT);
         let mode = if a.settings.enabled {
             a.settings.mode.label()
         } else {
             "已熄屏"
         };
-        self.block(598, 46, 62, 24, 6, TINT);
-        self.text((598, 46, 62, 24), mode, 13, true, TEAL, DT_CENTER);
-        self.text((692, 39, 100, 38), "底座显示", 14, false, SOFT, DT_RIGHT);
-        self.block(866, 48, 1, 20, 0, RULE);
+        self.block(598, 100, 62, 24, 6, TINT);
+        self.text((598, 100, 62, 24), mode, 13, true, TEAL, DT_CENTER);
+        self.text((692, 93, 100, 38), "数显开关", 14, false, SOFT, DT_RIGHT);
+        self.block(866, 102, 1, 20, 0, RULE);
+        self.block(500, 140, 408, 1, 0, RULE);
         self.readings(a);
 
-        for (x, y, title, enabled) in [
-            (500, 196, "显示模式", true),
-            (500, 273, "温度单位", true),
-            (712, 273, "第四栏固定显示", a.enabled(RPM)),
-            (500, 360, "CPU 风扇接口", a.enabled(FAN)),
-            (500, 416, "传感器来源", true),
+        for (y, title, enabled) in [
+            (286, "显示模式", true),
+            (372, "温度单位", true),
+            (458, "第四栏固定显示", a.enabled(RPM)),
+            (544, "CPU 风扇接口", a.enabled(FAN)),
         ] {
             self.text(
-                (x, y, 150, 28),
+                (500, y, 190, 37),
                 title,
-                14,
+                15,
                 true,
                 if enabled { INK } else { DIM },
                 DT_LEFT,
             );
         }
-        self.block(500, 407, 408, 1, 0, RULE);
-        let (status, tint) = Self::connection(a);
-        self.text((657, 416, 251, 28), &status, 13, true, tint, DT_RIGHT);
-        let (level, mut status) = a.display_hint();
-        if level == "ok" {
-            status = if !a.settings.enabled {
-                "仅监测硬件，底座显示已关闭".into()
-            } else {
-                a.status.note.clone().unwrap_or("正在同步实时读数".into())
-            };
-        } else if status.starts_with("仅预览 · ") {
-            status = status.trim_start_matches("仅预览 · ").into();
+        if a.settings.mode == Mode::Gpu {
+            self.text(
+                (654, 458, 254, 37),
+                "显卡页固定显示频率",
+                13,
+                false,
+                SOFT,
+                DT_RIGHT,
+            );
         }
-        self.wrap(
-            500,
-            498,
-            408,
-            42,
-            &status,
-            if level == "warn" { WARN } else { SOFT },
-        );
-        self.block(500, 539, 408, 1, 0, RULE);
-        let footer = if a.preview {
-            "预览模式下不修改登录启动项"
-        } else if a.startup.other {
-            "另一份 CH270 已设置登录启动，勾选后改用当前程序"
-        } else if a.startup.enabled() && a.startup.vendor {
-            "原厂也会自启，自动接管需在原厂关闭自启动"
-        } else if a.startup.login == Login::PawnIo {
-            "已启用管理员登录任务，登录后自动连接 PawnIO"
-        } else if a.startup.enabled() {
-            "普通权限启动，使用 PawnIO 时请重新选择采集来源"
-        } else if a.tray_ok {
-            "关闭窗口后，程序将在系统托盘继续运行"
-        } else {
-            "系统托盘暂不可用，关闭窗口将退出程序"
+        let tip = match a.settings.page() {
+            Page::CpuFan if a.status.snapshot.fans.is_empty() => "暂无可用的风扇接口",
+            Page::CpuFan => "选择底座显示的转速来源",
+            _ => "仅在 CPU 转速模式下可选",
         };
-        self.text(
-            (731, 544, 177, 36),
-            if a.admin {
-                "管理员权限"
-            } else {
-                "普通权限"
-            },
-            13,
-            false,
-            SOFT,
-            DT_RIGHT,
-        );
-        self.wrap(500, 585, 408, 43, footer, SOFT);
-        self.block(500, 635, 408, 1, 0, RULE);
+        self.text((654, 544, 254, 37), tip, 13, false, SOFT, DT_RIGHT);
+        self.block(500, 671, 408, 1, 0, RULE);
+        let (level, detail) = a.display_hint();
+        let (status, tint) = match &a.status.output {
+            _ if a.preview => ("仅预览，不写入底座或保存设置", SOFT),
+            Output::Vendor => ("退出原厂程序后将自动接管底座", SOFT),
+            Output::Active if !a.settings.enabled => ("底座已熄屏，硬件监测继续运行", SOFT),
+            _ if a.status.sensor_issue.is_some() => ("读数异常，请在“设置”中检查数据来源", WARN),
+            Output::Active if level == "ok" => ("已连接，正在同步实时读数", TEAL),
+            _ => (detail.as_str(), if level == "warn" { WARN } else { SOFT }),
+        };
+        if status.chars().count() > 21 {
+            self.wrap(500, 682, 312, 46, status, tint);
+        } else {
+            self.text((500, 683, 312, 38), status, 13, false, tint, DT_LEFT);
+        }
     }
 
     fn dynamics(&self, a: &App) {
         let s = &a.settings;
         let snap = &a.status.snapshot;
-        self.text((500, 36, 106, 44), "动态机箱", 20, true, INK, DT_LEFT);
         let source = a.status.active.map_or("等待采样", Source::label);
-        self.block(605, 46, 92, 24, 6, TINT);
-        self.text((605, 46, 92, 24), source, 13, true, TEAL, DT_CENTER);
-        for y in [84, 244, 650] {
+        self.chassis_tabs(source);
+        for y in [282, 671] {
             self.block(500, y, 408, 1, 0, RULE);
         }
-        self.text((500, 93, 100, 34), "温度着色", 16, true, INK, DT_LEFT);
+        self.text((500, 147, 100, 34), "温度着色", 16, true, INK, DT_LEFT);
         self.text(
-            (610, 93, 225, 34),
+            (610, 147, 225, 34),
             "按各区域的实测温度着色",
             13,
             false,
@@ -937,7 +922,7 @@ impl Canvas {
         .enumerate()
         {
             let x = 500 + (i as i32 % 3) * 138;
-            let y = 131 + (i as i32 / 3) * 30;
+            let y = 184 + (i as i32 / 3) * 30;
             let col = c.map(twin::thermal_color).filter(|_| thermal);
             self.block(x, y, 132, 27, 6, FILL);
             self.block(x + 9, y + 10, 8, 8, 4, col.unwrap_or(0xb9c7c8));
@@ -951,7 +936,7 @@ impl Canvas {
             } else {
                 RULE
             };
-            self.block(500 + i * 4, 196, 4, 5, 0, col);
+            self.block(500 + i * 4, 248, 4, 5, 0, col);
         }
         for (x, c, align) in [
             (500, 30., DT_LEFT),
@@ -959,9 +944,9 @@ impl Canvas {
             (732, 70., DT_CENTER),
             (828, 90., DT_RIGHT),
         ] {
-            self.text((x, 206, 80, 25), &temp(c), 12, false, SOFT, align);
+            self.text((x, 254, 80, 25), &temp(c), 12, false, SOFT, align);
         }
-        self.text((500, 252, 100, 34), "风扇动画", 16, true, INK, DT_LEFT);
+        self.text((500, 288, 100, 34), "风扇动画", 16, true, INK, DT_LEFT);
         let note = if !a.view.motion_allowed() {
             "Windows 动画效果已关闭"
         } else if s.dynamics.spin {
@@ -969,7 +954,7 @@ impl Canvas {
         } else {
             "动画已暂停，读数继续更新"
         };
-        self.text((610, 252, 225, 34), note, 13, false, SOFT, DT_RIGHT);
+        self.text((610, 288, 225, 34), note, 13, false, SOFT, DT_RIGHT);
         for (i, (name, drive, rpm)) in [
             ("CPU", Drive::Cpu, snap.fans.get(&s.fan).copied()),
             ("GPU 1", Drive::Gpu(0), snap.gpu_detail.rpm[0]),
@@ -980,11 +965,11 @@ impl Canvas {
         .enumerate()
         {
             let x = 500 + i as i32 * 104;
-            self.block(x, 294, 96, 69, 9, FILL);
-            self.text((x + 10, 299, 54, 24), name, 13, true, SOFT, DT_LEFT);
+            self.block(x, 329, 96, 57, 9, FILL);
+            self.text((x + 10, 332, 54, 24), name, 13, true, SOFT, DT_LEFT);
             self.fan_icon(
                 x + 75,
-                311,
+                345,
                 11,
                 a.view.fan_phase(drive),
                 if rpm.is_some_and(|n| n > 0) {
@@ -999,7 +984,7 @@ impl Canvas {
                 None => "暂无读数".into(),
             };
             self.text(
-                (x + 5, 323, 86, 33),
+                (x + 5, 354, 86, 29),
                 &text,
                 14,
                 true,
@@ -1008,7 +993,7 @@ impl Canvas {
             );
         }
         for (i, slot) in FanSlot::ORDER.into_iter().enumerate() {
-            let y = 370 + 40 * i as i32;
+            let y = 394 + 40 * i as i32;
             let active = s.dynamics.fans.installed(slot);
             self.text(
                 (500, y, 60, 35),
@@ -1031,13 +1016,13 @@ impl Canvas {
             }
         }
         let help = if snap.fans.is_empty() {
-            "未读到主板风扇。请在底座设置中检查传感器来源和权限。"
+            "未读到主板风扇。请在“设置”中检查数据来源和权限。"
         } else {
             "按实际接线选择接口。共用分线器的风扇可绑定同一接口。"
         };
-        self.wrap(500, 611, 408, 37, help, SOFT);
+        self.wrap(500, 635, 408, 36, help, SOFT);
         self.text(
-            (500, 662, 315, 38),
+            (500, 683, 315, 38),
             if a.preview {
                 "仅在本次预览中生效"
             } else {
@@ -1087,7 +1072,7 @@ impl Canvas {
         let selected = app.selected(b.id);
         let dim = state & ODS_DISABLED != 0 || !app.enabled(b.id);
         let pressed = state & ODS_SELECTED != 0;
-        let tool = b.visible(Panel::Closed);
+        let tool = matches!(b.id, TOP_VIEW | LEFT_VIEW | RESET);
         self.block(0, 0, b.w + 2, b.h + 2, 0, BACK);
         let (fill, text) = if dim {
             if selected {
@@ -1097,8 +1082,6 @@ impl Canvas {
             }
         } else if pressed {
             (0x9deedc, INK)
-        } else if b.id == OPEN_DYNAMICS {
-            (0x103e3a, BACK)
         } else if b.id == DONE {
             (ACCENT, 0x062f2a)
         } else if selected {
@@ -1107,7 +1090,10 @@ impl Canvas {
             (FILL, INK)
         };
         match b.id {
-            OPEN_SETTINGS => {
+            OPEN_VIEW | OPEN_CHASSIS | OPEN_GENERAL => self.nav_button(b, selected, pressed),
+            MONITOR | EDIT_LAYOUT => self.tab_button(b, selected, pressed),
+            LABELS | EXPLODE => self.view_toggle(b, selected, pressed),
+            OPEN_BASE => {
                 self.text(
                     (0, 0, 125, b.h),
                     b.text,
@@ -1120,7 +1106,7 @@ impl Canvas {
                 self.block(137, 7, 32, 22, 4, if pressed { TINT } else { FILL });
                 self.text((136, 6, 34, 24), "F2", 13, true, SOFT, DT_CENTER);
             }
-            CLOSE_SETTINGS => {
+            CLOSE_PANEL => {
                 if pressed {
                     self.block(0, 0, b.w, b.h, 7, FILL);
                 }

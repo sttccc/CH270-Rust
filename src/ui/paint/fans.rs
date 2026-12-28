@@ -7,37 +7,28 @@ impl Canvas {
         let fan = layout.positions[slot as usize];
         let installed = layout.installed(slot);
         let diameter = layout.diameter(slot);
-        self.text((500, 36, 106, 44), "风扇布局", 20, true, INK, DT_LEFT);
-        self.block(606, 46, 94, 24, 6, TINT);
-        self.text(
-            (606, 46, 94, 24),
-            &format!("已安装 {} 把", layout.count()),
-            13,
-            true,
-            TEAL,
-            DT_CENTER,
-        );
-        for y in [84, 426, 650] {
+        self.chassis_tabs(&format!("已安装 {} 把", layout.count()));
+        for y in [455, 671] {
             self.block(500, y, 408, 1, 0, RULE);
         }
-        self.text((500, 96, 94, 38), "侧面规格", 16, true, INK, DT_LEFT);
+        self.text((500, 150, 94, 38), "侧面规格", 16, true, INK, DT_LEFT);
         for (x, name) in [
             (515, "安装位置"),
             (606, "尺寸"),
             (702, "扇叶 / 安装"),
             (846, "风向"),
         ] {
-            self.text((x, 143, 107, 27), name, 13, false, SOFT, DT_LEFT);
+            self.text((x, 192, 107, 27), name, 13, false, SOFT, DT_LEFT);
         }
         self.text(
-            (500, 435, 278, 36),
+            (500, 465, 278, 36),
             &format!("{}    ·    {diameter} mm", slot.name()),
             17,
             true,
             INK,
             DT_LEFT,
         );
-        for (y, name) in [(484, "扇叶"), (533, "安装")] {
+        for (y, name) in [(512, "扇叶"), (559, "安装")] {
             self.text(
                 (500, y, 70, 38),
                 name,
@@ -54,15 +45,15 @@ impl Canvas {
         } else {
             (0x365d89, 0xeaf2fb)
         };
-        self.block(500, 585, 408, 51, 8, background);
+        self.block(500, 608, 408, 51, 8, background);
         if installed {
             let route = if fan.intake() {
                 "机箱外  →  机箱内"
             } else {
                 "机箱内  →  机箱外"
             };
-            self.text((515, 585, 51, 51), fan.flow(), 16, true, color, DT_LEFT);
-            self.text((578, 585, 208, 51), route, 14, true, color, DT_LEFT);
+            self.text((515, 608, 51, 51), fan.flow(), 16, true, color, DT_LEFT);
+            self.text((578, 608, 208, 51), route, 14, true, color, DT_LEFT);
             let speed = app.settings.dynamics.header(slot).map_or_else(
                 || "未绑定".into(),
                 |key| {
@@ -73,10 +64,10 @@ impl Canvas {
                         .map_or_else(|| "暂无读数".into(), |n| format!("{n} RPM"))
                 },
             );
-            self.text((774, 585, 118, 51), &speed, 14, true, color, DT_RIGHT);
+            self.text((774, 608, 118, 51), &speed, 14, true, color, DT_RIGHT);
         } else {
             self.text(
-                (514, 585, 382, 51),
+                (514, 608, 382, 51),
                 "此位置为空。添加风扇后可选择扇叶与安装方向。",
                 14,
                 false,
@@ -85,7 +76,7 @@ impl Canvas {
             );
         }
         self.text(
-            (500, 662, 308, 38),
+            (500, 683, 308, 38),
             if app.preview {
                 "只读预览，退出后不保存"
             } else {

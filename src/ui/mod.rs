@@ -1,6 +1,8 @@
 //! Windows UI. The UI thread owns controls and menus. All device and pipe I/O
 //! takes place on a separate worker, including when the window is in the tray.
 mod instance;
+#[cfg(test)]
+mod navigation_tests;
 mod paint;
 mod setup;
 mod tray;
@@ -41,9 +43,15 @@ const ACCENT: u32 = 0x00c9a7;
 const HEIGHT: i32 = twin::TOP + twin::HEIGHT + 52;
 const PANEL: RECT = RECT {
     left: 472,
-    top: 24,
+    top: twin::TOP + 12,
     right: 936,
-    bottom: HEIGHT - 24,
+    bottom: HEIGHT - 12,
+};
+const VIEW_MENU: RECT = RECT {
+    left: 590,
+    top: twin::TOP + 12,
+    right: 936,
+    bottom: 204,
 };
 const STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
 const TRAY: u32 = WM_APP + 1;
@@ -72,17 +80,16 @@ const EXPLODE: usize = 120;
 const RESET: usize = 121;
 const TOP_VIEW: usize = 122;
 const LEFT_VIEW: usize = 123;
-const OPEN_SETTINGS: usize = 124;
-const CLOSE_SETTINGS: usize = 125;
+const OPEN_BASE: usize = 124;
+const CLOSE_PANEL: usize = 125;
 const DONE: usize = 126;
-const OPEN_DYNAMICS: usize = 127;
+const OPEN_CHASSIS: usize = 127;
 const SPIN: usize = 128;
 const THERMAL: usize = 129;
 const HEADER_FIRST: usize = 130;
 const HEADER_LAST: usize = 135;
-const OPEN_FANS: usize = 136;
 const EDIT_LAYOUT: usize = 137;
-const BIND_FANS: usize = 138;
+const MONITOR: usize = 138;
 const SIDE_120: usize = 139;
 const SIDE_140: usize = 140;
 const SLOT_FIRST: usize = 141;
@@ -96,12 +103,60 @@ const FAN_ASSEMBLY: usize = 152;
 const FAN_INSIDE: usize = 153;
 const FAN_OUTSIDE: usize = 154;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+const OPEN_VIEW: usize = 155;
+const OPEN_GENERAL: usize = 156;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Panel {
     Closed,
+    View,
     Base,
     Dynamics,
     Fans,
+    General,
+}
+
+impl Panel {
+    fn chassis(self) -> bool {
+        matches!(self, Self::Dynamics | Self::Fans)
+    }
+
+    // The view menu floats over the current camera, including an inspector.
+    // Only a side sheet needs a separate camera and suspends storage sampling.
+    fn sheet(self) -> bool {
+        !matches!(self, Self::Closed | Self::View)
+    }
+
+    fn contains(self, x: i32, y: i32) -> bool {
+        let rect = if self == Self::View { VIEW_MENU } else { PANEL };
+        (rect.left..rect.right).contains(&x) && (rect.top..rect.bottom).contains(&y)
+    }
+
+    fn toggle(self, target: Self) -> Self {
+        if self == target { Self::Closed } else { target }
+    }
+
+    fn shortcut(self, key: u16, ctrl: bool) -> Option<Self> {
+        Some(self.toggle(match key {
+            VK_F2 => Self::Base,
+            VK_F3 => Self::Dynamics,
+            VK_OEM_COMMA if ctrl => Self::General,
+            _ => return None,
+        }))
+    }
+
+    fn navigate(self, id: usize) -> Option<Self> {
+        Some(match id {
+            OPEN_VIEW => self.toggle(Self::View),
+            OPEN_CHASSIS if self.chassis() => Self::Closed,
+            OPEN_CHASSIS | MONITOR => Self::Dynamics,
+            EDIT_LAYOUT => Self::Fans,
+            OPEN_GENERAL => self.toggle(Self::General),
+            OPEN_BASE => Self::Base,
+            CLOSE_PANEL | DONE => Self::Closed,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -127,72 +182,75 @@ const fn button(id: usize, text: &'static str, x: i32, y: i32, w: i32, h: i32) -
 impl Button {
     fn visible(self, panel: Panel) -> bool {
         match self.id {
-            TOP_VIEW | LEFT_VIEW | LABELS | EXPLODE | RESET | OPEN_SETTINGS | OPEN_DYNAMICS => {
-                panel == Panel::Closed
-            }
-            CLOSE_SETTINGS | DONE => panel != Panel::Closed,
-            OPEN_FANS => panel == Panel::Closed,
-            SPIN | THERMAL | HEADER_FIRST..=HEADER_LAST | EDIT_LAYOUT => panel == Panel::Dynamics,
-            BIND_FANS..=FAN_OUTSIDE => panel == Panel::Fans,
-            _ => panel == Panel::Base,
+            OPEN_VIEW | OPEN_CHASSIS | OPEN_GENERAL => true,
+            TOP_VIEW | LEFT_VIEW | LABELS | EXPLODE | RESET => panel == Panel::View,
+            OPEN_BASE => !panel.sheet(),
+            CLOSE_PANEL | DONE => panel.sheet(),
+            POWER..=CLOCK_OR_POWER => panel == Panel::Base,
+            AUTO..=SETUP => panel == Panel::General,
+            MONITOR | EDIT_LAYOUT => panel.chassis(),
+            SPIN | THERMAL | HEADER_FIRST..=HEADER_LAST => panel == Panel::Dynamics,
+            SIDE_120..=FAN_OUTSIDE => panel == Panel::Fans,
+            _ => false,
         }
     }
 }
 
 const BUTTONS: &[Button] = &[
-    button(TOP_VIEW, "俯视", 462, 17, 43, 34),
-    button(LEFT_VIEW, "左视", 510, 17, 43, 34),
-    button(LABELS, "硬件标注", 558, 17, 68, 34),
-    button(EXPLODE, "拆解视图", 631, 17, 68, 34),
-    button(RESET, "重置视角", 704, 17, 68, 34),
-    button(OPEN_FANS, "风扇布局", 777, 17, 74, 34),
-    button(OPEN_DYNAMICS, "动态机箱", 856, 17, 76, 34),
-    button(OPEN_SETTINGS, "点击底座打开设置", 762, HEIGHT - 44, 170, 36),
-    button(CLOSE_SETTINGS, "关闭面板", 876, 42, 32, 32),
-    button(POWER, "数显开关", 803, 41, 52, 34),
-    button(CPU, "CPU", 500, 228, 130, 36),
-    button(GPU, "GPU", 639, 228, 130, 36),
-    button(PSU, "PSU", 778, 228, 130, 36),
-    button(C, "摄氏度  °C", 500, 304, 94, 36),
-    button(F, "华氏度  °F", 602, 304, 94, 36),
-    button(RPM, "转速  RPM", 712, 304, 94, 36),
-    button(CLOCK_OR_POWER, "频率  MHz", 814, 304, 94, 36),
-    button(FAN, "选择风扇接口", 608, 356, 300, 36),
-    button(SOURCE_AUTO, "自动", 500, 450, 76, 36),
-    button(SOURCE_PAWN, "PawnIO", 584, 450, 98, 36),
-    button(SOURCE_HWINFO, "HWiNFO", 690, 450, 102, 36),
-    button(SOURCE_DEEPCOOL, "DeepCool", 800, 450, 108, 36),
-    button(AUTO, "登录时自动启动", 500, 544, 179, 36),
-    button(SETUP, "安装选项", 500, 662, 84, 38),
-    button(ADMIN, "以管理员身份重启", 592, 662, 138, 38),
-    button(QUIT, "退出程序", 738, 662, 80, 38),
-    button(THERMAL, "温度着色", 856, 93, 52, 34),
-    button(SPIN, "风扇动画", 856, 252, 52, 34),
-    button(EDIT_LAYOUT, "风扇布局", 758, 41, 102, 34),
-    button(HEADER_FIRST, "顶部左侧风扇接口", 616, 370, 292, 35),
-    button(131, "顶部右侧风扇接口", 616, 410, 292, 35),
-    button(132, "侧面上方风扇接口", 616, 450, 292, 35),
-    button(133, "侧面中间风扇接口", 616, 490, 292, 35),
-    button(134, "侧面下方风扇接口", 616, 530, 292, 35),
-    button(HEADER_LAST, "底部风扇接口", 616, 570, 292, 35),
-    button(BIND_FANS, "转速绑定", 758, 41, 102, 34),
-    button(SIDE_120, "3 × 120 mm", 600, 96, 150, 38),
-    button(SIDE_140, "2 × 140 mm", 758, 96, 150, 38),
-    button(SLOT_FIRST, "顶部左", 500, 175, 408, 36),
-    button(142, "顶部右", 500, 216, 408, 36),
-    button(143, "侧面上", 500, 257, 408, 36),
-    button(144, "侧面中", 500, 298, 408, 36),
-    button(145, "侧面下", 500, 339, 408, 36),
-    button(SLOT_LAST, "底部", 500, 380, 408, 36),
-    button(INSTALL, "添加风扇", 794, 435, 114, 36),
-    button(BLADE_NORMAL, "正叶", 575, 484, 162, 38),
-    button(BLADE_REVERSE, "反叶", 745, 484, 163, 38),
-    button(MOUNT_NORMAL, "正装 · 正面朝内", 575, 533, 162, 38),
-    button(MOUNT_FLIPPED, "反装 · 正面朝外", 745, 533, 163, 38),
+    button(OPEN_VIEW, "视图", 596, 15, 108, 38),
+    button(TOP_VIEW, "俯视", 606, 96, 91, 36),
+    button(LEFT_VIEW, "左视", 705, 96, 91, 36),
+    button(RESET, "重置视角", 804, 96, 116, 36),
+    button(LABELS, "硬件标注", 606, 153, 148, 38),
+    button(EXPLODE, "拆解视图", 772, 153, 148, 38),
+    button(OPEN_CHASSIS, "机箱", 712, 15, 106, 38),
+    button(OPEN_GENERAL, "设置", 826, 15, 106, 38),
+    button(OPEN_BASE, "底座显示", 762, HEIGHT - 44, 170, 36),
+    button(CLOSE_PANEL, "关闭面板", 876, 96, 32, 32),
+    button(POWER, "数显开关", 803, 95, 52, 34),
+    button(CPU, "CPU", 500, 325, 130, 40),
+    button(GPU, "GPU", 639, 325, 130, 40),
+    button(PSU, "PSU", 778, 325, 130, 40),
+    button(C, "摄氏度  °C", 500, 411, 200, 40),
+    button(F, "华氏度  °F", 708, 411, 200, 40),
+    button(RPM, "转速  RPM", 500, 497, 200, 40),
+    button(CLOCK_OR_POWER, "频率  MHz", 708, 497, 200, 40),
+    button(FAN, "选择风扇接口", 500, 583, 408, 40),
+    button(SOURCE_AUTO, "自动", 500, 191, 76, 36),
+    button(SOURCE_PAWN, "PawnIO", 584, 191, 98, 36),
+    button(SOURCE_HWINFO, "HWiNFO", 690, 191, 102, 36),
+    button(SOURCE_DEEPCOOL, "DeepCool", 800, 191, 108, 36),
+    button(SETUP, "安装选项", 500, 351, 116, 36),
+    button(ADMIN, "以管理员身份重启", 738, 351, 170, 36),
+    button(AUTO, "登录时自动启动", 500, 447, 179, 36),
+    button(QUIT, "退出程序", 500, 683, 100, 38),
+    button(MONITOR, "动态监测", 500, 92, 104, 44),
+    button(EDIT_LAYOUT, "风扇布局", 612, 92, 104, 44),
+    button(THERMAL, "温度着色", 856, 147, 52, 34),
+    button(SPIN, "风扇动画", 856, 288, 52, 34),
+    button(HEADER_FIRST, "顶部左侧风扇接口", 616, 394, 292, 35),
+    button(131, "顶部右侧风扇接口", 616, 434, 292, 35),
+    button(132, "侧面上方风扇接口", 616, 474, 292, 35),
+    button(133, "侧面中间风扇接口", 616, 514, 292, 35),
+    button(134, "侧面下方风扇接口", 616, 554, 292, 35),
+    button(HEADER_LAST, "底部风扇接口", 616, 594, 292, 35),
+    button(SIDE_120, "3 × 120 mm", 600, 150, 150, 38),
+    button(SIDE_140, "2 × 140 mm", 758, 150, 150, 38),
+    button(SLOT_FIRST, "顶部左", 500, 223, 408, 33),
+    button(142, "顶部右", 500, 261, 408, 33),
+    button(143, "侧面上", 500, 299, 408, 33),
+    button(144, "侧面中", 500, 337, 408, 33),
+    button(145, "侧面下", 500, 375, 408, 33),
+    button(SLOT_LAST, "底部", 500, 413, 408, 33),
+    button(INSTALL, "添加风扇", 794, 465, 114, 36),
+    button(BLADE_NORMAL, "正叶", 575, 512, 162, 38),
+    button(BLADE_REVERSE, "反叶", 745, 512, 163, 38),
+    button(MOUNT_NORMAL, "正装 · 正面朝内", 575, 559, 162, 38),
+    button(MOUNT_FLIPPED, "反装 · 正面朝外", 745, 559, 163, 38),
     button(FAN_ASSEMBLY, "整机", 59, 607, 94, 38),
     button(FAN_INSIDE, "从机箱内看", 160, 607, 123, 38),
     button(FAN_OUTSIDE, "从机箱外看", 290, 607, 123, 38),
-    button(DONE, "完成", 830, 662, 78, 38),
+    button(DONE, "完成", 830, 683, 78, 38),
 ];
 
 struct App {
@@ -214,6 +272,13 @@ struct App {
 }
 
 impl App {
+    fn sheet_base(&self, x: i32, y: i32) -> bool {
+        matches!(self.panel, Panel::General | Panel::Dynamics)
+            && x < PANEL.left
+            && !self.view.animating()
+            && self.view.pick(x, y) == twin::Part::Display
+    }
+
     fn enabled(&self, id: usize) -> bool {
         let d = &self.settings.dynamics;
         match id {
@@ -240,6 +305,11 @@ impl App {
         let spec = layout.positions[self.fan_slot as usize];
         let installed = layout.installed(self.fan_slot);
         match id {
+            OPEN_VIEW => self.panel == Panel::View,
+            OPEN_CHASSIS => self.panel.chassis(),
+            OPEN_GENERAL => self.panel == Panel::General,
+            MONITOR => self.panel == Panel::Dynamics,
+            EDIT_LAYOUT => self.panel == Panel::Fans,
             SIDE_120 => layout.side == SideSize::Mm120,
             SIDE_140 => layout.side == SideSize::Mm140,
             SLOT_FIRST..=SLOT_LAST => FanSlot::ORDER[id - SLOT_FIRST] == self.fan_slot,
@@ -366,7 +436,7 @@ impl App {
             {
                 let issue = self.status.sensor_issue.as_deref().unwrap();
                 if issue.contains("管理员") && self.enabled(ADMIN) {
-                    ("warn", format!("{issue}，请点击下方“以管理员身份重启”"))
+                    ("warn", format!("{issue}，请在“设置”中以管理员身份重启"))
                 } else if issue.contains("管理员") {
                     ("warn", issue.to_string())
                 } else {
@@ -575,8 +645,8 @@ fn refresh(hwnd: HWND) {
         }
     }
 }
-// Only one group is visible and participates in dialog navigation. Hide the
-// children too, so clicks and Tab cannot reach a control behind the sheet.
+// The three navigation buttons remain available above each panel. Hide the
+// inactive controls so neither mouse clicks nor Tab can reach them.
 fn show_panel(hwnd: HWND, next: Panel) {
     if with_app(|a| a.panel == next) {
         return;
@@ -587,8 +657,8 @@ fn show_panel(hwnd: HWND, next: Panel) {
         }
         change_app(|a| {
             a.view.cancel();
-            if a.panel == Panel::Closed || next == Panel::Closed {
-                a.view.panel(next != Panel::Closed, PANEL.left / 2);
+            if a.panel.sheet() != next.sheet() {
+                a.view.panel(next.sheet(), PANEL.left / 2);
             }
             a.panel = next;
         });
@@ -597,11 +667,14 @@ fn show_panel(hwnd: HWND, next: Panel) {
             ShowWindow(GetDlgItem(hwnd, b.id as i32), mode);
         }
         if IsWindowVisible(hwnd) != 0 && GetActiveWindow() == hwnd {
-            SetFocus(if next != Panel::Closed {
-                GetDlgItem(hwnd, CLOSE_SETTINGS as i32)
-            } else {
-                hwnd
-            });
+            let focus = match next {
+                Panel::Closed => hwnd,
+                Panel::View => GetDlgItem(hwnd, TOP_VIEW as i32),
+                Panel::Dynamics => GetDlgItem(hwnd, MONITOR as i32),
+                Panel::Fans => GetDlgItem(hwnd, EDIT_LAYOUT as i32),
+                _ => GetDlgItem(hwnd, CLOSE_PANEL as i32),
+            };
+            SetFocus(focus);
         }
         sync_scene(hwnd);
         schedule_motion(hwnd);
@@ -680,8 +753,13 @@ fn apply_startup(hwnd: HWND, toggle: bool) {
 }
 
 fn command(hwnd: HWND, id: usize) {
+    if let Some(next) = with_app(|a| a.panel.navigate(id)) {
+        show_panel(hwnd, next);
+        return;
+    }
     match id {
         LABELS | EXPLODE | RESET | TOP_VIEW | LEFT_VIEW => {
+            show_panel(hwnd, Panel::Closed);
             change_app(|a| match id {
                 TOP_VIEW => a.view.align(twin::Angle::Top),
                 LEFT_VIEW => a.view.align(twin::Angle::Left),
@@ -701,22 +779,6 @@ fn command(hwnd: HWND, id: usize) {
             show_panel(hwnd, Panel::Closed);
             show(hwnd);
         }
-        OPEN_FANS | EDIT_LAYOUT => show_panel(hwnd, Panel::Fans),
-        BIND_FANS => show_panel(hwnd, Panel::Dynamics),
-        OPEN_SETTINGS | OPEN_DYNAMICS => {
-            if unsafe { IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 } {
-                show(hwnd);
-            }
-            show_panel(
-                hwnd,
-                if id == OPEN_DYNAMICS {
-                    Panel::Dynamics
-                } else {
-                    Panel::Base
-                },
-            );
-        }
-        CLOSE_SETTINGS | DONE => show_panel(hwnd, Panel::Closed),
         AUTO => apply_startup(hwnd, true),
         SETUP if with_app(|a| a.enabled(SETUP)) => setup::choose(hwnd),
         ADMIN if with_app(|a| a.enabled(ADMIN)) => {
@@ -756,7 +818,7 @@ fn sync_scene(hwnd: HWND) {
         a.view
             .fan_editor((a.panel == Panel::Fans).then_some((a.fan_slot, a.fan_view)));
         // Isolated boards and the CPU package have no visible rotors.
-        let fans_visible = a.panel != Panel::Closed
+        let fans_visible = a.panel.sheet()
             || !(matches!(
                 a.view.selected,
                 twin::Part::Board | twin::Part::Storage | twin::Part::Cpu
@@ -765,7 +827,7 @@ fn sync_scene(hwnd: HWND) {
             .synchronize(&a.settings, &a.status.snapshot, visible && fans_visible);
         a.worker.watch_storage(
             visible
-                && a.panel == Panel::Closed
+                && !a.panel.sheet()
                 && (a.view.selected == twin::Part::Storage
                     || (a.view.selected == twin::Part::Board
                         && a.settings.dynamics.slots.iter().any(Option::is_some))),
@@ -800,7 +862,7 @@ fn poll(hwnd: HWND) {
             a.disk_index = 0;
         }
         a.status = current;
-        if first && a.panel == Panel::Closed && !a.view.dragging() {
+        if first && !a.panel.sheet() && !a.view.dragging() {
             a.follow_disk();
         }
         (redraw, fan_changed, first && a.view.animating())
@@ -965,10 +1027,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
                 let (x, y) = pointer(hwnd, lp, false);
                 if with_app(|a| a.panel != Panel::Closed) {
-                    let inside = (PANEL.left..PANEL.right).contains(&x)
-                        && (PANEL.top..PANEL.bottom).contains(&(y + twin::TOP));
+                    let inside = with_app(|a| a.panel.contains(x, y + twin::TOP));
                     if msg == WM_LBUTTONDOWN && !inside {
-                        show_panel(hwnd, Panel::Closed);
+                        let base = with_app(|a| a.sheet_base(x, y));
+                        show_panel(hwnd, if base { Panel::Base } else { Panel::Closed });
                     }
                     return 0;
                 }
@@ -1033,9 +1095,6 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             WM_CAPTURECHANGED => {
                 change_app(|a| a.view.cancel());
-                for id in [TOP_VIEW, LEFT_VIEW] {
-                    InvalidateRect(GetDlgItem(hwnd, id as i32), null(), 0);
-                }
                 InvalidateRect(hwnd, null(), 0);
             }
             WM_MOUSEWHEEL => {
@@ -1054,7 +1113,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 ScreenToClient(hwnd, &mut p);
                 let (x, y) = model_position(p, scale(hwnd));
                 let cursor = with_app(|a| {
-                    if a.panel != Panel::Closed || !on_model(x, y) {
+                    if a.sheet_base(x, y) {
+                        IDC_HAND
+                    } else if a.panel != Panel::Closed || !on_model(x, y) {
                         IDC_ARROW
                     } else if let Some(action) = inspector::hit(a, x, y) {
                         if matches!(action, Action::Body) {
@@ -1168,7 +1229,14 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 WM_LBUTTONUP => show(hwnd),
                 WM_RBUTTONUP => {
                     if let Some(id) = tray::context(hwnd) {
-                        command(hwnd, id);
+                        // Tray commands always open their page, even if the window
+                        // was minimized with the same page already selected.
+                        if let Some(panel) = Panel::Closed.navigate(id) {
+                            show(hwnd);
+                            show_panel(hwnd, panel);
+                        } else {
+                            command(hwnd, id);
+                        }
                     }
                 }
                 _ => {}
@@ -1330,12 +1398,14 @@ pub fn run() -> io::Result<()> {
         }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            if msg.message == WM_KEYDOWN && msg.wParam == VK_F2 as usize {
-                show_panel(hwnd, Panel::Base);
-            } else if msg.message == WM_KEYDOWN && msg.wParam == VK_F3 as usize {
+            if msg.message == WM_KEYDOWN
+                && let Some(panel) = with_app(|a| {
+                    a.panel
+                        .shortcut(msg.wParam as u16, GetKeyState(VK_CONTROL as i32) < 0)
+                })
+            {
                 if msg.lParam & (1 << 30) == 0 {
-                    let open = with_app(|a| a.panel == Panel::Dynamics);
-                    show_panel(hwnd, if open { Panel::Closed } else { Panel::Dynamics });
+                    show_panel(hwnd, panel);
                 }
             } else if msg.message == WM_KEYDOWN
                 && msg.wParam == VK_F4 as usize
@@ -1361,16 +1431,17 @@ pub fn run() -> io::Result<()> {
                     Action::Disk(if msg.wParam as u16 == VK_LEFT { -1 } else { 1 }),
                 );
             } else if msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE as usize {
+                if msg.lParam & (1 << 30) != 0 {
+                    continue;
+                }
                 if with_app(|a| a.panel != Panel::Closed) {
                     show_panel(hwnd, Panel::Closed);
-                } else if msg.lParam & (1 << 30) == 0 {
-                    if change_app(|a| a.view.dismiss()) {
-                        sync_scene(hwnd);
-                        schedule_motion(hwnd);
-                        refresh(hwnd);
-                    } else {
-                        PostMessageW(hwnd, WM_CLOSE, 0, 0);
-                    }
+                } else if change_app(|a| a.view.dismiss()) {
+                    sync_scene(hwnd);
+                    schedule_motion(hwnd);
+                    refresh(hwnd);
+                } else {
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
                 }
             } else if IsDialogMessageW(hwnd, &msg) == 0 {
                 TranslateMessage(&msg);

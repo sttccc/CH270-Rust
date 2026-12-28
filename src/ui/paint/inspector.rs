@@ -357,7 +357,7 @@ impl Canvas {
             W,
             45,
             if a.status.active.is_none() {
-                "正在等待读数。按 F2 查看采集来源与连接状态。"
+                "正在等待读数。在“设置”中查看采集状态。"
             } else {
                 note
             },
@@ -519,13 +519,13 @@ impl Canvas {
                 W,
                 80,
                 if a.status.active == Some(Source::DeepCool) {
-                    "原厂服务未提供 CCD 温度和各核心频率。可按 F2 选择 PawnIO，并以管理员身份运行。"
+                    "原厂服务未提供 CCD 温度和各核心频率。可在“设置”中选择 PawnIO，并以管理员身份运行。"
                 } else if !a.admin
                     && (a.status.active == Some(Source::PawnIo) || s.source == Source::PawnIo)
                 {
                     "使用 PawnIO 读取 CCD 温度和各核心频率时，请以管理员身份运行。"
                 } else {
-                    "当前来源未提供各核心的独立频率。按 F2 查看传感器来源。"
+                    "当前来源未提供各核心的独立频率。在“设置”中查看数据来源。"
                 },
                 SOFT,
             );
@@ -578,7 +578,7 @@ impl Canvas {
                 385,
                 W,
                 100,
-                "没有主板风扇读数。可按 F2 选择 PawnIO，并以管理员身份运行以读取主板温度和转速。",
+                "没有主板风扇读数。可在“设置”中选择 PawnIO，并以管理员身份运行以读取主板温度和转速。",
                 SOFT,
             );
         }

@@ -95,8 +95,10 @@ impl Drop for Menu {
 pub(super) fn context(hwnd: HWND) -> Option<usize> {
     let menu = Menu::new();
     menu.add(SHOW, "显示 3D 机箱", false);
-    menu.add(OPEN_SETTINGS, "底座设置\tF2", false);
-    menu.add(OPEN_DYNAMICS, "动态机箱\tF3", false);
+    menu.add(OPEN_BASE, "底座显示\tF2", false);
+    menu.add(OPEN_CHASSIS, "动态监测\tF3", false);
+    menu.add(EDIT_LAYOUT, "风扇布局", false);
+    menu.add(OPEN_GENERAL, "设置\tCtrl+,", false);
     menu.separate();
     with_app(|a| {
         menu.add(POWER, "开启底座显示", a.settings.enabled);
