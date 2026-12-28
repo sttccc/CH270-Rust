@@ -1,31 +1,42 @@
 # CH270 Rust
 
-**v0.5.3 主板测温与 9950X 开盖视图 · 本地测试版**　[硬件详情](#硬件详情) ·　[动态机箱](#动态机箱) · [3D 机箱](#3d-机箱) · [登录启动](#登录启动) · [开发历程](#开发历程) · [反馈兼容性](https://github.com/sttccc/CH270-Rust/issues/new/choose) · [English](#english)
+**v0.5.3 · Windows 10 / 11 x64 公开测试版**　[开始使用](#开始使用) · [传感器来源](#传感器来源) · [登录启动](#登录启动) · [开发历程](#开发历程) · [English](#english)
 
-**[已发布的 v0.4.1 单文件版 · ch270.exe](https://github.com/sttccc/CH270-Rust/releases/download/v0.4.1/ch270.exe)** · [完整 ZIP](https://github.com/sttccc/CH270-Rust/releases/download/v0.4.1/CH270-Rust-v0.4.1-Windows-x64.zip) · [版本说明和校验文件](https://github.com/sttccc/CH270-Rust/releases/tag/v0.4.1)
+CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显底座控制软件。你可以让实体底座一直显示 CPU 温度和风扇转速，同时在电脑上转动 3D 机箱，点开显卡看功耗，或翻到主板背面查看硬盘温度。
 
-CH270 Rust 是九州风神 **CH270 DIGITAL** 机箱数显底座的非官方 Windows 控制软件。它通过 USB HID 每秒刷新一次读数。CPU 第四栏可以固定显示风扇转速或主频，两个选项之间只会手动切换。
+**[下载单文件版 ch270.exe](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.3/ch270.exe)**　·　[下载完整 ZIP](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.3/CH270-Rust-v0.5.3-Windows-x64.zip)　·　[版本说明和校验文件](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.3)
 
-下载并双击 `ch270.exe` 即可打开白色 3D 主界面并控制底座。主程序内置模型、采集模块和诊断工具，可以单独放在任意固定目录。ZIP 中的程序完全相同，另附使用说明、截图、可编辑的 GLB 模型和第三方许可。
+两种下载包含同一个程序。只想使用软件，下载 EXE 即可。ZIP 另附使用说明、演示、截图、可编辑的 GLB 模型和第三方许可。安装 **PawnIO** 或启用 **HWiNFO** 共享内存后即可独立采集，也可沿用 DeepCool 传感器服务。
 
-使用 **PawnIO** 或 **HWiNFO** 即可独立运行，无需安装 DeepCool 或 FanControl。程序只读取传感器并更新底座，不接管风扇、水泵或灯效。
+## 软件特色
 
-![CH270 Rust v0.5.3 只读预览，白色主界面上的半透明机箱和实时硬件标注](docs/CH270.png)
+- **在机箱上找读数。** 拖动旋转、滚轮缩放，点“拆解视图”分开部件。点 CPU 看开盖后的分区温度，点显卡看核心与显存，点主板看供电和芯片组。[查看硬件详情](#硬件详情)
+- **看温度和风扇一起变化。** 有读数的区域随温度变色，风扇按实际转速慢放。按 `F3` 可以把五把机箱风扇分别绑定到主板接口。在硬盘页指定 M.2 插槽后，盘温会显示在对应位置。[查看动态机箱](#动态机箱)
+- **直接点底座换屏。** 点击模型底座或按 `F2`，预览实体屏的四项读数，切换 CPU / GPU、温度单位或熄屏。CPU 的第四栏可固定为转速或主频，不轮播。[查看底座设置](docs/CH270-settings.png)
+- **关闭窗口后继续刷新。** 程序收进托盘后释放 3D 场景，继续每秒更新底座。支持登录启动、唤醒后重新采样和设备重连。[查看显示与启动](#显示与启动)
+
+![17 秒功能演示，依次查看机箱拆解、CPU、主板、显卡、风扇和底座设置](docs/CH270-tour.webp)
+
+[查看静态主界面](docs/CH270.png) · [查看拆解视图](docs/CH270-exploded.png) · [反馈兼容性](https://github.com/sttccc/CH270-Rust/issues/new/choose)
+
+演示回放了实机采样，风扇绑定仅作示例。内置机箱布局固定，具体读数由当前电脑和传感器来源决定。程序只读取传感器并更新数显底座，不调节风扇、水泵或灯效。
+
+> 想先试用 3D 界面，可以在下载目录打开 PowerShell，运行 `.\ch270.exe --preview`。只读预览可与旧版并行，不写底座、不保存设置。
 
 ## 硬件详情
 
 单击 CPU、显卡、主板、内存、M.2 模组或对应标注，右侧会展开详情。按 `F4` 可直接查看显卡，再按一次切换到下一项。切换标签时镜头会跟随部件，查看主板和硬盘时会移开挡住视线的部件。按 `Esc`、点 × 或单击空白处可返回。查看详情不会切换实体底座的显示页。
 
-### 9950X 开盖与主板温度
+### CPU 开盖与主板温度
 
 点机箱里的 **CPU 散热器**、左侧 CPU 标注或主板上的 CPU 温度，镜头会转正并移开散热器与顶盖。拖动旋转，滚轮缩放。右下角的 **合上顶盖** 和 **移除顶盖** 可以切换视图。[查看合盖截图](docs/CH270-lid.png)
 
-![9950X 开盖视图，封装、I/O 芯片和两块 CCD 分别标注，右侧列出 16 个核心的频率](docs/CH270-cpu.png)
+![CPU 开盖视图，封装、I/O 芯片和两块 CCD 分别标注，右侧显示各核心频率](docs/CH270-cpu.png)
 
-- 模型依据 [AMD Ryzen 9 9950X 规格](https://www.amd.com/en/products/processors/desktops/ryzen/9000-series/amd-ryzen-9-9950x.html) 和 [Noctua 的 AM5 布局示意图（第 7 页）](https://cdn.noctua.at/media/noctua_computex_2023_press_kit.pdf#page=7) 绘制。上方为 I/O 芯片，下方为两块计算芯片。左右按采集端的 CCD 1、CCD 2 顺序标示。芯片内部结构为示意，每块 CCD 的 8 个核心共用该 CCD 的温度颜色。右侧各核心的独立数值是频率，单位为 MHz。
+- 开盖模型展示一块 I/O 芯片和两块计算芯片（CCD）。每块 CCD 按自己的温度着色，右侧各核心的独立数值是频率，单位为 MHz。模型内的核心区划仅作示意。
 - 封装温度单独显示。I/O 芯片优先显示热点温度，其次显示平均温度。缺少独立测点时显示横线，模型保留原色。按 `F3` 可以单独关闭温度着色。
-- 点 **主板** 可在正面查看 CPU、供电 MOS、B850 芯片组和内存最高温度。[系统温度显示在主板标题旁](docs/CH270-board.png)，未指定探头位置。**CPU · 主板** 表示主板上报的 CPU 温度。缺少该项时会标为 **CPU · 封装**，使用处理器读数。翻到背面会隐藏正面标注。
-- 在这台 9950X 上，以管理员身份运行并在 `F2` 选择 **PawnIO** 可以读取双 CCD 和主板测点。原厂服务的 CPU 数据不含独立 CCD 温度。标有“采样回放”的截图来自本机只读采集，程序运行时使用当前传感器数据。
+- 点 **主板** 可在正面查看 CPU、供电 MOS、芯片组和内存最高温度。[系统温度显示在主板标题旁](docs/CH270-board.png)，未指定探头位置。**CPU · 主板** 表示主板上报的 CPU 温度。缺少该项时会标为 **CPU · 封装**，使用处理器读数。翻到背面会隐藏正面标注。
+- 如需查看独立 CCD 和主板温度，可尝试以管理员身份运行并在 `F2` 选择 **PawnIO**。原厂服务的 CPU 数据不含独立 CCD 温度。标有“采样回放”的截图使用已采集的读数，程序运行时读取当前传感器数据。
 
 ### 显卡 PCB
 
@@ -34,13 +45,13 @@ CH270 Rust 是九州风神 **CH270 DIGITAL** 机箱数显底座的非官方 Wind
 ![v0.5.3 显卡 PCB 和四个实测数据标注](docs/CH270-pcb.png)
 
 - 核心与四颗显存分别按 GPU 温度和显存结温着色。四颗显存共用驱动上报的一项结温。供电接口旁显示整卡功耗，金手指旁显示 PCIe 总线负载。
-- 外形参考 [七彩虹 iGame Ultra Z 系列](https://www.colorful.cn/home/new?id=88ba2eae-b2b3-47f6-a575-47ced04c8e7d) 和 [RTX 5060 Ti Ultra Z OC 8 GB 尺寸](https://www.kccshop.vn/vga-colorful-igame-geforce-rtx-5060-ti-ultra-z-oc-8gb-v/)。核心与显存布局参考 [同芯片 8 GB 卡的拆解](https://finance.sina.com.cn/stock/t/2025-06-20/doc-infasues0951254.shtml)。内部元件、走线和供电相位位置为近似示意。换用其他显卡时模型保持不变，右侧型号和读数跟随实际采集结果。
+- PCB 示意图用于定位读数。更换显卡后，右侧型号和读数随实际采集结果变化，模型外形与元件位置保持不变。
 
 | 页面 | 数据源提供相应读数时可查看的项目 |
 | --- | --- |
 | CPU | 型号、温度、封装功耗、占用率、频率、所选风扇、两块 CCD 和 I/O 芯片温度，以及前 16 个核心的频率 |
 | GPU | 型号、核心温度、热点、显存结温、功耗、核心与显存频率、显存用量、各项负载及三路风扇 |
-| 主板 | 系统、CPU、供电 MOS、芯片组和内存温度和最多 12 路风扇转速 |
+| 主板 | 系统、CPU、供电 MOS、芯片组和内存的温度，以及最多 12 路风扇转速 |
 | 内存 | 物理内存总量、已用、剩余、占用率、频率及温度。容量用 GiB 表示，不计虚拟内存 |
 | 硬盘 | 型号、温度、容量、空间占用和读写速率。点箭头或按左右方向键切换硬盘。磁盘顺序不用于推断插槽 |
 
@@ -50,9 +61,9 @@ PawnIO 在硬盘页可见时按需读取硬盘。已绑定插槽时，主板页�
 
 ### 主板和硬盘位置
 
-模型参考微星 **MPG B850M EDGE TI MAX WIFI（MS-7E92）**，按 [mATX 规格](https://www.msi.com/Motherboard/MPG-B850M-EDGE-TI-MAX-WIFI/Specification) 和 [微星手册第 23、27、28、36、41 页](https://download.msi.com/archive/mnu_exe/mb/MPGB850MEDGETIMAXWIFI_English.pdf#page=27) 近似建模。PCB 为 243.84 × 243.84 mm，后置 I/O 朝下。主板型号是模型参考，右侧读数来自当前电脑。
+主板按后置 I/O 朝下的安装方向显示。模型正面有三个 M.2 槽位，背面有一个。首次使用时需要按实际安装位置手动绑定硬盘。
 
-1. 在 **硬盘** 页用左右箭头选盘，按实际安装位置点 **M2_1** 至 **M2_4**。初始全部未绑定，硬盘顺序不用于推断安装位置。
+1. 在 **硬盘** 页用左右箭头选盘，点对应的 **M2_1** 至 **M2_4**。软件不会根据磁盘列表顺序猜测安装位置。
 2. 已绑定的槽位显示盘温，缺少盘温时显示当前列表中的硬盘编号。切换硬盘会自动转到对应面。也可以手动翻面，或在主板或硬盘页点击已绑定的插槽标签选盘。
 3. 换位置会释放原插槽。下划线表示已有其他盘，替换前需要确认。选 **未绑定** 可解除当前盘的绑定。正常运行时自动保存，`--preview` 中只在本次会话内生效。
 
@@ -60,8 +71,8 @@ PawnIO 在硬盘页可见时按需读取硬盘。已绑定插槽时，主板页�
 
 | [从玻璃侧查看正面](docs/CH270-board.png) | [翻到背面](docs/CH270-board-rear.png) |
 | --- | --- |
-| ![主板正面的 B850、下置 I/O 和三个 M.2 位](docs/CH270-board.png) | ![主板背面的 AM5 背板和 M2_4 插槽](docs/CH270-board-rear.png) |
-| 右上为 B850 芯片组。竖向 PCIe 插槽右侧从左到右为 M2_1、M2_2、M2_3，前两个直连 CPU，第三个连芯片组。 | M2_4 位于背面，连接芯片组，支持 2280。灰色槽位尚未手动绑定。 |
+| ![主板正面的芯片组、下置 I/O 和三个 M.2 位](docs/CH270-board.png) | ![主板背板和 M2_4 插槽](docs/CH270-board-rear.png) |
+| 芯片组在右上方。竖向 PCIe 插槽右侧从左到右为 M2_1、M2_2、M2_3。 | M2_4 位于背面。灰色槽位尚未手动绑定。 |
 
 ## 动态机箱
 
@@ -75,7 +86,7 @@ PawnIO 在硬盘页可见时按需读取硬盘。已绑定插槽时，主板页�
 | 显卡 | 当前显卡的 1、2、3 号转速按从上到下的顺序分别驱动模型叶片。编号与实物位置可能不同。只有一路时只动对应的一把，缺失的通道不借用其他转速。DeepCool 服务当前未提供此读数 |
 | 顶部左、右 | 以俯视图为准，在动态面板逐个选择主板风扇接口 |
 | 侧面上、下和底部 | 侧面以左视图为准。使用分线器时，多把风扇可以绑定到同一接口 |
-| 电源 | PQ650P 的风扇默认以固定速度做示意动画。关闭风扇动画可暂停。软件没有电源转速读数 |
+| 电源 | 电源风扇默认以固定速度做示意动画。关闭风扇动画可暂停。软件没有电源转速读数 |
 
 五把机箱风扇默认未绑定。主板上的 System 编号无法确定实际接线位置。绑定前请核对接线，不确定时保留“未绑定”。换机或改线后请重新核对。选择接口只改变模型，不会调节风扇。CPU 风扇和显卡转速在有读数时会显示在动态面板中。0 RPM 表示已停转。这些由传感器驱动的风扇在未绑定或读数缺失时保持静止。
 
@@ -104,11 +115,21 @@ CPU 散热器、顶盖、两块 CCD、I/O 芯片、CPU 插座、GPU、显存、�
 | 单击数显底座或按 `F2` | 机箱转到正面，右侧弹出设置。可切换页面、单位和传感器来源。模型底座与面板中的预览同步更新 |
 | 点“完成”、面板右上角的 ×、面板外空白处或按 `Esc` | 关闭设置，恢复原来的视角和部件选择。正常运行时更改即时生效，关闭面板不会撤销更改 |
 
-外形参考 [CH270 DIGITAL WH 产品规格](https://global.deepcool.com/products/Cases/CH270-Digital-WH-High-Airflow-Vertical-M-ATX-Compact-Case-with-Data-Screen/2025/20033.shtml)，长宽高为 296 × 225 × 486 毫米。内部布局按一台白色装机样例近似建模，含竖装显卡、塔式散热器、双内存和机箱风扇。电源按[九州风神 PQ650P 白金统治者](https://cn.deepcool.com/products/PowerSupplyUnits/powersupplyunits/PQ650P-ATX3.1-Modular-Power-Supply/2024/19146.shtml)的 150 × 140 × 86 mm 外廓竖装在背板侧，风扇和格栅均在外廓内。两把顶扇和两把侧扇靠近玻璃。模型省略全部线材，标注尺寸仅描述模型，不能用于装机间隙校核。
+外形参考 [CH270 DIGITAL 产品规格](https://global.deepcool.com/products/Cases/CH270-Digital-WH-High-Airflow-Vertical-M-ATX-Compact-Case-with-Data-Screen/2025/20033.shtml)。内部按一套装机样例近似建模，省略线材。尺寸标注用于查看模型，不能用于校核实际装机间隙。
 
-常规视图的 FAN 读数来自选定的 CPU 风扇接口。电源型号为建模参考，PSU 暂无遥测。预览内容表示当前所选页面，连接状态和实际采集来源可在底座设置的“传感器来源”一栏查看。
+常规视图的 FAN 读数来自选定的 CPU 风扇接口。连接状态和实际采集来源可在底座设置的“传感器来源”一栏查看。
 
-应用内置模型，无需联网加载。[查看拆解视图](docs/CH270-exploded.png)。压缩包另附 `docs/CH270.glb`，可在 Blender 中查看和编辑 15 组部件，可分别选取 CPU 基板组件、顶盖、显卡外壳和 PCB。独立文件只含几何与材质。
+应用已内置模型，无需联网加载。压缩包另附 `docs/CH270.glb`，可在 Blender 中查看和编辑 15 组部件。独立文件只含几何和材质。
+
+<details>
+<summary>建模参考资料</summary>
+
+- CPU 封装参考 [处理器规格](https://www.amd.com/en/products/processors/desktops/ryzen/9000-series/amd-ryzen-9-9950x.html) 和 [AM5 芯片布局示意（第 7 页）](https://cdn.noctua.at/media/noctua_computex_2023_press_kit.pdf#page=7)。CPU 详情转正后，上方为 I/O 芯片，下方从左到右标注 CCD 1 和 CCD 2。
+- 主板参考 [mATX 规格](https://www.msi.com/Motherboard/MPG-B850M-EDGE-TI-MAX-WIFI/Specification) 和 [主板手册第 23、27、28、36、41 页](https://download.msi.com/archive/mnu_exe/mb/MPGB850MEDGETIMAXWIFI_English.pdf#page=27)。
+- 显卡参考 [外观资料](https://www.colorful.cn/home/new?id=88ba2eae-b2b3-47f6-a575-47ced04c8e7d)、[外形尺寸](https://www.kccshop.vn/vga-colorful-igame-geforce-rtx-5060-ti-ultra-z-oc-8gb-v/) 和 [同芯片显卡拆解](https://finance.sina.com.cn/stock/t/2025-06-20/doc-infasues0951254.shtml)。
+- 电源参考 [ATX 电源外形规格](https://cn.deepcool.com/products/PowerSupplyUnits/powersupplyunits/PQ650P-ATX3.1-Modular-Power-Supply/2024/19146.shtml)。
+
+</details>
 
 ## 适用范围
 
@@ -119,7 +140,7 @@ CPU 散热器、顶盖、两块 CCD、I/O 芯片、CPU 插座、GPU、显存、�
 | CPU | 温度、封装功耗、总占用率，第四栏可选风扇转速或主频 |
 | GPU | 核心温度、功耗、负载、核心频率 |
 | PSU | 暂无电源遥测，页面保留占位 |
-| 已验证配置 | Ryzen 9 9950X、RTX 5060 Ti、Nuvoton NCT6687D-R 风扇接口、PawnIO 2.2.0 |
+| 兼容性 | 3D 模型仅作示意。各项读数取决于硬件、驱动和采集来源，缺少数据的项目显示横线 |
 
 v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒通知验证重新采集，欢迎反馈真实睡眠和休眠后的表现。HWiNFO 读取器通过了模拟共享内存测试。
 
@@ -135,9 +156,9 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 | [v0.4.0 · 单文件 3D 测试版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.4.0) | 3D 机箱、底座控制、传感器采集与诊断共用一个 EXE。点击模型底座弹出设置。支持拆解、俯视、左视和只读预览。 |
 | [v0.4.1 · GPU 渲染测试版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.4.1) | 新增 Direct3D 11 硬件渲染和软件回退。切换视角、拆解、查看部件与打开底座时平滑过渡。改进高 DPI 点击定位、唤醒恢复与传感器异常处理。 |
 | v0.5.0 · 本地测试版 | 风扇叶片根据实测 RPM 旋转，可手动绑定五把机箱风扇。CPU 散热器和显卡按各自温度着色。 |
-| v0.5.1 · 本地测试版 | 显卡三路转速独立联动，六个温度区域独立着色。新增五个硬件详情页、按需磁盘采集、I/O 朝下的微星 B850M 主板和翻面查看 M.2 的功能。电源风扇默认做示意动画。 |
+| v0.5.1 · 本地测试版 | 显卡三路转速独立联动，六个温度区域独立着色。新增五个硬件详情页、按需磁盘采集、I/O 朝下的主板和翻面查看 M.2 的功能。电源风扇默认做示意动画。 |
 | v0.5.2 · 本地测试版 | 手动绑定四个 M.2 槽位，支持翻面定位和盘温着色。新增显卡 PCB 视图，可查看核心、显存、整卡功耗和 PCIe 总线负载。 |
-| v0.5.3 · 本地测试版 | 主板正面标出各区域温度。点 CPU 可查看 9950X 开盖模型，独立显示两块 CCD 的温度，可旋转、缩放和合盖。 |
+| [v0.5.3 · 公开测试版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.3) | 汇总 v0.5 系列的改进。主板正面显示分区温度，点 CPU 可查看双 CCD 开盖模型，支持旋转、缩放和合盖。 |
 
 后续先完善 v0.5.x 的硬件兼容性和交互，再规划 v0.6.0。
 
@@ -178,7 +199,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 - PSU 仅保留原有页面和手动选项，尚无电源遥测。窗口显示横线，底座对应栏位为 0。
 - 可切换 °C / °F 和熄屏。程序不会设置风扇转速、灯效或水泵，不控制其他屏幕。温度、功耗、风扇及显卡监控能否完整读取取决于具体硬件。
 - Windows 通知唤醒或检测到采样中断至少 5 秒时，程序会释放旧连接并重新采样。CPU 或 GPU 的单个功耗值超过 1500 W 时会丢弃该组读数，防止将异常值写入屏幕。等待有效数据期间可能短暂熄屏。界面在采样中断 5 秒时隐藏过期读数。超出四位显示范围的转速和主频按缺失处理，CPU 转速页可在主频缺失时继续使用。
-- 升级前建议从托盘正常退出旧版。新版可接替普通权限的 v0.2.0、v0.3.0、v0.3.1、v0.3.2 和 v0.4.0，也可在获得管理员授权后接替管理员权限的 v0.3.1、v0.3.2 或 v0.4.0。保留已有显示设置。取消授权时原窗口继续运行。
+- 升级前请从托盘正常退出旧版，再运行新版。已有的显示设置会保留。如使用登录启动，请在新版中重新勾选一次，确认启动项指向新版。
 - 仅支持一台 CH270 DIGITAL。运行中检测到 DeepCool.exe 时会停止写屏。设备重连后会自动重试。
 
 ## 诊断
@@ -228,15 +249,15 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 
 ## English
 
-CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGITAL** case display (USB `3633:0016`). The Rust application updates the display over USB HID. It reads fan speeds without changing fan curves.
+CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGITAL** case display (USB `3633:0016`). Inspect live temperatures in the 3D case while your physical display keeps showing the CPU or GPU page you chose. The app reads fan speeds without changing fan curves. [Download v0.5.3 for Windows x64](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.3/ch270.exe) or [preview the features](docs/CH270-tour.webp).
 
 Starting with v0.4.0, drag with the left mouse button to orbit, right-drag to pan, and scroll to zoom. Click a component to inspect it, or select **拆解视图** for an exploded view. Click the display base on the model or press **F2** to open [display settings](docs/CH270-settings.png). Press **Esc** or click outside the panel to return to your original view. Changes take effect immediately in normal mode. Run `ch270.exe --preview` for a read-only session alongside an older installation. The case interior is illustrative. The included `docs/CH270.glb` is a static model.
 
-In v0.5.3, click the CPU or its temperature on the motherboard to inspect the [Ryzen 9 9950X package](docs/CH270-cpu.png). Each CCD uses one measured temperature across eight cores. The I/O die stays untinted unless a separate hotspot or average reading is available. Drag to rotate, scroll to zoom or select **合上顶盖** to replace the lid. The board view labels the CPU, VRM, chipset and hottest memory reading. System temperature appears beside the board name. Screens marked **采样回放** use recorded readings for illustration.
+In v0.5.3, click the CPU or its temperature on the motherboard to inspect the [CPU package](docs/CH270-cpu.png). Each CCD uses one measured temperature. The I/O die stays untinted unless a separate hotspot or average reading is available. Drag to rotate, scroll to zoom or select **合上顶盖** to replace the lid. The board view labels the CPU, VRM, chipset and hottest memory reading. System temperature appears beside the board name. Screens marked **采样回放** use recorded readings for illustration.
 
-Click the GPU or press `F4` to reveal an illustrative iGame RTX 5060 Ti Ultra Z OC 8 GB PCB. The die, memory, power connector and PCIe edge show live sensor readings when available. The four memory packages share one junction temperature. Select **查看整卡** to return to the cooler. The actual adapter name appears in the side panel.
+Click the GPU or press `F4` to reveal an illustrative graphics card PCB. The die, memory, power connector and PCIe edge show live sensor readings when available. The four memory packages share one junction temperature. Select **查看整卡** to return to the cooler. The actual adapter name appears in the side panel.
 
-Under **硬盘**, use the arrow keys to pick a drive and assign M2_1 through M2_4 by hand. M2_4 is on the back of the MSI MPG B850M EDGE TI MAX WIFI model. **未绑定** clears the assignment. Assignments persist in normal mode only. PawnIO queries storage while viewing drives or a board with assigned drives. Anonymous or ambiguous readings cannot be assigned. Inspecting parts leaves the selected base page unchanged.
+Under **硬盘**, use the arrow keys to pick a drive and assign M2_1 through M2_4 by hand. M2_4 is on the back of the motherboard model. **未绑定** clears the assignment. Assignments persist in normal mode only. PawnIO queries storage while viewing drives or a board with assigned drives. Anonymous or ambiguous readings cannot be assigned. Inspecting parts leaves the selected base page unchanged.
 
 Open **动态机箱** (`F3`) to control fan animation and thermal colors. The CPU fan follows the selected motherboard header. GPU channels 1–3 drive the three modeled rotors individually from top to bottom. Sensor-driven blades stop if the reading is missing or zero. Only a reported zero signifies a stopped fan. The five case fans start unassigned. A splitter can share one reading across several positions. Animation runs in slow motion while the numbers show measured RPM. The PSU fan spins by default as a visual effect without reporting RPM. Thermal colors use a shared visual scale. No physical fan controls are changed.
 
