@@ -647,7 +647,11 @@ fn sync_scene(hwnd: HWND) {
     let visible = unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 };
     let changed = change_app(|a| {
         let was_moving = a.view.spinning();
-        a.view.synchronize(&a.settings, &a.status.snapshot, visible);
+        // Isolating the PCB hides every rotor. Avoid redrawing an idle board.
+        let fans_visible = a.panel != Panel::Closed
+            || !matches!(a.view.selected, twin::Part::Board | twin::Part::Storage);
+        a.view
+            .synchronize(&a.settings, &a.status.snapshot, visible && fans_visible);
         a.worker.watch_storage(
             visible && a.panel == Panel::Closed && a.view.selected == twin::Part::Storage,
         );
@@ -744,6 +748,7 @@ fn inspect_action(hwnd: HWND, action: Action) {
             a.disk_index = 0;
             a.view.inspect(part, 0, 0);
         }
+        Action::FlipBoard => a.view.flip_board(),
         Action::Disk(delta) if !a.status.snapshot.disks.is_empty() => {
             let n = a.status.snapshot.disks.len() as i32;
             a.disk_index = (a.disk_index as i32 + delta).rem_euclid(n) as usize;

@@ -167,6 +167,93 @@ fn each_temperature_changes_visible_geometry_on_its_inspection_page() {
 }
 
 #[test]
+fn motherboard_and_slots_stay_pickable_on_the_correct_side_at_multiple_scales() {
+    let mut v = View::default();
+    v.toggle_explode();
+    let original = v.camera;
+    v.inspect(Part::Board, 0, 0);
+    let mut rear_slot = (0, 0);
+    for (w, h) in [(480, 316), (960, 632), (1200, 790)] {
+        for part in [Part::Board, Part::Storage] {
+            if part != v.selected {
+                v.inspect(part, 0, 0);
+            }
+            assert!(!v.board_rear());
+            v.draw(w, h, None, None, |img| {
+                let tags = &img.board_tags;
+                assert_eq!(tags.len(), 5, "{tags:?}");
+                let lookup = |label: &str| {
+                    let &(_, x, y) = tags.iter().find(|t| t.0 == label).unwrap();
+                    let id = if label.starts_with("M2_") {
+                        Part::Storage
+                    } else {
+                        Part::Board
+                    };
+                    assert_eq!(img.pick(x, y, false), id);
+                    (x, y)
+                };
+                let ports = lookup("I/O ↓");
+                let chip = lookup("B850");
+                let slots = [lookup("M2_1"), lookup("M2_2"), lookup("M2_3")];
+                assert!(slots[0].0 < slots[1].0 && slots[1].0 < slots[2].0);
+                assert!(
+                    slots
+                        .iter()
+                        .all(|&(x, y)| x > ports.0 && chip.1 < y && y < ports.1)
+                );
+                assert!(chip.0 > slots[0].0 && chip.0 < slots[2].0);
+            });
+            v.flip_board();
+            assert!(v.board_rear());
+            assert_eq!(v.selected, part);
+            v.draw(w, h, None, None, |img| {
+                assert_eq!(img.board_tags.len(), 1);
+                let (name, x, y) = img.board_tags[0];
+                assert_eq!(name, "M2_4");
+                assert!(x < 298, "back slot must be on the left in the rear view");
+                assert_eq!(img.pick(x, y, false), Part::Storage);
+                rear_slot = (x, y);
+            });
+            v.flip_board();
+        }
+    }
+    v.inspect(Part::Board, 0, 0);
+    v.flip_board();
+    v.draw(1200, 790, None, None, |_| {});
+    v.down(rear_slot.0, rear_slot.1, false);
+    assert!(!v.up(rear_slot.0, rear_slot.1));
+    assert!(v.board_rear());
+    assert_eq!(v.selected, Part::Storage);
+    assert!(v.dismiss());
+    assert_eq!(v.camera, original);
+}
+
+#[test]
+fn no_telemetry_animates_only_the_psu_on_the_rendered_model() {
+    let mut v = View::default();
+    v.enable_motion(true);
+    v.synchronize(&Settings::default(), &Snapshot::default(), true);
+    let now = Instant::now();
+    let mut pixels = vec![];
+    v.draw(480, 316, None, None, |img| pixels = img.pixels.clone());
+    v.advance(now + std::time::Duration::from_millis(80));
+    v.draw(480, 316, None, None, |img| {
+        let mut changed = 0;
+        for (i, (&a, &b)) in pixels.iter().zip(&img.pixels).enumerate() {
+            if a != b {
+                changed += 1;
+                let (x, y) = (2 * (i % 480) as i32, 2 * (i / 480) as i32);
+                assert_eq!(img.pick(x, y, false), Part::Psu);
+            }
+        }
+        assert!(
+            changed > 100,
+            "PSU blades must be visible through the grille"
+        );
+    });
+}
+
+#[test]
 fn model_preferences_do_not_change_the_base_or_wake_an_inactive_view() {
     let mut view = View::default();
     let snap = fixture();

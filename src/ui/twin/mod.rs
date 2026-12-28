@@ -430,9 +430,9 @@ const fn tag(part: Part, x: i32, y: i32, pin: V) -> Label {
 impl Angle {
     pub fn labels(self) -> &'static [Label] {
         const ORBIT: &[Label] = &[
-            tag(Part::Psu, 56, 114, V(-83., 136., -21.)),
+            tag(Part::Psu, 56, 114, V(-83., mesh::PSU_CENTER.1, -21.)),
             tag(Part::Cpu, 56, 340, V(-64., -44., 91.)),
-            tag(Part::Gpu, 772, 191, V(110., 68., 34.)),
+            tag(Part::Gpu, 772, 191, V(mesh::board::PCIE_X + 48., 68., 40.)),
             tag(Part::Fan, 772, 448, V(15., -100., 80.)),
         ];
         const PLAN: &[Label] = &[

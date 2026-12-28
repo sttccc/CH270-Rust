@@ -389,7 +389,11 @@ impl Renderer {
         let proj = Projection::new(cam, w, h);
         let axis = |V(x, y, z): V| [x, y, z, 0.];
         let params = Uniforms {
-            axes: [proj.right, proj.up, proj.eye].map(axis),
+            axes: [
+                axis(proj.right),
+                axis(proj.up),
+                [proj.eye.0, proj.eye.1, proj.eye.2, proj.clearance],
+            ],
             projection: [proj.width, proj.height, proj.scale, DIST],
             canvas: [w as f32, h as f32, ss as f32, focus as u8 as f32],
             mode: [
@@ -398,8 +402,11 @@ impl Renderer {
                 super::lens(cam).floor,
                 quick as u8 as f32,
             ],
-            viewport: [WIDTH as f32, HEIGHT as f32, cam.zoom, cam.emphasis],
-            shifts: PARTS.map(|p| axis(proj.offset(p))),
+            viewport: [WIDTH as f32, HEIGHT as f32, cam.zoom, proj.emphasis],
+            shifts: PARTS.map(|p| {
+                let V(x, y, z) = proj.offset(p);
+                [x, y, z, proj.hidden(p) as u8 as f32]
+            }),
             spins: frame.spins(&self.rotors),
             tints: frame.tints.map(|t| {
                 t.map_or([0.; 4], |rgb| {
@@ -516,9 +523,9 @@ mod tests {
     #[test]
     fn vertex_and_shader_layout_match() {
         assert_eq!(size_of::<Vertex>(), 40);
-        assert_eq!(ROTORS, 9);
+        assert_eq!(ROTORS, 10);
         assert_eq!(ZONES, 6);
-        assert_eq!(size_of::<Uniforms>(), (20 + 9 * 2 + 6) * 16);
+        assert_eq!(size_of::<Uniforms>(), (20 + 10 * 2 + 6) * 16);
         for (i, part) in PARTS.iter().enumerate() {
             assert_eq!(*part as usize, i);
         }
@@ -541,6 +548,7 @@ mod tests {
             (Angle::Orbit, false, false, Part::Cpu),
             (Angle::Orbit, false, false, Part::Board),
             (Angle::Orbit, false, false, Part::Storage),
+            (Angle::Orbit, false, true, Part::Storage),
             (Angle::Orbit, false, false, Part::Gpu),
         ] {
             let mut camera = Camera {
@@ -551,6 +559,9 @@ mod tests {
             if matches!(part, Part::Board | Part::Storage | Part::Gpu) && !exploded {
                 let mut v = crate::ui::twin::View::default();
                 v.inspect(part, 0, 0);
+                if part == Part::Storage && quick {
+                    v.flip_board();
+                }
                 camera = v.camera;
             }
             if part == Part::Cpu {
@@ -567,12 +578,16 @@ mod tests {
                 live::Frame::default()
             } else {
                 live::Frame {
-                    phases: [0.28, 1.45, 0., 0.76, 2.8, 0.52, 2., 0.1, 3.1],
+                    phases: [0.28, 1.45, 0., 0.76, 2.8, 0.52, 2., 0.1, 3.1, 0.33],
                     tints: [0xf34b40, 0x00c9a7, 0xffb02e, 0x269cea, 0x00c9a7, 0xffb02e].map(Some),
                 }
             };
             let mut gpu = renderer.render(camera, part, w, h, quick, frame)?;
             let cpu = super::super::render(&mesh, camera, part, w, h, quick, frame);
+            assert_eq!(gpu.board_tags, cpu.board_tags);
+            if part == Part::Storage {
+                assert_eq!(gpu.board_tags.len(), if quick { 1 } else { 5 });
+            }
             let hits = gpu.ids.iter().zip(&cpu.ids).filter(|(a, b)| a == b).count();
             let error: u64 = gpu
                 .pixels

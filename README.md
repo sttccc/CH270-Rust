@@ -24,11 +24,22 @@ CH270 Rust 是九州风神 **CH270 DIGITAL** 机箱数显底座的非官方 Wind
 | GPU | 型号、核心温度、热点、显存结温、功耗、核心与显存频率、显存用量、各项负载及三路风扇 |
 | 主板 | 系统、供电 MOS、芯片组温度和最多 12 路风扇转速 |
 | 内存 | 物理内存总量、已用、剩余、占用率、频率及温度。容量用 GiB 表示，不计虚拟内存 |
-| 硬盘 | 型号、温度、容量、空间占用和读写速率。点箭头或按左右方向键切换硬盘。模型上的 M.2 位置为示意 |
+| 硬盘 | 型号、温度、容量、空间占用和读写速率。点箭头或按左右方向键切换硬盘。磁盘顺序不用于推断插槽 |
 
 按 `F2` 查看实际采集来源。详情页沿用当前来源，不把不同服务的数据拼在一起。横线表示该项缺少读数。普通权限下想单独看显卡，可在**只读预览**里选择 GPU 页和 PawnIO 来源。要同时读取 PawnIO 的 CPU 和主板风扇，请以管理员身份运行。不同来源对显存频率的定义可能不同，界面显示来源返回的 MHz 数值。
 
 PawnIO 采集器只在硬盘详情可见时请求硬盘数据，下一轮采样开始更新。DeepCool 服务提供一组磁盘数据，未指明物理盘。HWiNFO 只读取已共享的项目。缺少实时温度时不会用告警阈值代替。
+
+### 主板和硬盘位置
+
+模型参考微星 **MPG B850M EDGE TI MAX WIFI（MS-7E92）**，按 [mATX 规格](https://www.msi.com/Motherboard/MPG-B850M-EDGE-TI-MAX-WIFI/Specification) 和 [微星手册第 23、27、28、36、41 页](https://download.msi.com/archive/mnu_exe/mb/MPGB850MEDGETIMAXWIFI_English.pdf#page=27) 近似建模。PCB 为 243.84 × 243.84 mm，后置 I/O 朝下。主板型号是模型参考，右侧读数来自当前电脑。
+
+在 **主板** 或 **硬盘** 页点击右下角的 **查看背面 M2_4**，可绕主板中心翻面。再次点击可回到正面。翻面不会切换当前磁盘，尚未读到磁盘时也能查看插槽。
+
+| [从玻璃侧查看正面](docs/CH270-board.png) | [翻到背面](docs/CH270-board-rear.png) |
+| --- | --- |
+| ![主板正面的 B850、下置 I/O 和三个 M.2 位](docs/CH270-board.png) | ![主板背面的 AM5 背板和 M2_4 插槽](docs/CH270-board-rear.png) |
+| 右上为 B850 芯片组。竖向 PCIe 插槽右侧从左到右为 M2_1、M2_2、M2_3，前两个直连 CPU，第三个连芯片组。 | M2_4 位于背面，连接芯片组，支持 2280。标签只标示安装位置，不表示已装硬盘。 |
 
 ## 动态机箱
 
@@ -36,16 +47,17 @@ PawnIO 采集器只在硬盘详情可见时请求硬盘数据，下一轮采样�
 
 ![v0.5.1 动态机箱面板，五个机箱风扇接口默认未绑定](docs/CH270-dynamics.png)
 
-| 模型位置 | 读数来源 |
+| 模型位置 | 动画来源 |
 | --- | --- |
 | CPU 散热器 | 跟随底座设置里选定的风扇接口。点击主界面的 FAN 标注可查看叶片特写 |
 | 显卡 | 当前显卡的 1、2、3 号转速按从上到下的顺序分别驱动模型叶片。编号与实物位置可能不同。只有一路时只动对应的一把，缺失的通道不借用其他转速。DeepCool 服务当前未提供此读数 |
 | 顶部左、右 | 以俯视图为准，在动态面板逐个选择主板风扇接口 |
 | 侧面上、下和底部 | 侧面以左视图为准。使用分线器时，多把风扇可以绑定到同一接口 |
+| 电源 | PQ650P 的风扇默认以固定速度做示意动画。关闭风扇动画可暂停。软件没有电源转速读数 |
 
-五把机箱风扇默认未绑定。主板上的 System 编号无法确定实际接线位置。绑定前请核对接线，不确定时保留“未绑定”。换机或改线后请重新核对。选择接口只改变模型，不会调节风扇。CPU 风扇和显卡转速在有读数时会显示在动态面板中。0 RPM 表示已停转。未绑定或读数缺失时叶片保持静止。
+五把机箱风扇默认未绑定。主板上的 System 编号无法确定实际接线位置。绑定前请核对接线，不确定时保留“未绑定”。换机或改线后请重新核对。选择接口只改变模型，不会调节风扇。CPU 风扇和显卡转速在有读数时会显示在动态面板中。0 RPM 表示已停转。这些由传感器驱动的风扇在未绑定或读数缺失时保持静止。
 
-为便于看清叶片，模型按实际转速约 1/40 慢放，帧率较低或转速较高时会限制每帧转角。数字始终为传感器读数。系统关闭动画效果时停止旋转，温度和转速继续刷新。
+为便于看清叶片，有读数的风扇按实际转速约 1/40 慢放，帧率较低或转速较高时会限制每帧转角。数字始终为传感器读数。系统关闭动画效果时停止旋转，温度和转速继续刷新。
 
 CPU 散热器、GPU、显存、主板供电、芯片组和内存分别按实测温度着色。内存有多个测点时用最高温度。蓝、青绿、橙、红分别对应 30、50、70、90 °C，超出范围时显示端点颜色。色带只用于比较温度变化，不代表硬件报警阈值。切换到华氏度只改变数字和刻度。传感器数据失效时模型恢复原色。
 
@@ -74,7 +86,7 @@ CPU 散热器、GPU、显存、主板供电、芯片组和内存分别按实测�
 
 常规视图的 FAN 读数来自选定的 CPU 风扇接口。电源型号为建模参考，PSU 暂无遥测。预览内容表示当前所选页面，连接状态和实际采集来源可在底座设置的“传感器来源”一栏查看。
 
-应用内置模型，无需联网加载。[查看拆解视图](docs/CH270-exploded.png)。压缩包另附 `docs/CH270.glb`，可在 Blender 中查看和编辑 11 组部件。独立文件只含几何与材质。
+应用内置模型，无需联网加载。[查看拆解视图](docs/CH270-exploded.png)。压缩包另附 `docs/CH270.glb`，可在 Blender 中查看和编辑 12 组部件。独立文件只含几何与材质。
 
 ## 适用范围
 
@@ -101,7 +113,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 | [v0.4.0 · 单文件 3D 测试版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.4.0) | 3D 机箱、底座控制、传感器采集与诊断共用一个 EXE。点击模型底座弹出设置。支持拆解、俯视、左视和只读预览。 |
 | [v0.4.1 · GPU 渲染测试版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.4.1) | 新增 Direct3D 11 硬件渲染和软件回退。切换视角、拆解、查看部件与打开底座时平滑过渡。改进高 DPI 点击定位、唤醒恢复与传感器异常处理。 |
 | v0.5.0 · 本地测试版 | 风扇叶片根据实测 RPM 旋转，可手动绑定五把机箱风扇。CPU 散热器和显卡按各自温度着色。 |
-| v0.5.1 · 本地测试版 | 显卡三路转速独立联动，六个温度区域独立着色，新增五个硬件详情页和按需磁盘采集。 |
+| v0.5.1 · 本地测试版 | 显卡三路转速独立联动，六个温度区域独立着色。新增五个硬件详情页、按需磁盘采集、I/O 朝下的微星 B850M 主板和翻面查看 M.2 的功能。电源风扇默认做示意动画。 |
 
 后续改进以 v0.5.1 为基础，先完善硬件兼容性和交互，再规划 v0.6.0。
 
@@ -196,9 +208,9 @@ CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGI
 
 Starting with v0.4.0, drag with the left mouse button to orbit, right-drag to pan, and scroll to zoom. Click a component to inspect it, or select **拆解视图** for an exploded view. Click the display base on the model or press **F2** to open [display settings](docs/CH270-settings.png). Press **Esc** or click outside the panel to return to your original view. Changes take effect immediately in normal mode. Run `ch270.exe --preview` for a read-only session alongside an older installation. The case interior is illustrative. The included `docs/CH270.glb` is a static model.
 
-The v0.5.1 preview adds **硬件详情** (`F4`). Click a component or switch tabs to inspect the CPU, GPU, motherboard, memory or drives. The selected base page stays unchanged. The PawnIO collector checks disks only while their page is visible. Missing readings are shown as a dash.
+The v0.5.1 preview adds **硬件详情** (`F4`). Click a component or switch tabs to inspect the CPU, GPU, motherboard, memory or drives. The selected base page stays unchanged. The PawnIO collector checks disks only while their page is visible. Missing readings are shown as a dash. On the motherboard or drive tab, flip the board to see M2_4. The MSI MPG B850M EDGE TI MAX WIFI model faces I/O down. The three front slots and rear slot are physical references only. Disk enumeration does not identify installed slots.
 
-Open **动态机箱** (`F3`) to control fan animation and thermal colors. The CPU fan follows the selected motherboard header. GPU channels 1–3 drive the three modeled rotors individually from top to bottom. Missing readings and 0 RPM both stop motion. Only a reported zero signifies a stopped fan. The five case fans start unassigned. A splitter can share one reading across several positions. Animation runs in slow motion while the numbers show measured RPM. The six temperature regions use a visual scale. No physical fan controls are changed.
+Open **动态机箱** (`F3`) to control fan animation and thermal colors. The CPU fan follows the selected motherboard header. GPU channels 1–3 drive the three modeled rotors individually from top to bottom. Sensor-driven blades stop if the reading is missing or zero. Only a reported zero signifies a stopped fan. The five case fans start unassigned. A splitter can share one reading across several positions. Animation runs in slow motion while the numbers show measured RPM. The PSU fan spins by default as a visual effect without reporting RPM. The six temperature regions use a visual scale. No physical fan controls are changed.
 
 The app renders the case on a Direct3D 11 GPU. Click a component to move the camera closer and reveal live details. Press Esc or click empty space to return to your earlier view. You can interrupt a transition by dragging. The app follows the Windows animation setting. Run `ch270.exe --check-renderer` for a standalone hardware test, or `ch270.exe --preview --software` to compare the CPU fallback. Minimizing the window releases the scene while monitoring continues.
 

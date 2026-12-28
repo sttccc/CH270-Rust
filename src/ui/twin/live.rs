@@ -26,7 +26,7 @@ pub(in crate::ui::twin) struct Frame {
 #[derive(Default)]
 pub(super) struct State {
     pub frame: Frame,
-    rpm: [u16; ROTORS],
+    turns_per_sec: [f32; ROTORS],
     last: Option<Instant>,
 }
 
@@ -48,15 +48,19 @@ impl State {
                 .filter(|v| opts.thermal && v.is_finite())
                 .map(thermal_color);
         }
-        let tach = |v: Option<u16>| v.filter(|rpm| *rpm < 10_000).unwrap_or_default();
-        self.rpm.fill(0);
+        // Slow measured rates by 40x. The PSU has no tachometer channel.
+        let tach = |v: Option<u16>| {
+            f32::from(v.filter(|rpm| *rpm < 10_000).unwrap_or_default()) / (60. * 40.)
+        };
+        self.turns_per_sec.fill(0.);
         if opts.spin && enabled {
-            self.rpm[Drive::Cpu.channel()] = tach(snap.fans.get(&settings.fan).copied());
+            self.turns_per_sec[Drive::Psu.channel()] = 0.30;
+            self.turns_per_sec[Drive::Cpu.channel()] = tach(snap.fans.get(&settings.fan).copied());
             for (i, rpm) in snap.gpu_detail.rpm.into_iter().enumerate() {
-                self.rpm[Drive::Gpu(i).channel()] = tach(snap.gpu.and(rpm));
+                self.turns_per_sec[Drive::Gpu(i).channel()] = tach(snap.gpu.and(rpm));
             }
             for (i, header) in opts.headers.iter().enumerate() {
-                self.rpm[Drive::Header(i).channel()] =
+                self.turns_per_sec[Drive::Header(i).channel()] =
                     tach(header.as_ref().and_then(|key| snap.fans.get(key)).copied());
             }
         }
@@ -68,12 +72,12 @@ impl State {
     }
 
     pub fn moving(&self) -> bool {
-        self.rpm.iter().any(|&rpm| rpm != 0)
+        self.turns_per_sec.iter().any(|&rate| rate > 0.)
     }
 
     pub fn pause(&mut self) {
         self.last = None;
-        self.rpm.fill(0);
+        self.turns_per_sec.fill(0.);
     }
 
     pub fn step(&mut self, now: Instant) {
@@ -84,10 +88,10 @@ impl State {
             // Do not replay a suspended window or a blocked message pump.
             return;
         }
-        for (angle, rpm) in self.frame.phases.iter_mut().zip(self.rpm) {
-            // Slow the visual speed by 40x. With nine identical blades a step
+        for (angle, rate) in self.frame.phases.iter_mut().zip(self.turns_per_sec) {
+            // With nine identical blades a step
             // beyond half the blade spacing can appear to spin backwards.
-            let turns = (rpm as f32 * elapsed / (60. * 40.)).min(1. / 24.);
+            let turns = (rate * elapsed).min(1. / 24.);
             *angle = (*angle + turns * TAU) % TAU;
         }
     }
@@ -155,7 +159,12 @@ mod tests {
         };
         let mut live = State::default();
         live.sync(&s, &snap, true);
-        assert_eq!(live.rpm, [1200, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(live.turns_per_sec[Drive::Cpu.channel()], 0.5);
+        assert!(
+            live.turns_per_sec[1..Drive::Psu.channel()]
+                .iter()
+                .all(|&rate| rate == 0.)
+        );
         s.dynamics.headers[0] = Some("System 4".into());
         s.dynamics.headers[4] = Some("System 4".into());
         snap.gpu_detail.rpm = [Some(1500), Some(0), Some(750)];
@@ -185,7 +194,11 @@ mod tests {
         assert_eq!(live.frame.phases[3], a[3]);
         live.sync(&s, &Snapshot::default(), true);
         assert_eq!(live.frame.tints, [None; ZONES]);
-        assert!(!live.moving());
+        assert!(
+            live.turns_per_sec[..Drive::Psu.channel()]
+                .iter()
+                .all(|&rate| rate == 0.)
+        );
         live.sync(&s, &snap, false);
         assert!(!live.moving());
         assert!(live.frame.tints[0].is_some());
@@ -194,6 +207,28 @@ mod tests {
         live.sync(&s, &snap, true);
         assert!(!live.moving());
         assert_eq!(live.frame.tints, [None; ZONES]);
+    }
+
+    #[test]
+    fn only_the_psu_runs_without_telemetry_and_obeys_animation_settings() {
+        let mut live = State::default();
+        let mut settings = Settings::default();
+        let empty = Snapshot::default();
+        live.sync(&settings, &empty, true);
+        assert!(live.moving());
+        let t = live.last.unwrap();
+        live.step(t + Duration::from_millis(32));
+        let phases = live.frame.phases;
+        assert!(phases[Drive::Psu.channel()] > 0.);
+        assert!(phases[..Drive::Psu.channel()].iter().all(|&a| a == 0.));
+        live.pause();
+        live.step(t + Duration::from_millis(64));
+        assert_eq!(live.frame.phases, phases);
+        live.sync(&settings, &empty, false);
+        assert!(!live.moving());
+        settings.dynamics.spin = false;
+        live.sync(&settings, &empty, true);
+        assert!(!live.moving());
     }
 
     #[test]
@@ -213,7 +248,11 @@ mod tests {
                 .filter(|f| f.rotor == Some(i as u8))
                 .collect();
             assert_eq!(blade.len(), 9 * 7 * 3 * 2);
-            assert!(!blade.iter().any(|f| f.part == super::super::Part::Psu));
+            assert!(
+                blade
+                    .iter()
+                    .all(|f| (f.part == super::super::Part::Psu) == (rotor.drive == Drive::Psu))
+            );
             for f in blade {
                 let a = f.vertices[0] - rotor.center;
                 let b = spin.point(f.vertices[0]) - rotor.center;

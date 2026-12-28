@@ -5,7 +5,7 @@ pub(super) mod gpu;
 
 use super::{
     Angle, Camera, HEIGHT, Part, WIDTH, live,
-    mesh::{Face, Mesh, V, ZONES},
+    mesh::{Face, Mesh, V, ZONES, board},
     segments,
 };
 
@@ -19,6 +19,7 @@ pub(in crate::ui) struct Image {
     spots: Vec<Spot>,
     base_edge: Vec<(usize, u32)>,
     pub anchors: [Option<(i32, i32)>; 4],
+    pub board_tags: Vec<(&'static str, i32, i32)>,
 }
 struct Spot {
     pixel: usize,
@@ -98,7 +99,8 @@ impl Projection {
         let fit = h as f32 / 560. * camera.zoom;
         let mut projection = Self {
             perspective: if camera.angle == Angle::Orbit { 1. } else { 0. },
-            emphasis: camera.emphasis,
+            // Keep the titanium finish visible while inspecting the whole PCB.
+            emphasis: camera.emphasis * (1. - 0.76 * camera.clearance),
             right: V(c, 0., -s),
             up: V(-s * a, b, -c * a),
             eye: V(s * b, a, c * b),
@@ -112,6 +114,9 @@ impl Projection {
             projection.scale = lens.scale * k;
             projection.perspective = lens.perspective;
             projection.spread = lens.spread;
+            if camera.clearance == 1. {
+                return projection;
+            }
             // A tilted case can occupy more height than either endpoint.
             // Fit the moving envelope while preserving intentional zoom.
             let (rx, ry, rz) = (
@@ -132,6 +137,8 @@ impl Projection {
                     }
                 }
             }
+            // Relax the case fit continuously as the board leaves the chassis.
+            projection.scale += camera.clearance * (lens.scale * k - projection.scale);
             return projection;
         }
         // Exact orthogonal bases keep the same mm/pixel at every depth.
@@ -153,6 +160,9 @@ impl Projection {
                 },
                 ..projection
             };
+        }
+        if camera.clearance == 1. {
+            return projection;
         }
         // Keep all eight corners in view when orbiting at normal zoom.
         let (rx, ry, rz) = if camera.exploded {
@@ -179,17 +189,22 @@ impl Projection {
         }
         projection
     }
+    fn hidden(&self, part: Part) -> bool {
+        (self.spread.max(self.clearance) > 0.01 && part == Part::Case)
+            || (self.clearance == 1. && !matches!(part, Part::Board | Part::Storage | Part::Memory))
+    }
     fn offset(&self, part: Part) -> V {
-        // Separate the cooler and GPU just for the motherboard / M.2 view.
-        // Keep connectors, sensors and the picking buffer on the same transform.
+        // Centre the PCB itself on the orbit axis so the underside can be
+        // inspected without the rest of the enclosure passing in front of it.
         let shift = match part {
-            Part::Cpu | Part::Fan => V(-272., 0., 0.),
-            Part::Gpu => V(204., 0., 0.),
-            Part::Side => V(-130., 0., 0.),
-            Part::Bottom => V(0., -92., 0.),
+            Part::Cpu | Part::Fan => V(-310., 0., 0.),
+            Part::Gpu => V(310., 0., 0.),
+            Part::Side => V(-200., 0., 0.),
+            Part::Bottom | Part::Display => V(0., -175., 0.),
+            Part::Psu | Part::Top => V(0., 170., 0.),
             _ => V::default(),
         };
-        part.shift() * self.spread + shift * self.clearance
+        part.shift() * self.spread + (shift - board::CENTER) * self.clearance
     }
     // Interpolate perspective in homogeneous coordinates. Its depth stays
     // monotonic even at the orthographic end, so picking and LEDs never pop.
@@ -220,7 +235,9 @@ impl Projection {
             let key = normal.dot(V(-0.4, 0.75, 0.52)).max(0.);
             let rim = (1. - normal.dot(self.eye).abs()).clamp(0., 1.).powi(3);
             let side = normal.dot(V(0.73, 0.38, -0.55)).max(0.);
-            let a = 0.48 + 0.87 * key + 0.17 * side;
+            let fill =
+                self.clearance * normal.dot(self.eye).abs().powi(3) * (0.31 - 0.18 * normal.2);
+            let a = 0.48 + 0.87 * key + 0.17 * side + fill;
             let component =
                 |n: u32, f: f32, r: f32| (((col >> n) & 255) as f32 * f + rim * r).min(255.) as u32;
             col = (component(16, a + 0.028, 22.) << 16)
@@ -511,7 +528,7 @@ impl Layer {
         let mut glass = vec![];
         let mut blades = vec![];
         for face in &scene.faces {
-            if proj.spread.max(proj.clearance) > 0.01 && face.part == Part::Case {
+            if proj.hidden(face.part) {
                 continue;
             }
             if face.rotor.is_some() {
@@ -719,7 +736,67 @@ fn finish(
             out.ids.push(part);
         }
     }
+    // Use the exact projection and ID buffer behind the visible surface.
+    // Do not draw through the PCB or allow foreshortened labels to overlap.
+    if proj.clearance == 1. && proj.eye.2.abs() > 0.48 {
+        let mut tag = |part, point, text: &'static str| {
+            let v = proj.point(point + proj.offset(part));
+            let (x, y) = ((v.0 * sx).round() as i32, (v.1 * sy).round() as i32);
+            if (38..548).contains(&x)
+                && (15..HEIGHT - 15).contains(&y)
+                && out.pick(x, y, false) == part
+                && out
+                    .board_tags
+                    .iter()
+                    .all(|&(_, u, v)| (u - x).abs() >= 43 || (v - y).abs() >= 24)
+            {
+                out.board_tags.push((text, x, y));
+            }
+        };
+        if proj.eye.2 > 0. {
+            tag(Part::Board, board::CHIPSET + V(0., 5., 11.5), "B850");
+            tag(Part::Board, board::IO + V(19., 25., 35.), "I/O ↓");
+            for (p, name) in board::FRONT_M2.into_iter().zip(["M2_1", "M2_2", "M2_3"]) {
+                tag(Part::Storage, p, name);
+            }
+        } else {
+            tag(Part::Storage, board::REAR_M2, "M2_4");
+        }
+    }
     out
+}
+
+#[test]
+fn flipping_the_board_keeps_every_corner_out_of_the_inspector_and_toolbar() {
+    use super::View;
+    let mut v = View::default();
+    let mesh = super::mesh::case();
+    let points: Vec<_> = mesh
+        .faces
+        .iter()
+        .filter(|f| matches!(f.part, Part::Board | Part::Storage | Part::Memory))
+        .flat_map(|f| f.vertices)
+        .collect();
+    for part in [Part::Board, Part::Storage] {
+        v.enable_motion(false);
+        v.inspect(part, 0, 0);
+        v.enable_motion(true);
+        v.flip_board();
+        let start = std::time::Instant::now();
+        for ms in (0..=540).step_by(30) {
+            v.advance(start + std::time::Duration::from_millis(ms));
+            let pose = v.flight.as_ref().map_or(v.camera, |f| f.frame().0);
+            let proj = Projection::new(pose, WIDTH as usize, HEIGHT as usize);
+            for &p in &points {
+                let V(x, y, _) = proj.point(p + proj.offset(Part::Board));
+                assert!(
+                    (0.0..579.).contains(&x) && (0.0..HEIGHT as f32).contains(&y),
+                    "{part:?} flip clipped at {ms} ms ({x}, {y})"
+                );
+            }
+        }
+        v.dismiss();
+    }
 }
 
 #[test]

@@ -1,5 +1,7 @@
 //! Millimetres. +Y up, +Z towards the glass, origin at the centre of
 //! the 296 x 486 x 225 enclosure. Internal dimensions are visual estimates.
+pub mod board;
+
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum Part {
@@ -49,8 +51,7 @@ impl Part {
             Side => V(-126., 0., 0.),
             Bottom => V(-15., -54., 0.),
             Display => V(0., -102., 0.),
-            Board => V(0., 0., -56.),
-            Storage => V(6., -38., 51.),
+            Board | Storage => V(0., 0., -56.),
             _ => V::default(),
         }
     }
@@ -97,7 +98,7 @@ impl V {
 }
 // PQ650P stands with the IEC inlet at the top and the intake facing the
 // glass. X is ATX width, Y is its length and Z is the complete thickness.
-pub const PSU_CENTER: V = V(-43., 126., -64.);
+pub const PSU_CENTER: V = V(-43., 135.5, -64.);
 pub const PSU_SIZE: V = V(150., 140., 86.);
 const FAN_120: (f32, f32) = (120., 25.);
 const FAN_Z: f32 = 41.;
@@ -108,20 +109,22 @@ const X: V = V(1., 0., 0.);
 const Y: V = V(0., 1., 0.);
 const Z: V = V(0., 0., 1.);
 
-/// Channels 0, 1..3 and 4..8 drive CPU, GPU and case blades respectively.
+/// Channels 0, 1..3 and 4..8 are sensor-driven. The PSU has a visual-only channel.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Drive {
     Cpu,
     Gpu(usize),
     Header(usize),
+    Psu,
 }
 
 impl Drive {
-    pub fn channel(self) -> usize {
+    pub const fn channel(self) -> usize {
         match self {
             Self::Cpu => 0,
             Self::Gpu(i) => 1 + i,
             Self::Header(i) => 4 + i,
+            Self::Psu => 9,
         }
     }
 }
@@ -147,7 +150,7 @@ pub struct Rotor {
     pub drive: Drive,
 }
 
-pub const ROTORS: usize = 9;
+pub const ROTORS: usize = Drive::Psu.channel() + 1;
 
 #[derive(Debug, Copy, Clone)]
 pub struct Face {
@@ -257,7 +260,7 @@ impl Mesh {
         v: V,
         (size, thickness): (f32, f32),
         seed: f32,
-        drive: Option<Drive>,
+        drive: Drive,
     ) {
         let r = size * 0.5;
         let rim = (thickness * 0.5 - 0.4) / r;
@@ -341,16 +344,14 @@ impl Mesh {
             }
         }
         // Only the pitched blades move. The frame, screws and struts remain fixed.
-        if let Some(drive) = drive {
-            let id = self.rotors.len() as u8;
-            self.rotors.push(Rotor {
-                center,
-                axis: n,
-                drive,
-            });
-            for face in &mut self.faces[start..] {
-                face.rotor = Some(id);
-            }
+        let id = self.rotors.len() as u8;
+        self.rotors.push(Rotor {
+            center,
+            axis: n,
+            drive,
+        });
+        for face in &mut self.faces[start..] {
+            face.rotor = Some(id);
         }
         for x in [-0.87, 0.87] {
             for y in [-0.87, 0.87] {
@@ -388,11 +389,11 @@ impl Mesh {
             self.block(EDGE, V(-12., -176.5, 8. + dz), V(253., 4., 7.));
         }
         // Support the supply from the back, leaving its intake unobstructed.
-        for x in [-113., 27.] {
-            self.block(EDGE, V(x, 126., -109.), V(6., 146., 4.));
-            self.block(SILVER, V(x, 54., -64.), V(6., 4., 86.));
+        for dx in [-70., 70.] {
+            self.block(EDGE, PSU_CENTER + V(dx, 0., -45.), V(6., 146., 4.));
+            self.block(SILVER, PSU_CENTER + V(dx, -72., 0.), V(6., 4., 86.));
         }
-        self.block(SILVER, V(-43., 198., -103.), V(150., 4., 14.));
+        self.block(SILVER, PSU_CENTER + V(0., 72., -39.), V(150., 4., 14.));
         for z in [-96., 96.] {
             self.block(SILVER, V(143., 29., z), V(3., 410., 3.));
         }
@@ -480,83 +481,6 @@ impl Mesh {
             }
         }
     }
-    fn board(&mut self) {
-        self.part = Part::Board;
-        self.shell(PCB, V(-5., -60., -81.), V(243., 222., 5.), 4.);
-        self.block(DARK, V(-5., -62., -88.), V(251., 229., 7.));
-        self.shell(EDGE, V(-23., -50., -93.), V(88., 88., 4.), 11.);
-        self.shell(PCB, V(-23., -50., -95.), V(65., 65., 2.), 8.);
-        for dx in [-36., 36.] {
-            for dy in [-36., 36.] {
-                self.block(WHITE, V(-23. + dx, -50. + dy, -96.), V(5., 5., 2.));
-            }
-        }
-        for j in 0..6 {
-            self.block(PCB, V(-17., -113. - j as f32 * 7., -92.), V(99., 3., 1.));
-        }
-        for x in [-116., -40., 69., 108.] {
-            for y in [-159., -86., 45.] {
-                self.screw(V(x, y, -78.));
-            }
-        }
-        for i in 0..27 {
-            let x = -104. + i as f32 * 7.;
-            self.block(EDGE, V(x, -122., -77.), V(0.6, 67., 0.7));
-            self.block(
-                if i % 2 == 0 { SILVER } else { EDGE },
-                V(x, 39., -71.),
-                V(5., 19., 13.),
-            );
-        }
-        for i in 0..12 {
-            let y = -110. + i as f32 * 13.;
-            self.block(EDGE, V(-94., y, -72.), V(34., 11., 9.));
-            self.block(DARK, V(-94., y, -67.), V(30., 3., 1.));
-        }
-        self.zone = Some(Zone::Chipset);
-        self.shell(EDGE, V(-49., -127., -69.), V(42., 34., 16.), 4.);
-        for i in 0..6 {
-            self.block(SILVER, V(-64. + 6. * i as f32, -127., -59.), V(3., 29., 4.));
-        }
-        self.zone = None;
-        // A representative M.2 module. All detected disks share this entry.
-        self.part = Part::Storage;
-        self.shell(DARK, V(16., -126., -70.), V(80., 22., 10.), 2.);
-        for y in [-133., -126., -119.] {
-            self.block(SILVER, V(16., y, -63.), V(76., 5., 4.));
-        }
-        self.screw(V(-20., -126., -61.));
-        self.part = Part::Board;
-        // VRM banks and the PCIe socket are also visible in the exploded view.
-        self.block(BLACK, V(-23., -50., -75.), V(69., 69., 6.));
-        self.block(SILVER, V(-23., -50., -70.), V(54., 54., 5.));
-        self.zone = Some(Zone::Vrm);
-        for i in 0..8 {
-            self.block(EDGE, V(24., -14. - i as f32 * 9., -69.), V(12., 7., 12.));
-            self.block(
-                SILVER,
-                V(-62. + i as f32 * 10., -96., -70.),
-                V(8., 11., 12.),
-            );
-        }
-        self.zone = None;
-        self.block(SILVER, V(57., -46., -71.), V(8., 141., 15.));
-        self.block(BLACK, V(57., -46., -63.), V(3., 136., 2.));
-        self.part = Part::Memory;
-        for y in [20., 4.] {
-            self.block(DARK, V(-18., y, -55.), V(136., 11., 47.));
-            self.shell(EDGE, V(-18., y, -30.), V(130., 11., 4.), 2.);
-            self.shell(
-                if y > 10. { ICE } else { LILAC },
-                V(-18., y, -27.),
-                V(123., 5., 3.),
-                1.3,
-            );
-            for x in [-86., 50.] {
-                self.block(WHITE, V(x, y, -53.), V(5., 10., 31.));
-            }
-        }
-    }
     fn psu(&mut self) {
         self.part = Part::Psu;
         let p = PSU_CENTER;
@@ -574,7 +498,7 @@ impl Mesh {
             2.,
         );
         self.plane(BLACK, face(0., 0., recess - 0.1), X * 60., Y * 60.);
-        self.fan(face(0., 0., 15.), X, Y, FAN_120, 0.47, None);
+        self.fan(face(0., 0., 15.), X, Y, FAN_120, 0.47, Drive::Psu);
         let side = (w - aperture) * 0.5;
         let end = (h - aperture) * 0.5;
         for sign in [-1., 1.] {
@@ -610,7 +534,7 @@ impl Mesh {
     }
     fn cooler(&mut self) {
         self.part = Part::Cpu;
-        self.block(DARK, V(-26., -48., -65.), V(76., 71., 25.));
+        self.block(DARK, board::SOCKET + Z * 21., V(66., 65., 25.));
         for i in 0..7 {
             let x = -69. + i as f32 * 14.;
             self.rod(SILVER, V(x, -36., -57.), V(x, -36., 72.), 3.2);
@@ -648,55 +572,43 @@ impl Mesh {
             self.plane(0x007973, V(x, y, 91.), X * (sx * 0.5), Y * (sy * 0.5));
         }
         self.part = Part::Fan;
-        self.fan(
-            V(-26., -100., 23.),
-            X,
-            Z,
-            (122., 24.),
-            0.25,
-            Some(Drive::Cpu),
-        );
+        self.fan(V(-26., -100., 23.), X, Z, (122., 24.), 0.25, Drive::Cpu);
     }
     fn gpu(&mut self) {
         self.part = Part::Gpu;
-        self.block(PCB, V(62., -4., 0.), V(5., 320., 143.));
-        self.block(BLACK, V(79., -4., 0.), V(31., 307., 136.));
+        // Measure X from the PCI_E1 centreline, Z from the edge of the card.
+        let p = |x: f32, y: f32, z: f32| V(board::PCIE_X + x, y, z + 6.);
+        self.block(PCB, p(0., -4., 0.), V(5., 320., 143.));
+        self.block(BLACK, p(17., -4., 0.), V(31., 307., 136.));
         for i in 0..78 {
             self.block(
                 EDGE,
-                V(81., -153. + i as f32 * 3.84, 1.),
+                p(19., -153. + i as f32 * 3.84, 1.),
                 V(30., 1.35, 139.),
             );
         }
         for y in [-156., 149.] {
-            self.block(WHITE, V(88., y, 0.), V(55., 12., 148.));
+            self.block(WHITE, p(26., y, 0.), V(55., 12., 148.));
         }
         // Sensor 1 is at the top of this upright model. Numbering is a
         // visual convention; real board layouts vary by manufacturer.
         for (i, y) in [95., -4., -103.].into_iter().enumerate() {
-            self.fan(
-                V(106., y, -1.),
-                Y,
-                Z,
-                (98., 19.),
-                y * 0.01,
-                Some(Drive::Gpu(i)),
-            );
+            self.fan(p(44., y, -1.), Y, Z, (98., 19.), y * 0.01, Drive::Gpu(i));
         }
         for z in [-72., 72.] {
-            self.block(SILVER, V(108., -4., z), V(13., 303., 7.));
-            self.block(LILAC, V(106., -4., z * 1.06), V(2.1, 288., 1.));
+            self.block(SILVER, p(46., -4., z), V(13., 303., 7.));
+            self.block(LILAC, p(44., -4., z * 1.06), V(2.1, 288., 1.));
         }
         for y in [-68., 66.] {
-            self.rod(WHITE, V(64., y, 73.), V(104., y + 25., 73.), 4.);
-            self.rod(LILAC, V(66., y, 77.), V(102., y + 23., 77.), 1.);
+            self.rod(WHITE, p(2., y, 73.), p(42., y + 25., 73.), 4.);
+            self.rod(LILAC, p(4., y, 77.), p(40., y + 23., 77.), 1.);
         }
         // Four pads on the visible edge of the memory cooling plate.
         self.zone = Some(Zone::Vram);
         for y in [-40., -16., 8., 32.] {
-            self.shell(SILVER, V(80., y, 73.), V(24., 20., 4.), 2.);
-            self.block(WHITE, V(80., y, 75.5), V(16., 3., 1.));
-            self.block(WHITE, V(115., y, 72.), V(2., 20., 6.));
+            self.shell(SILVER, p(18., y, 73.), V(24., 20., 4.), 2.);
+            self.block(WHITE, p(18., y, 75.5), V(16., 3., 1.));
+            self.block(WHITE, p(53., y, 72.), V(2., 20., 6.));
         }
         self.zone = None;
     }
@@ -711,21 +623,14 @@ pub fn case() -> Mesh {
     m.gpu();
     m.part = Part::Top;
     for (i, p) in TOP_FANS.into_iter().enumerate() {
-        m.fan(p, X, Z, FAN_120, p.0 * 0.02, Some(Drive::Header(i)));
+        m.fan(p, X, Z, FAN_120, p.0 * 0.02, Drive::Header(i));
     }
     m.part = Part::Side;
     for (i, p) in SIDE_FANS.into_iter().enumerate() {
-        m.fan(p, Y, Z, FAN_120, p.1 * 0.02, Some(Drive::Header(i + 2)));
+        m.fan(p, Y, Z, FAN_120, p.1 * 0.02, Drive::Header(i + 2));
     }
     m.part = Part::Bottom;
-    m.fan(
-        V(-19., -162., 8.),
-        X,
-        Z,
-        FAN_120,
-        0.7,
-        Some(Drive::Header(4)),
-    );
+    m.fan(V(-19., -162., 8.), X, Z, FAN_120, 0.7, Drive::Header(4));
     debug_assert_eq!(m.rotors.len(), ROTORS);
     m
 }

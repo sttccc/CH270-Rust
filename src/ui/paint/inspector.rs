@@ -13,6 +13,7 @@ pub(in crate::ui) enum Action {
     Tab(Part),
     Close,
     Disk(i32),
+    FlipBoard,
     Body,
 }
 
@@ -24,6 +25,11 @@ fn hit_at(part: Part, disks: usize, x: i32, y: i32) -> Option<Action> {
         Action::Close
     } else if (X..RIGHT).contains(&x) && (143..177).contains(&y) {
         Action::Tab(twin::DETAILS[((x - X) / TAB) as usize])
+    } else if matches!(part, Part::Board | Part::Storage)
+        && (773..RIGHT).contains(&x)
+        && (627..665).contains(&y)
+    {
+        Action::FlipBoard
     } else if part == Part::Storage
         && disks > 1
         && (187..223).contains(&y)
@@ -130,6 +136,18 @@ impl Canvas {
             _ => return,
         };
         self.block(X, 614, W, 1, 0, RULE);
+        if matches!(p, Part::Board | Part::Storage) {
+            let (side, button) = if a.view.board_rear() {
+                ("背面  ·  M2_4", "查看正面  M2_1–3")
+            } else {
+                ("正面  ·  M2_1 / 2 / 3", "查看背面  M2_4")
+            };
+            self.text((X, 620, 164, 25), side, 13, true, INK, DT_LEFT);
+            self.text((X, 644, 164, 24), note, 12, false, SOFT, DT_LEFT);
+            self.block(773, 627, 142, 38, 8, TINT);
+            self.text((773, 627, 142, 38), button, 14, true, TEAL, DT_CENTER);
+            return;
+        }
         self.wrap(
             X,
             625,
@@ -377,7 +395,7 @@ impl Canvas {
                 DT_RIGHT,
             );
         }
-        "这里最多显示 12 个接口。按 F3 根据实际接线绑定机箱风扇，设置只影响模型动画。"
+        "按 F3 绑定机箱风扇"
     }
 
     fn memory_detail(&self, a: &App, snap: &Snapshot) -> &'static str {
@@ -430,7 +448,7 @@ impl Canvas {
                 "暂无硬盘读数。使用 PawnIO 时，打开此页后会在下一次采样中检测硬盘。",
                 SOFT,
             );
-            return "硬盘型号和可读项目取决于采集权限及驱动支持。";
+            return "可独立查看插槽位置";
         };
         if n > 1 {
             self.text(
@@ -457,9 +475,9 @@ impl Canvas {
             self.item(y, label, &show(value, |v| format!("{v:.2} MB/s")));
         }
         if a.status.active == Some(Source::DeepCool) {
-            "原厂服务提供一组磁盘数据，未标明对应硬盘。"
+            "原厂读数未标明对应硬盘"
         } else {
-            "M.2 模型代表存储设备。只显示当前测量值，无法读取的项目保留横线。"
+            "磁盘顺序与槽位无关"
         }
     }
 }
@@ -477,6 +495,10 @@ mod tests {
         }
         assert_eq!(hit_at(Part::Storage, 3, 894, 206), Some(Action::Disk(1)));
         assert_eq!(hit_at(Part::Storage, 1, 894, 206), Some(Action::Body));
+        for p in [Part::Board, Part::Storage] {
+            assert_eq!(hit_at(p, 0, 842, 645), Some(Action::FlipBoard));
+        }
+        assert_eq!(hit_at(Part::Gpu, 2, 842, 645), Some(Action::Body));
         assert_eq!(hit_at(Part::Gpu, 1, 900, 115), Some(Action::Close));
         assert_eq!(hit_at(Part::Cpu, 1, 500, 300), None);
         assert_eq!(hit_at(Part::Empty, 1, 900, 115), None);

@@ -64,6 +64,12 @@ impl Flight {
         } else {
             (self.next, 2. * t - 1.)
         };
+        let mut lens = l.interpolate(r, t);
+        // At the half-turn the near corner of a tilted PCB is closer to the
+        // viewer than either endpoint. Pull back briefly to keep it in frame.
+        if a.clearance == 1. && b.clearance == 1. && turn.abs() > PI * 0.5 {
+            lens.scale *= 1. - 0.13 * (PI * t).sin().powi(2);
+        }
         let camera = Camera {
             angle: if t < 0.5 { a.angle } else { b.angle },
             yaw: a.yaw + turn * t,
@@ -74,7 +80,7 @@ impl Flight {
                 mix(a.offset.1, b.offset.1, t),
             ),
             exploded: b.exploded,
-            lens: Some(l.interpolate(r, t)),
+            lens: Some(lens),
             clearance: mix(a.clearance, b.clearance, t),
             emphasis,
         };
@@ -180,21 +186,57 @@ impl View {
         true
     }
 
+    pub fn board_rear(&self) -> bool {
+        self.camera.yaw.cos() < 0.
+    }
+
+    fn aim_board(&mut self, part: Part, rear: bool, ms: u64) {
+        let (yaw, pitch, zoom) = if rear {
+            (PI - 0.17, -0.14, 1.99)
+        } else if part == Part::Storage {
+            (0.10, -0.13, 2.04)
+        } else {
+            (0.16, -0.39, 2.02)
+        };
+        self.goto(
+            Camera {
+                yaw,
+                pitch,
+                zoom,
+                offset: (-182., 12.),
+                clearance: 1.,
+                ..Default::default()
+            },
+            part,
+            ms,
+        );
+    }
+
+    pub fn flip_board(&mut self) {
+        if matches!(self.selected, Part::Board | Part::Storage) {
+            self.aim_board(self.selected, !self.board_rear(), 540);
+        }
+    }
+
     pub fn inspect(&mut self, part: Part, x: i32, y: i32) {
         if part == self.selected || part == Part::Empty {
             self.dismiss();
             return;
         }
         let origin = *self.overview.get_or_insert(self.camera);
+        if matches!(part, Part::Board | Part::Storage) {
+            // Preserve the active side when selecting a slot or switching tabs.
+            let rear = self.board_rear() && (self.camera.clearance == 1. || x != 0 || y != 0);
+            self.aim_board(part, rear, 380);
+            return;
+        }
         // Aim at an actual point on the part rather than enlarging a bitmap.
         // Keep the plan/elevation orientation when inspecting a dimension.
         let (mut pin, yaw, pitch, zoom) = match part {
             Part::Cpu => (V(-26., -50., 70.), 0.17, 0.08, 1.55),
-            Part::Gpu => (V(100., -4., 0.), 1.00, 0.10, 1.35),
+            Part::Gpu => (V(mesh::board::PCIE_X + 44., -4., 5.), 1.00, 0.10, 1.35),
             Part::Fan => (V(-26., -100., 23.), 0.12, -0.52, 1.90),
-            Part::Board => (V(-5., -60., -81.), 0.15, 0.14, 1.85),
-            Part::Storage => (V(16., -126., -62.), 0.23, 0.30, 2.12),
-            Part::Memory => (V(-18., 12., -27.), 0.05, 0.045, 1.68),
+            Part::Memory => (V(-28., 23., -39.), 0.05, 0.045, 1.68),
             Part::Psu => (mesh::PSU_CENTER, 0.14, 0.09, 1.42),
             Part::Bottom => (V(-19., -162., 8.), 0.38, 0.55, 1.50),
             Part::Top => (V(2., 218.5, 41.), 0.19, 1.02, 1.32),
@@ -208,11 +250,6 @@ impl View {
                 pitch,
                 zoom,
                 exploded: origin.exploded,
-                clearance: if matches!(part, Part::Board | Part::Storage) {
-                    1.
-                } else {
-                    0.
-                },
                 ..Default::default()
             }
         } else {
@@ -241,6 +278,15 @@ impl View {
             return self.camera;
         };
         let (mut pose, _) = flight.frame();
+        // Camera motion may be interrupted. The assembly must never stay
+        // half removed after grabbing the view during a board transition.
+        if pose.clearance != self.camera.clearance {
+            pose.clearance = self.camera.clearance;
+            pose.exploded = self.camera.exploded;
+            pose.lens = None;
+            pose.emphasis = 1.;
+            pose.angle = Angle::Orbit;
+        }
         if let Some(lens) = pose.lens {
             pose.angle = Angle::Orbit;
             pose.emphasis = 1.;
@@ -327,6 +373,23 @@ mod tests {
         step(&mut v, 345);
         assert_eq!(v.inspector_pose(), None);
         assert_eq!(v.camera, original);
+    }
+
+    #[test]
+    fn dragging_during_a_board_transition_keeps_the_selected_assembly() {
+        let mut v = View::default();
+        v.enable_motion(true);
+        v.inspect(Part::Board, 0, 0);
+        step(&mut v, 177);
+        v.down(200, 180, false);
+        v.up(245, 160);
+        assert_eq!(v.camera.clearance, 1.);
+        assert!(v.dismiss());
+        step(&mut v, 155);
+        v.down(230, 170, false);
+        v.up(290, 150);
+        assert_eq!(v.camera.clearance, 0.);
+        assert_eq!(v.selected, Part::Empty);
     }
 
     #[test]

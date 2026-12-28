@@ -4,13 +4,13 @@ struct Spin {
     float4 axisDelta;
 };
 cbuffer Camera : register(b0) {
-    float4 horizontal, vertical, eye;
+    float4 horizontal, vertical, eye; // eye.w = PCB inspection light
     float4 projection; // centre in pixels, scale, eye distance
     float4 canvas;     // raster size, samples per axis, selected part
     float4 mode;       // perspective, part separation, ground opacity, dragging
     float4 viewport;   // logical size, zoom, highlight strength
-    float4 delta[13];
-    Spin spins[9];
+    float4 delta[13]; // translation and hidden flag, shared with the CPU renderer
+    Spin spins[10];
     float4 tints[6];
 };
 
@@ -47,7 +47,7 @@ Fragment geometry(Vertex v) {
     float2 xy = float2(dot(p, horizontal.xyz), dot(p, vertical.xyz));
     f.position = float4(origin * w + xy * (2 * projection.z / canvas.xy),
                         0.5 * (1 + (1 - mode.x) * z), w);
-    if (mode.y > 0.01 && v.part == 1) f.position = float4(-2, -2, 0, 1);
+    if (delta[v.part].w) f.position = float4(-2, -2, 0, 1);
     f.local = v.position;
 
     uint a = v.color >> 24;
@@ -58,7 +58,9 @@ Fragment geometry(Vertex v) {
         float key = max(0, dot(n, float3(-0.4, 0.75, 0.52)));
         float side = max(0, dot(n, float3(0.73, 0.38, -0.55)));
         float rim = saturate(1 - abs(dot(n, eye.xyz)));
-        rgb = min(255, rgb * (0.48 + 0.87 * key + 0.17 * side + float3(0.028, 0.046, 0.052))
+        float facing = abs(dot(n, eye.xyz));
+        float fill = (0.31 - 0.18 * n.z) * eye.w * facing * facing * facing;
+        rgb = min(255, rgb * (0.48 + 0.87 * key + 0.17 * side + fill + float3(0.028, 0.046, 0.052))
                     + rim * rim * rim * float3(22, 28, 31));
     }
     float4 tint = v.zone ? tints[v.zone - 1] : 0.0;

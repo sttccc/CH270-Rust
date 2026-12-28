@@ -213,6 +213,12 @@ impl Canvas {
                 if a.panel == Panel::Closed && a.view.labels_visible() {
                     self.labels(a, image);
                 }
+                if a.panel == Panel::Closed
+                    && matches!(a.view.selected, Part::Board | Part::Storage)
+                    && !a.view.animating()
+                {
+                    self.board_labels(image);
+                }
             },
         );
         let (label, fill, ink) = if a.view.using_gpu() {
@@ -282,6 +288,34 @@ impl Canvas {
                 &bitmap,
                 DIB_RGB_COLORS,
             );
+        }
+    }
+    fn board_labels(&self, image: &twin::Image) {
+        self.block(36, 80, 518, 28, 6, BACK);
+        self.text(
+            (46, 80, 306, 28),
+            "模型  ·  MPG B850M EDGE TI MAX WIFI",
+            14,
+            true,
+            TEAL,
+            DT_LEFT,
+        );
+        self.text(
+            (350, 80, 194, 28),
+            "mATX   /   243.84 × 243.84 mm",
+            13,
+            false,
+            SOFT,
+            DT_RIGHT,
+        );
+        for &(text, x, y) in &image.board_tags {
+            let y = y + twin::TOP;
+            if y < 120 {
+                continue;
+            }
+            let fill = if text.starts_with("M2_") { TEAL } else { INK };
+            self.block(x - 20, y - 11, 40, 22, 5, fill);
+            self.text((x - 20, y - 11, 40, 22), text, 12, true, BACK, DT_CENTER);
         }
     }
     fn labels(&self, a: &App, image: &twin::Image) {
@@ -378,9 +412,10 @@ impl Canvas {
                     }
                 }
                 Part::Psu => {
+                    self.fan_icon(x + 112, y + 13, 11, a.view.fan_phase(Drive::Psu), TEAL);
                     self.text(
                         (x, y + 29, 132, 26),
-                        "暂无传感器数据",
+                        "PQ650P  ·  风扇示意",
                         13,
                         false,
                         SOFT,
@@ -495,7 +530,7 @@ impl Canvas {
                 Some(f) => format!("所选接口  {}     /     {f} RPM", s.fan),
                 None => format!("所选接口  {} 暂无转速读数", s.fan),
             },
-            Part::Psu => "模型 PQ650P    /    150 × 140 × 86 mm    /    暂无电源读数".into(),
+            Part::Psu => "PQ650P    /    150 × 140 × 86 mm    /    风扇动画仅作示意".into(),
             Part::Top | Part::Side | Part::Bottom => {
                 let range = match p {
                     Part::Top => 0..2,
@@ -516,8 +551,8 @@ impl Canvas {
                 format!("{}    /    F3 绑定接口", values.join("    /    "))
             }
             Part::Memory => "系统物理内存    /    双条布局为模型示意".into(),
-            Part::Storage => "M.2 安装位置示意    /    在右侧查看磁盘".into(),
-            Part::Board => format!("已识别 {} 个风扇接口", snap.fans.len()),
+            Part::Storage => "M2_1、M2_2 直连 CPU    /    M2_3、M2_4 连接 B850 芯片组".into(),
+            Part::Board => "后置 I/O 朝下    /    4 个 DDR5 插槽    /    4 个 M.2 插槽".into(),
         };
         self.block(28, HEIGHT - 34, 3, 16, 1, ACCENT);
         self.text(
@@ -830,7 +865,7 @@ impl Canvas {
         let note = if !a.view.motion_allowed() {
             "Windows 动画效果已关闭"
         } else if s.dynamics.spin {
-            "叶片慢放，读数为实际转速"
+            "实测转速慢放，电源风扇为示意"
         } else {
             "动画已暂停，读数继续更新"
         };
