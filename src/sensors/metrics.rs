@@ -1,11 +1,13 @@
 //! Translate original sensor labels, never display aliases or historical peaks.
-use crate::model::{CpuDetail, DiskDetail, GpuDetail, Metrics, Snapshot, four_digits};
+use crate::model::{CpuDetail, DiskDetail, DiskKey, GpuDetail, Metrics, Snapshot, four_digits};
 use serde::Deserialize;
 
 #[derive(Default, Deserialize)]
 pub(super) struct Device {
     pub kind: String,
     pub name: String,
+    #[serde(default)]
+    pub instance: Option<String>,
     pub readings: Vec<(String, String, f64)>,
 }
 
@@ -213,8 +215,14 @@ impl Device {
 
     fn disk(&self) -> DiskDetail {
         let rate = |name| self.amount("Throughput", name).map(|v| v / 1_000_000.);
+        let name = self.name();
+        let key = DiskKey {
+            name: name.trim().to_string(),
+            instance: self.instance.clone(),
+        };
         DiskDetail {
-            name: self.name(),
+            name,
+            key: Some(key),
             // Never substitute warning or critical thresholds for a missing measurement.
             temp_c: self.temperature(&[
                 "Temperature",

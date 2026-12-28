@@ -85,6 +85,13 @@ fn string(b: &[u8]) -> String {
         .to_owned()
 }
 
+fn drive_name(group: &str) -> Option<&str> {
+    group
+        .strip_prefix("S.M.A.R.T.: ")
+        .or_else(|| group.strip_prefix("Drive: "))
+        .map(str::trim)
+}
+
 fn decode(b: &[u8], now: u64) -> io::Result<Snapshot> {
     let l = Layout::parse(b)?;
     if l.len > b.len() {
@@ -105,15 +112,30 @@ fn decode(b: &[u8], now: u64) -> io::Result<Snapshot> {
     let mut devices = Vec::<Device>::new();
     let mut groups = Vec::with_capacity(l.count);
     let mut indices = std::collections::BTreeMap::new();
-    for i in 0..l.count {
-        let at = l.sensors + i * l.sensor_size;
-        let name = string(&b[at + 8..at + 136]);
+    // One S.M.A.R.T. group can complement one Drive group. Two groups
+    // with the same full name must not be joined or bound to a single slot.
+    let mut seen = std::collections::BTreeSet::new();
+    let mut ambiguous = std::collections::BTreeSet::new();
+    let names: Vec<_> = (0..l.count)
+        .map(|i| {
+            let at = l.sensors + i * l.sensor_size;
+            let name = string(&b[at + 8..at + 136]);
+            if let Some(drive) = drive_name(&name)
+                && !seen.insert(name.clone())
+            {
+                ambiguous.insert(drive.to_owned());
+            }
+            name
+        })
+        .collect();
+    for (i, name) in names.into_iter().enumerate() {
+        let drive = drive_name(&name);
         let prefix = name.split_once(']').map(|(p, _)| p).unwrap_or(&name);
         let kind = if prefix.starts_with("CPU [#") || prefix == "CPU" {
             "Cpu"
         } else if prefix.starts_with("GPU [#") || prefix == "GPU" {
             "Gpu"
-        } else if name.starts_with("S.M.A.R.T.: ") || name.starts_with("Drive: ") {
+        } else if drive.is_some() {
             "Storage"
         } else if name.starts_with("DIMM ") || name == "Memory" {
             "Memory"
@@ -123,16 +145,18 @@ fn decode(b: &[u8], now: u64) -> io::Result<Snapshot> {
         let key = match kind {
             "Motherboard" | "Memory" => format!("device{i}"),
             // Require an exact drive name including any physical drive suffix.
-            "Storage" => format!(
-                "disk/{}",
-                name.split_once(": ").map_or(name.as_str(), |(_, s)| s)
-            ),
+            "Storage" => match drive {
+                Some(id) if !ambiguous.contains(id) => format!("disk/{id}"),
+                _ => format!("device{i}"),
+            },
             _ => prefix.to_string(),
         };
+        let name = drive.map(str::to_owned).unwrap_or(name);
         let index = *indices.entry(key).or_insert_with(|| {
             devices.push(Device {
                 kind: kind.into(),
                 name,
+                instance: None,
                 readings: vec![],
             });
             devices.len() - 1
@@ -211,7 +235,13 @@ fn decode(b: &[u8], now: u64) -> io::Result<Snapshot> {
             device.readings.push((kind.to_string(), label, value));
         }
     }
-    Ok(snapshot(&devices))
+    let mut result = snapshot(&devices);
+    for disk in &mut result.disks {
+        if ambiguous.contains(&disk.name) {
+            disk.key = None;
+        }
+    }
+    Ok(result)
 }
 
 // A read-only view is kept only while copying. Reopening on the next tick
@@ -413,9 +443,22 @@ mod tests {
         assert_eq!(s.memory.load, Some(43.75));
         assert_eq!(s.memory.temps_c, vec![35.]);
         assert_eq!(s.disks.len(), 1);
+        assert_eq!(s.disk_key(0).unwrap().name, "SSD 0");
         assert_eq!(s.disks[0].temp_c, Some(47.));
         assert_eq!(s.disks[0].read_mb_s, Some(4.5));
         assert!(!s.fans.contains_key("GPU Fan"));
+    }
+
+    #[test]
+    fn two_identically_named_smart_groups_cannot_claim_a_slot() {
+        let mut b = fixture();
+        let at = 48 + 5 * 392 + 8;
+        put(&mut b, at, "S.M.A.R.T.: SSD 0");
+        let s = decode(&b, 1001).unwrap();
+        assert!(s.disks.iter().all(|d| d.key.is_none()));
+        assert_eq!(s.disks.len(), 2);
+        assert!(s.disks[0].read_mb_s.is_none());
+        assert!(s.disks[1].temp_c.is_none());
     }
     #[test]
     fn reads_private_windows_mapping_then_releases_all_handles() {

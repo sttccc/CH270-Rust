@@ -2,6 +2,7 @@
 // Stdin accepts "read", "read+storage" or EOF. One JSON object per reply.
 using System;
 using System.Collections.Generic;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
@@ -11,6 +12,25 @@ using LibreHardwareMonitor.PawnIo;
 
 internal static class Collector
 {
+    // A storage identifier must survive drive enumeration changes. Do not
+    // forward device paths or serial numbers in readings or diagnostics.
+    private static string StorageId(IHardware hw)
+    {
+        var drive = hw as LibreHardwareMonitor.Hardware.Storage.StorageDevice;
+        if (drive == null) return null;
+        try
+        {
+            string instance = drive.Storage.DeviceInstanceID;
+            if (String.IsNullOrWhiteSpace(instance)) return null;
+            using (var digest = SHA256.Create())
+            {
+                byte[] data = Encoding.UTF8.GetBytes(instance.Trim().ToUpperInvariant());
+                return BitConverter.ToString(digest.ComputeHash(data)).Replace("-", "");
+            }
+        }
+        catch (Exception) { return null; }
+    }
+
     private static void ReadDevice(IHardware hw, List<object> devices, List<string> errors)
     {
         try
@@ -36,7 +56,7 @@ internal static class Collector
                 }
             }
             if (rows.Count > 0)
-                devices.Add(new { kind = hw.HardwareType.ToString(), name = hw.Name, readings = rows });
+                devices.Add(new { kind = hw.HardwareType.ToString(), name = hw.Name, instance = StorageId(hw), readings = rows });
         }
         catch (Exception ex)
         {

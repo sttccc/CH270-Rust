@@ -9,9 +9,9 @@ cbuffer Camera : register(b0) {
     float4 canvas;     // raster size, samples per axis, selected part
     float4 mode;       // perspective, part separation, ground opacity, dragging
     float4 viewport;   // logical size, zoom, highlight strength
-    float4 delta[13]; // translation and hidden flag, shared with the CPU renderer
+    float4 delta[14]; // translation and hidden flag, shared with the CPU renderer
     Spin spins[10];
-    float4 tints[6];
+    float4 tints[10];
 };
 
 struct Vertex {

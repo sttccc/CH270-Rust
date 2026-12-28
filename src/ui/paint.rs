@@ -213,11 +213,12 @@ impl Canvas {
                 if a.panel == Panel::Closed && a.view.labels_visible() {
                     self.labels(a, image);
                 }
-                if a.panel == Panel::Closed
-                    && matches!(a.view.selected, Part::Board | Part::Storage)
-                    && !a.view.animating()
-                {
-                    self.board_labels(image);
+                if a.panel == Panel::Closed && !a.view.animating() {
+                    match a.view.selected {
+                        Part::Board | Part::Storage => self.board_labels(a, image),
+                        Part::Gpu if a.view.pcb() => self.pcb_labels(a, image),
+                        _ => {}
+                    }
                 }
             },
         );
@@ -290,7 +291,7 @@ impl Canvas {
             );
         }
     }
-    fn board_labels(&self, image: &twin::Image) {
+    fn board_labels(&self, a: &App, image: &twin::Image) {
         self.block(36, 80, 518, 28, 6, BACK);
         self.text(
             (46, 80, 306, 28),
@@ -313,9 +314,45 @@ impl Canvas {
             if y < 120 {
                 continue;
             }
-            let fill = if text.starts_with("M2_") { TEAL } else { INK };
+            let slot = twin::slot_index(text);
+            let key = slot.and_then(|i| a.settings.dynamics.slots[i].as_ref());
+            let index = key.and_then(|k| a.status.snapshot.disk_index(k));
+            let selected = a.view.selected == Part::Storage && index == Some(a.disk_index);
+            let fill = if selected {
+                TEAL
+            } else if key.is_some() {
+                0x195c62
+            } else if slot.is_some() {
+                SOFT
+            } else {
+                INK
+            };
+            if selected {
+                self.block(x - 25, y - 16, 50, 32, 8, ACCENT);
+                self.block(x - 23, y - 14, 46, 28, 6, BACK);
+            }
             self.block(x - 20, y - 11, 40, 22, 5, fill);
             self.text((x - 20, y - 11, 40, 22), text, 12, true, BACK, DT_CENTER);
+            if key.is_some() {
+                let caption = if let Some(i) = index {
+                    let temp = a.status.snapshot.disks[i].temp_c;
+                    temp.map_or_else(
+                        || format!("硬盘 {}", i + 1),
+                        |c| format!("{} {}", a.settings.unit.display(c), a.settings.unit.label()),
+                    )
+                } else {
+                    "未检测".to_owned()
+                };
+                self.block(x - 25, y + 17, 50, 20, 4, TINT);
+                self.text(
+                    (x - 25, y + 17, 50, 20),
+                    &caption,
+                    12,
+                    true,
+                    TEAL,
+                    DT_CENTER,
+                );
+            }
         }
     }
     fn labels(&self, a: &App, image: &twin::Image) {
@@ -507,7 +544,10 @@ impl Canvas {
                 return;
             }
             Part::Case => "296 × 225 × 486 mm     /     玻璃侧板".to_string(),
-            Part::Cpu | Part::Gpu => {
+            Part::Gpu if a.view.pcb() => {
+                "拖动旋转 PCB    /    滚轮缩放    /    横线表示暂无读数".into()
+            }
+            Part::Cpu | Part::Gpu | Part::GpuPcb => {
                 let m = if p == Part::Cpu { snap.cpu } else { snap.gpu };
                 m.map(|v| {
                     let mhz = if v.mhz == 0 {

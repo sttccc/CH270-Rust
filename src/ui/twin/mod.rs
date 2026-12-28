@@ -44,6 +44,7 @@ struct Camera {
     lens: Option<motion::Lens>,
     emphasis: f32,
     clearance: f32,
+    pcb: f32,
 }
 impl Default for Camera {
     fn default() -> Self {
@@ -57,6 +58,7 @@ impl Default for Camera {
             lens: None,
             emphasis: 1.,
             clearance: 0.,
+            pcb: 0.,
         }
     }
 }
@@ -177,6 +179,7 @@ impl View {
             zoom: 1.,
             offset: (0., 0.),
             clearance: 0.,
+            pcb: 0.,
             ..self.camera
         };
         self.overview = None;
@@ -228,10 +231,11 @@ impl View {
             );
         } else if self.moved {
             self.camera.angle = Angle::Orbit;
-            self.camera.yaw = c.yaw - dx as f32 * 0.009;
+            let (yaw, pitch) = c.orbit_delta(-dx as f32, dy as f32);
+            self.camera.yaw = c.yaw + yaw * 0.009;
             let travel = (dx as f32).hypot(dy as f32);
             let limit = (c.pitch - travel * 0.004).max(1.45);
-            self.camera.pitch = (c.pitch + dy as f32 * 0.009).clamp(-1.45, limit);
+            self.camera.pitch = (c.pitch + pitch * 0.009).clamp(-1.45, limit);
             self.orbit_lens(c, travel);
         }
         self.moved
@@ -243,7 +247,7 @@ impl View {
         self.over_base = false;
         let mut target = self.camera;
         let c = &mut target;
-        let zoom = (c.zoom * 1.12f32.powf(delta as f32 / 120.)).clamp(0.64, 2.25);
+        let zoom = (c.zoom * 1.12f32.powf(delta as f32 / 120.)).clamp(0.64, 2.25 + c.pcb * 1.3);
         let k = zoom / c.zoom;
         let center = (WIDTH as f32 * 0.5, HEIGHT as f32 * CENTER_Y);
         c.offset = if zoom <= 1.001 {
@@ -267,6 +271,21 @@ impl View {
     }
     pub fn pick(&self, x: i32, y: i32) -> Part {
         self.cache.borrow().image.pick(x, y, self.labels_visible())
+    }
+    pub fn slot_at(&self, x: i32, y: i32) -> Option<usize> {
+        self.cache
+            .borrow()
+            .image
+            .board_tags
+            .iter()
+            .filter_map(|&(name, u, v)| {
+                let index = slot_index(name)?;
+                let distance = (x - u).abs();
+                (distance <= 25 && (-16..37).contains(&(y - v)) && v + TOP >= 120)
+                    .then_some((distance, index))
+            })
+            .min()
+            .map(|(_, index)| index)
     }
     /// Return the new hover state when the cursor crosses the base outline.
     pub fn hover(&mut self, cursor: Option<(i32, i32)>) -> Option<bool> {
@@ -365,6 +384,12 @@ impl View {
 }
 
 const CENTER_Y: f32 = 0.483;
+
+pub(super) fn slot_index(text: &str) -> Option<usize> {
+    ["M2_1", "M2_2", "M2_3", "M2_4"]
+        .iter()
+        .position(|&v| text == v)
+}
 
 /// A standalone hardware check. Never start a collector or fall back silently.
 pub(super) fn check_renderer() -> std::io::Result<()> {

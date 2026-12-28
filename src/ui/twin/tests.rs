@@ -91,6 +91,7 @@ fn changing_temperature_and_fan_motion_do_not_retain_stale_pixels() {
 fn one_tachometer_moves_only_its_own_visible_gpu_fan() {
     let mut view = View::default();
     view.inspect(Part::Gpu, 0, 0);
+    view.toggle_gpu();
     let mesh = mesh::case();
     let mut renderer = raster::Software::default();
     let mut key = RenderKey {
@@ -135,10 +136,17 @@ fn each_temperature_changes_visible_geometry_on_its_inspection_page() {
         (Part::Gpu, Vram),
         (Part::Board, Vrm),
         (Part::Board, Chipset),
+        (Part::Storage, M2_1),
+        (Part::Storage, M2_2),
+        (Part::Storage, M2_3),
+        (Part::Storage, M2_4),
         (Part::Memory, Memory),
     ] {
         let mut view = View::default();
         view.inspect(part, 0, 0);
+        if zone == M2_4 {
+            view.flip_board();
+        }
         let mut key = RenderKey {
             camera: view.camera,
             selected: part,
@@ -164,6 +172,41 @@ fn each_temperature_changes_visible_geometry_on_its_inspection_page() {
             "{zone:?} was hidden behind another surface or the details pane"
         );
     }
+}
+
+#[test]
+fn inspecting_a_card_opens_a_pickable_pcb_and_restores_the_camera() {
+    let mut v = View::default();
+    v.toggle_explode();
+    let original = v.camera;
+    v.inspect(Part::Gpu, 0, 0);
+    assert!(v.pcb());
+    for (w, h) in [(480, 316), (960, 632), (1200, 790)] {
+        v.draw(w, h, None, None, |img| {
+            for (x, y) in img.pcb_pins.map(Option::unwrap) {
+                assert!((30..555).contains(&x));
+                assert!((196..570).contains(&(y + TOP)));
+                assert_eq!(img.pick(x, y, false), Part::Gpu);
+            }
+        });
+    }
+    let front = v.camera;
+    v.down(300, 300, false);
+    v.up(340, 300);
+    assert_eq!(v.camera.yaw, front.yaw);
+    assert!(v.camera.pitch < front.pitch);
+    v.down(300, 300, false);
+    v.up(300, 650);
+    v.draw(480, 316, None, None, |img| {
+        assert_eq!(img.pcb_pins, [None; 4])
+    });
+    v.toggle_gpu();
+    assert!(!v.pcb());
+    assert_eq!(v.selected, Part::Gpu);
+    v.toggle_gpu();
+    assert_eq!(v.camera, front);
+    assert!(v.dismiss());
+    assert_eq!(v.camera, original);
 }
 
 #[test]
@@ -214,6 +257,7 @@ fn motherboard_and_slots_stay_pickable_on_the_correct_side_at_multiple_scales() 
                 assert_eq!(img.pick(x, y, false), Part::Storage);
                 rear_slot = (x, y);
             });
+            assert_eq!(v.slot_at(rear_slot.0, rear_slot.1 + 23), Some(3));
             v.flip_board();
         }
     }
@@ -396,6 +440,7 @@ fn installed_atx_envelope_and_fan_rows_match_both_views() {
         Part::Memory,
         Part::Cpu,
         Part::Gpu,
+        Part::GpuPcb,
         Part::Fan,
         Part::Bottom,
     ] {

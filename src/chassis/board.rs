@@ -298,10 +298,6 @@ impl Mesh {
         self.block(WHITE, slot + Z * 11., V(8., 120., 3.));
         self.block(BLACK, slot + Z * 12.7, V(2.8, 88., 0.6));
         self.shell(WHITE, slot + V(0., 61., 13.), V(10., 11., 6.), 1.8);
-        // The edge connector sits behind the main GPU PCB.
-        self.part = Part::Gpu;
-        self.block(GOLD, slot + Z * 17.5, V(2.6, 85., 10.));
-        self.part = Part::Board;
         self.zone = Some(Zone::Chipset);
         let p = CHIPSET;
         self.shell(DARK, p + Z * 1.6, V(21., 21., 3.2), 1.);
@@ -333,9 +329,11 @@ impl Mesh {
         let cover = SLOTS[1] - Y * 41.;
         self.shell(EDGE, cover + Z * 6., V(74., 100., 4.), 4.);
         self.shell(WHITE, cover + Z * 9., V(73., 99., 3.), 5.);
-        for x in [-25., 0., 25.] {
+        for (x, zone) in [-25., 0., 25.].into_iter().zip(super::M2_ZONES) {
             let c = cover + X * x;
+            self.zone = Some(zone);
             self.shell(CERAMIC, c + Z * 10.7, V(21., 88., 0.4), 2.);
+            self.zone = None;
             for j in -2..=2 {
                 self.plane(TITANIUM, c + V(j as f32 * 3.5, -14., 11.), X * 0.6, Y * 24.);
             }
@@ -349,7 +347,9 @@ impl Mesh {
         let p = SLOTS[3];
         self.block(DARK, p - Z * 2.2, V(22., 7., 4.4));
         self.plane(GOLD, p - Z * 4.5, X * 9., Y * 0.8);
+        self.zone = Some(Zone::M2_4);
         self.plane(SILVER, p - Y * 41. - Z * 0.15, X * 11., Y * 39.);
+        self.zone = None;
         for dx in [-11., 11.] {
             self.plane(EDGE, p + V(dx, -41., -0.2), X * 0.52, Y * 39.);
         }

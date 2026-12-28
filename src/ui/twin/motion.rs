@@ -82,6 +82,7 @@ impl Flight {
             exploded: b.exploded,
             lens: Some(lens),
             clearance: mix(a.clearance, b.clearance, t),
+            pcb: mix(a.pcb, b.pcb, t),
             emphasis,
         };
         (camera, part)
@@ -89,6 +90,16 @@ impl Flight {
 }
 
 impl Camera {
+    // The GPU inspection camera is rolled by a quarter turn. Both the
+    // drag and its inertial tail should still follow the mouse on screen.
+    pub(super) fn orbit_delta(self, yaw: f32, pitch: f32) -> (f32, f32) {
+        if self.pcb == 1. {
+            (-pitch, yaw)
+        } else {
+            (yaw, pitch)
+        }
+    }
+
     pub(super) fn panel(x: i32) -> Self {
         Self {
             offset: ((x - WIDTH / 2) as f32, 0.),
@@ -190,6 +201,41 @@ impl View {
         self.camera.yaw.cos() < 0.
     }
 
+    pub fn pcb(&self) -> bool {
+        self.camera.pcb == 1.
+    }
+
+    fn aim_gpu(&mut self, pcb: bool) {
+        let mut target = if pcb {
+            Camera {
+                yaw: 1.42,
+                pitch: -0.085,
+                zoom: 2.4,
+                pcb: 1.,
+                offset: (-182., 7.),
+                ..Default::default()
+            }
+        } else {
+            Camera {
+                yaw: 1.13,
+                pitch: 0.09,
+                zoom: 1.48,
+                ..Default::default()
+            }
+        };
+        if !pcb {
+            target.offset = raster::focus_offset(target, Part::Gpu, mesh::graphics::COOLER);
+            target.offset.0 -= 180.;
+        }
+        self.goto(target, Part::Gpu, 480);
+    }
+
+    pub fn toggle_gpu(&mut self) {
+        if self.selected == Part::Gpu {
+            self.aim_gpu(!self.pcb());
+        }
+    }
+
     fn aim_board(&mut self, part: Part, rear: bool, ms: u64) {
         let (yaw, pitch, zoom) = if rear {
             (PI - 0.17, -0.14, 1.99)
@@ -224,6 +270,10 @@ impl View {
             return;
         }
         let origin = *self.overview.get_or_insert(self.camera);
+        if part == Part::Gpu {
+            self.aim_gpu(true);
+            return;
+        }
         if matches!(part, Part::Board | Part::Storage) {
             // Preserve the active side when selecting a slot or switching tabs.
             let rear = self.board_rear() && (self.camera.clearance == 1. || x != 0 || y != 0);
@@ -234,7 +284,6 @@ impl View {
         // Keep the plan/elevation orientation when inspecting a dimension.
         let (mut pin, yaw, pitch, zoom) = match part {
             Part::Cpu => (V(-26., -50., 70.), 0.17, 0.08, 1.55),
-            Part::Gpu => (V(mesh::board::PCIE_X + 44., -4., 5.), 1.00, 0.10, 1.35),
             Part::Fan => (V(-26., -100., 23.), 0.12, -0.52, 1.90),
             Part::Memory => (V(-28., 23., -39.), 0.05, 0.045, 1.68),
             Part::Psu => (mesh::PSU_CENTER, 0.14, 0.09, 1.42),
@@ -280,8 +329,9 @@ impl View {
         let (mut pose, _) = flight.frame();
         // Camera motion may be interrupted. The assembly must never stay
         // half removed after grabbing the view during a board transition.
-        if pose.clearance != self.camera.clearance {
+        if pose.clearance != self.camera.clearance || pose.pcb != self.camera.pcb {
             pose.clearance = self.camera.clearance;
+            pose.pcb = self.camera.pcb;
             pose.exploded = self.camera.exploded;
             pose.lens = None;
             pose.emphasis = 1.;
@@ -334,7 +384,7 @@ impl View {
             });
         // Ease to rest over 165 ms. Cap travel even for a very fast flick.
         let travel = |speed: f32| (speed * 0.009 * 0.055).clamp(-0.22, 0.22);
-        let (dx, dy) = (travel(self.velocity.0), travel(self.velocity.1));
+        let (dx, dy) = end.orbit_delta(travel(self.velocity.0), travel(self.velocity.1));
         if flick && dx.abs() + dy.abs() >= 0.022 {
             end.yaw += dx;
             end.pitch = (end.pitch + dy).clamp(-1.45, 1.45);
@@ -426,7 +476,7 @@ mod tests {
         assert!((cam.emphasis - 0.5).abs() < 0.001);
         assert!(v.detail_slide().is_some());
         v.inspect(Part::Gpu, 0, 0);
-        step(&mut v, 380);
+        step(&mut v, 480);
         let gpu = v.camera;
         assert_eq!(v.selected, Part::Gpu);
         v.panel(true, 236);

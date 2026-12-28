@@ -5,7 +5,7 @@ pub(super) mod gpu;
 
 use super::{
     Angle, Camera, HEIGHT, Part, WIDTH, live,
-    mesh::{Face, Mesh, V, ZONES, board},
+    mesh::{Face, Mesh, V, ZONES, board, graphics},
     segments,
 };
 
@@ -20,6 +20,7 @@ pub(in crate::ui) struct Image {
     base_edge: Vec<(usize, u32)>,
     pub anchors: [Option<(i32, i32)>; 4],
     pub board_tags: Vec<(&'static str, i32, i32)>,
+    pub pcb_pins: [Option<(i32, i32)>; 4],
 }
 struct Spot {
     pixel: usize,
@@ -46,8 +47,12 @@ impl Image {
         {
             return Part::Empty;
         }
-        self.ids[y as usize * self.height / HEIGHT as usize * self.width
+        match self.ids[y as usize * self.height / HEIGHT as usize * self.width
             + x as usize * self.width / WIDTH as usize]
+        {
+            Part::GpuPcb => Part::Gpu,
+            part => part,
+        }
     }
     pub(super) fn update(&mut self, values: Option<[u16; 4]>, highlight: bool) {
         for &(pixel, original) in &self.base_edge {
@@ -89,6 +94,7 @@ struct Projection {
     scale: f32,
     spread: f32,
     clearance: f32,
+    pcb: f32,
 }
 const DIST: f32 = 1660.;
 impl Projection {
@@ -97,24 +103,30 @@ impl Projection {
         let (a, b) = camera.pitch.sin_cos();
         let k = h as f32 / HEIGHT as f32;
         let fit = h as f32 / 560. * camera.zoom;
+        // Roll from the vertical card in the case to a bench view with the
+        // output bracket on the left and the PCIe fingers along the bottom.
+        let (sin, cos) = (camera.pcb * std::f32::consts::FRAC_PI_2).sin_cos();
+        let right = V(c, 0., -s);
+        let up = V(-s * a, b, -c * a);
         let mut projection = Self {
             perspective: if camera.angle == Angle::Orbit { 1. } else { 0. },
             // Keep the titanium finish visible while inspecting the whole PCB.
-            emphasis: camera.emphasis * (1. - 0.76 * camera.clearance),
-            right: V(c, 0., -s),
-            up: V(-s * a, b, -c * a),
+            emphasis: camera.emphasis * (1. - 0.76 * camera.clearance - camera.pcb).max(0.),
+            right: right * cos + up * sin,
+            up: up * cos - right * sin,
             eye: V(s * b, a, c * b),
             width: w as f32 * 0.5 + camera.offset.0 * k,
             height: h as f32 * super::CENTER_Y + camera.offset.1 * k,
             scale: fit * if camera.exploded { 0.694 } else { 0.91 },
             spread: if camera.exploded { 1. } else { 0. },
             clearance: camera.clearance,
+            pcb: camera.pcb,
         };
         if let Some(lens) = camera.lens {
             projection.scale = lens.scale * k;
             projection.perspective = lens.perspective;
             projection.spread = lens.spread;
-            if camera.clearance == 1. {
+            if camera.clearance == 1. || camera.pcb == 1. {
                 return projection;
             }
             // A tilted case can occupy more height than either endpoint.
@@ -138,7 +150,8 @@ impl Projection {
                 }
             }
             // Relax the case fit continuously as the board leaves the chassis.
-            projection.scale += camera.clearance * (lens.scale * k - projection.scale);
+            projection.scale +=
+                (camera.clearance + camera.pcb) * (lens.scale * k - projection.scale);
             return projection;
         }
         // Exact orthogonal bases keep the same mm/pixel at every depth.
@@ -161,7 +174,7 @@ impl Projection {
                 ..projection
             };
         }
-        if camera.clearance == 1. {
+        if camera.clearance == 1. || camera.pcb == 1. {
             return projection;
         }
         // Keep all eight corners in view when orbiting at normal zoom.
@@ -190,7 +203,8 @@ impl Projection {
         projection
     }
     fn hidden(&self, part: Part) -> bool {
-        (self.spread.max(self.clearance) > 0.01 && part == Part::Case)
+        (self.spread.max(self.clearance).max(self.pcb) > 0.01 && part == Part::Case)
+            || (self.pcb == 1. && part != Part::GpuPcb)
             || (self.clearance == 1. && !matches!(part, Part::Board | Part::Storage | Part::Memory))
     }
     fn offset(&self, part: Part) -> V {
@@ -198,13 +212,22 @@ impl Projection {
         // inspected without the rest of the enclosure passing in front of it.
         let shift = match part {
             Part::Cpu | Part::Fan => V(-310., 0., 0.),
-            Part::Gpu => V(310., 0., 0.),
+            Part::Gpu | Part::GpuPcb => V(310., 0., 0.),
             Part::Side => V(-200., 0., 0.),
             Part::Bottom | Part::Display => V(0., -175., 0.),
             Part::Psu | Part::Top => V(0., 170., 0.),
             _ => V::default(),
         };
-        part.shift() * self.spread + (shift - board::CENTER) * self.clearance
+        let separate = match part {
+            Part::GpuPcb => V::default(),
+            Part::Gpu => V(105., 0., -315.),
+            Part::Top | Part::Psu => V(0., 255., 0.),
+            Part::Display | Part::Bottom => V(0., -280., 0.),
+            _ => V(-285., 0., 260.),
+        };
+        part.shift() * self.spread
+            + (shift - board::CENTER) * self.clearance
+            + (separate - graphics::CENTER) * self.pcb
     }
     // Interpolate perspective in homogeneous coordinates. Its depth stays
     // monotonic even at the orthographic end, so picking and LEDs never pop.
@@ -235,8 +258,9 @@ impl Projection {
             let key = normal.dot(V(-0.4, 0.75, 0.52)).max(0.);
             let rim = (1. - normal.dot(self.eye).abs()).clamp(0., 1.).powi(3);
             let side = normal.dot(V(0.73, 0.38, -0.55)).max(0.);
-            let fill =
-                self.clearance * normal.dot(self.eye).abs().powi(3) * (0.31 - 0.18 * normal.2);
+            let fill = (self.clearance + self.pcb)
+                * normal.dot(self.eye).abs().powi(3)
+                * (0.31 - 0.18 * normal.2);
             let a = 0.48 + 0.87 * key + 0.17 * side + fill;
             let component =
                 |n: u32, f: f32, r: f32| (((col >> n) & 255) as f32 * f + rim * r).min(255.) as u32;
@@ -762,6 +786,16 @@ fn finish(
         } else {
             tag(Part::Storage, board::REAR_M2, "M2_4");
         }
+    }
+    if proj.pcb == 1. && proj.eye.0 > 0.3 {
+        out.pcb_pins = graphics::landmarks().map(|p| {
+            let v = proj.point(p + proj.offset(Part::GpuPcb));
+            let (x, y) = ((v.0 * sx).round() as i32, (v.1 * sy).round() as i32);
+            ((18..562).contains(&x)
+                && (60..HEIGHT - 48).contains(&y)
+                && out.pick(x, y, false) == Part::Gpu)
+                .then_some((x, y))
+        });
     }
     out
 }

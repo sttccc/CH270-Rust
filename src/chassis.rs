@@ -1,6 +1,7 @@
 //! Millimetres. +Y up, +Z towards the glass, origin at the centre of
 //! the 296 x 486 x 225 enclosure. Internal dimensions are visual estimates.
 pub mod board;
+pub mod graphics;
 
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
@@ -19,6 +20,7 @@ pub enum Part {
     Bottom,
     Display,
     Storage,
+    GpuPcb,
 }
 impl Part {
     pub fn label(self) -> &'static str {
@@ -36,6 +38,7 @@ impl Part {
             Self::Bottom => "底部风扇",
             Self::Display => "数显底座",
             Self::Storage => "存储设备",
+            Self::GpuPcb => "显卡 PCB",
         }
     }
     /// Additional translation in the exploded view.
@@ -46,7 +49,7 @@ impl Part {
             Fan => V(-83., -51., 104.),
             Psu => V(-38., 40., 34.),
             Memory => V(-37., 13., 78.),
-            Gpu => V(113., 0., 39.),
+            Gpu | GpuPcb => V(113., 0., 39.),
             Top => V(0., 79., 0.),
             Side => V(-126., 0., 0.),
             Bottom => V(-15., -54., 0.),
@@ -140,8 +143,13 @@ pub enum Zone {
     Vrm,
     Chipset,
     Memory,
+    M2_1,
+    M2_2,
+    M2_3,
+    M2_4,
 }
-pub const ZONES: usize = Zone::Memory as usize + 1;
+pub const M2_ZONES: [Zone; 4] = [Zone::M2_1, Zone::M2_2, Zone::M2_3, Zone::M2_4];
+pub const ZONES: usize = Zone::M2_4 as usize + 1;
 
 #[derive(Debug, Copy, Clone)]
 pub struct Rotor {
@@ -173,7 +181,6 @@ const WHITE: u32 = 0xe4f0fa;
 const SILVER: u32 = 0xacc2d4;
 const EDGE: u32 = 0x7794b1;
 const DARK: u32 = 0x344764;
-const PCB: u32 = 0x1a2a43;
 const BLACK: u32 = 0x101d30;
 // High byte: zero = standard surface, FF = emissive, other = panel opacity.
 const ICE: u32 = 0xff9ff5ff;
@@ -573,44 +580,6 @@ impl Mesh {
         }
         self.part = Part::Fan;
         self.fan(V(-26., -100., 23.), X, Z, (122., 24.), 0.25, Drive::Cpu);
-    }
-    fn gpu(&mut self) {
-        self.part = Part::Gpu;
-        // Measure X from the PCI_E1 centreline, Z from the edge of the card.
-        let p = |x: f32, y: f32, z: f32| V(board::PCIE_X + x, y, z + 6.);
-        self.block(PCB, p(0., -4., 0.), V(5., 320., 143.));
-        self.block(BLACK, p(17., -4., 0.), V(31., 307., 136.));
-        for i in 0..78 {
-            self.block(
-                EDGE,
-                p(19., -153. + i as f32 * 3.84, 1.),
-                V(30., 1.35, 139.),
-            );
-        }
-        for y in [-156., 149.] {
-            self.block(WHITE, p(26., y, 0.), V(55., 12., 148.));
-        }
-        // Sensor 1 is at the top of this upright model. Numbering is a
-        // visual convention; real board layouts vary by manufacturer.
-        for (i, y) in [95., -4., -103.].into_iter().enumerate() {
-            self.fan(p(44., y, -1.), Y, Z, (98., 19.), y * 0.01, Drive::Gpu(i));
-        }
-        for z in [-72., 72.] {
-            self.block(SILVER, p(46., -4., z), V(13., 303., 7.));
-            self.block(LILAC, p(44., -4., z * 1.06), V(2.1, 288., 1.));
-        }
-        for y in [-68., 66.] {
-            self.rod(WHITE, p(2., y, 73.), p(42., y + 25., 73.), 4.);
-            self.rod(LILAC, p(4., y, 77.), p(40., y + 23., 77.), 1.);
-        }
-        // Four pads on the visible edge of the memory cooling plate.
-        self.zone = Some(Zone::Vram);
-        for y in [-40., -16., 8., 32.] {
-            self.shell(SILVER, p(18., y, 73.), V(24., 20., 4.), 2.);
-            self.block(WHITE, p(18., y, 75.5), V(16., 3., 1.));
-            self.block(WHITE, p(53., y, 72.), V(2., 20., 6.));
-        }
-        self.zone = None;
     }
 }
 pub fn case() -> Mesh {

@@ -86,6 +86,8 @@ pub struct Dynamics {
     pub thermal: bool,
     /// Top left/right, side upper/lower, bottom. A splitter may feed multiple rotors.
     pub headers: [Option<String>; 5],
+    /// Physical M2_1..4 positions chosen by the owner. Never use an OS disk index.
+    pub slots: Box<[Option<DiskKey>; 4]>,
 }
 
 impl Default for Dynamics {
@@ -94,6 +96,7 @@ impl Default for Dynamics {
             spin: true,
             thermal: true,
             headers: Default::default(),
+            slots: Default::default(),
         }
     }
 }
@@ -144,6 +147,13 @@ impl Settings {
                 .any(|name| name.trim().is_empty() || invalid(name))
         {
             return Err(io::Error::other("配置中的风扇名称无效"));
+        }
+        for (i, slot) in s.dynamics.slots.iter().enumerate() {
+            if let Some(key) = slot
+                && (!key.valid() || s.dynamics.slots[..i].contains(slot))
+            {
+                return Err(io::Error::other("配置中的硬盘绑定无效或重复"));
+            }
         }
         if s.fan.is_empty() {
             s.cpu_field = CpuField::Clock;
@@ -276,9 +286,59 @@ pub struct MemoryDetail {
     pub temps_c: Vec<f32>,
 }
 
+/// The collector sends a digest of a Windows device instance, never the raw
+/// device path. HWiNFO has no such ID, so retain its exact unique group name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskKey {
+    pub name: String,
+    pub instance: Option<String>,
+}
+
+impl DiskKey {
+    pub fn label(&self) -> String {
+        match self.instance.as_deref().and_then(|id| id.get(..6)) {
+            Some(id) => format!("#{id}  {}", self.name),
+            None => self.name.clone(),
+        }
+    }
+
+    fn valid(&self) -> bool {
+        !self.name.trim().is_empty()
+            && self.name.chars().count() <= 128
+            && !self.name.chars().any(char::is_control)
+            && self
+                .instance
+                .as_ref()
+                .is_none_or(|id| id.len() == 64 && id.bytes().all(|c| c.is_ascii_hexdigit()))
+    }
+}
+
+impl Dynamics {
+    pub fn slot_for(&self, key: &DiskKey) -> Option<usize> {
+        self.slots
+            .iter()
+            .position(|placed| placed.as_ref() == Some(key))
+    }
+
+    /// The UI confirms any replacement before calling this. Moving a disk
+    /// always releases its old position, including across the two faces.
+    pub fn place_disk(&mut self, key: DiskKey, slot: Option<usize>) {
+        if !key.valid() || slot.is_some_and(|i| i >= self.slots.len()) {
+            return;
+        }
+        if let Some(i) = self.slot_for(&key) {
+            self.slots[i] = None;
+        }
+        if let Some(i) = slot {
+            self.slots[i] = Some(key);
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct DiskDetail {
     pub name: String,
+    pub key: Option<DiskKey>,
     pub temp_c: Option<f32>,
     pub size_gb: Option<f32>,
     pub load: Option<f32>,
@@ -296,6 +356,23 @@ pub struct Snapshot {
     pub board: BoardDetail,
     pub memory: MemoryDetail,
     pub disks: Vec<DiskDetail>,
+}
+
+impl Snapshot {
+    pub fn disk_index(&self, key: &DiskKey) -> Option<usize> {
+        let mut hits = self
+            .disks
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.key.as_ref() == Some(key));
+        let (index, _) = hits.next()?;
+        (hits.next().is_none() && key.valid()).then_some(index)
+    }
+
+    pub fn disk_key(&self, index: usize) -> Option<&DiskKey> {
+        let key = self.disks.get(index)?.key.as_ref()?;
+        (self.disk_index(key) == Some(index)).then_some(key)
+    }
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -394,6 +471,61 @@ mod tests {
         assert_eq!(back.fan, "CPU");
         assert_eq!(back.page(), Page::CpuFan);
         s.dynamics.headers[2] = Some("\n".into());
+        assert!(Settings::decode(&serde_json::to_vec(&s).unwrap()).is_err());
+    }
+
+    #[test]
+    fn disk_slots_are_explicit_unique_and_survive_reordering() {
+        let mut s = Settings::decode(br#"{"dynamics":{"spin":false}}"#).unwrap();
+        assert!(s.dynamics.slots.iter().all(Option::is_none));
+        let a = DiskKey {
+            name: "NVMe 1 TB".into(),
+            instance: Some("a".repeat(64)),
+        };
+        let b = DiskKey {
+            instance: Some("b".repeat(64)),
+            ..a.clone()
+        };
+        let drive = |key: DiskKey| DiskDetail {
+            name: key.name.clone(),
+            key: Some(key),
+            ..Default::default()
+        };
+        let mut live = Snapshot {
+            disks: vec![drive(a.clone()), drive(b.clone())],
+            ..Default::default()
+        };
+        assert_eq!(live.disk_key(0), Some(&a));
+        s.dynamics.place_disk(a.clone(), Some(0));
+        s.dynamics.place_disk(b.clone(), Some(3));
+        let saved = Settings::decode(&serde_json::to_vec(&s).unwrap()).unwrap();
+        assert_eq!(s, saved);
+        live.disks.reverse();
+        assert_eq!(live.disk_index(&a), Some(1));
+        assert_eq!(s.dynamics.slot_for(live.disk_key(0).unwrap()), Some(3));
+        s.dynamics.place_disk(a.clone(), Some(3));
+        assert_eq!(s.dynamics.slot_for(&b), None);
+        assert_eq!(s.dynamics.slots[0], None);
+        s.dynamics.place_disk(a.clone(), Some(4));
+        assert_eq!(s.dynamics.slot_for(&a), Some(3));
+        s.dynamics.place_disk(a.clone(), None);
+        assert!(s.dynamics.slots.iter().all(Option::is_none));
+        let ambiguous = DiskKey {
+            instance: None,
+            ..a
+        };
+        live.disks = vec![
+            drive(ambiguous.clone()),
+            drive(ambiguous.clone()),
+            DiskDetail::default(),
+        ];
+        assert!(live.disk_key(0).is_none() && live.disk_key(2).is_none());
+        live.disks.remove(0);
+        assert_eq!(live.disk_key(0), Some(&ambiguous));
+        s.dynamics.slots[0] = Some(ambiguous.clone());
+        s.dynamics.slots[2] = Some(ambiguous);
+        assert!(Settings::decode(&serde_json::to_vec(&s).unwrap()).is_err());
+        s.dynamics.slots[0].as_mut().unwrap().instance = Some("invalid".into());
         assert!(Settings::decode(&serde_json::to_vec(&s).unwrap()).is_err());
     }
 

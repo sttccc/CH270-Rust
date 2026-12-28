@@ -8,7 +8,7 @@ mod twin;
 use paint::inspector::{self, Action};
 
 use ch270::{
-    model::{CpuField, Mode, Page, PsuField, Settings, Source, Unit},
+    model::{CpuField, DiskKey, Mode, Page, PsuField, Settings, Source, Unit},
     runner::{Output, Status, Worker},
     startup::{self, Login},
     win::{elevated, instance_lock, wide},
@@ -160,6 +160,7 @@ const BUTTONS: [Button; 33] = [
 struct App {
     view: twin::View,
     disk_index: usize,
+    last_disk: Option<DiskKey>,
     panel: Panel,
     settings: Settings,
     status: Status,
@@ -240,6 +241,20 @@ impl App {
             }
             _ => return Ok(()),
         }
+        self.apply_settings(s)
+    }
+
+    fn follow_disk(&mut self) {
+        if self.view.selected == twin::Part::Storage
+            && let Some(key) = self.status.snapshot.disk_key(self.disk_index)
+            && let Some(slot) = self.settings.dynamics.slot_for(key)
+            && self.view.board_rear() != (slot == 3)
+        {
+            self.view.flip_board();
+        }
+    }
+
+    fn apply_settings(&mut self, s: Settings) -> io::Result<()> {
         if s != self.settings {
             if !self.preview {
                 s.save()?;
@@ -649,11 +664,16 @@ fn sync_scene(hwnd: HWND) {
         let was_moving = a.view.spinning();
         // Isolating the PCB hides every rotor. Avoid redrawing an idle board.
         let fans_visible = a.panel != Panel::Closed
-            || !matches!(a.view.selected, twin::Part::Board | twin::Part::Storage);
+            || !(matches!(a.view.selected, twin::Part::Board | twin::Part::Storage)
+                || a.view.pcb());
         a.view
             .synchronize(&a.settings, &a.status.snapshot, visible && fans_visible);
         a.worker.watch_storage(
-            visible && a.panel == Panel::Closed && a.view.selected == twin::Part::Storage,
+            visible
+                && a.panel == Panel::Closed
+                && (a.view.selected == twin::Part::Storage
+                    || (a.view.selected == twin::Part::Board
+                        && a.settings.dynamics.slots.iter().any(Option::is_some))),
         );
         was_moving != a.view.spinning()
     });
@@ -663,17 +683,38 @@ fn sync_scene(hwnd: HWND) {
 }
 
 fn poll(hwnd: HWND) {
-    let (redraw, fan_changed) = change_app(|a| {
+    let (redraw, fan_changed, moving) = change_app(|a| {
         let current = a.worker.status();
         let fan_changed = current.snapshot.fans != a.status.snapshot.fans;
         let redraw = current != a.status;
-        a.status = current;
-        if a.disk_index >= a.status.snapshot.disks.len() {
+        // Storage is polled on demand. Keep the last selection across empty
+        // frames and tab changes without ever using its index as a slot.
+        if !a.status.snapshot.disks.is_empty() {
+            a.last_disk = a.status.snapshot.disk_key(a.disk_index).cloned();
+        }
+        let retained = a
+            .last_disk
+            .as_ref()
+            .and_then(|k| current.snapshot.disk_index(k));
+        let first = !current.snapshot.disks.is_empty()
+            && (a.status.snapshot.disks.is_empty()
+                || (retained.is_none() && a.last_disk.is_some()));
+        if let Some(i) = retained {
+            a.disk_index = i;
+        } else if a.disk_index >= current.snapshot.disks.len() {
             a.disk_index = 0;
         }
-        (redraw, fan_changed)
+        a.status = current;
+        if first && a.panel == Panel::Closed && !a.view.dragging() {
+            a.follow_disk();
+        }
+        (redraw, fan_changed, first && a.view.animating())
     });
     sync_scene(hwnd);
+    if moving {
+        // The first drive sample may arrive after the initial flight ended.
+        schedule_motion(hwnd);
+    }
     tray::update(hwnd, false);
     unsafe {
         if fan_changed {
@@ -742,16 +783,74 @@ fn suspend_view(hwnd: HWND) {
     });
 }
 
+fn assign_disk(hwnd: HWND, slot: Option<usize>) -> io::Result<()> {
+    let Some((key, occupied)) = with_app(|a| {
+        let key = a.status.snapshot.disk_key(a.disk_index)?.clone();
+        let occupied = slot.and_then(|i| a.settings.dynamics.slots.get(i)?.clone());
+        Some((key, occupied))
+    }) else {
+        return Ok(());
+    };
+    // A modal dialog pumps messages, so do not borrow the UI state across it.
+    if let (Some(i), Some(other)) = (slot, occupied.as_ref())
+        && *other != key
+    {
+        let text = format!(
+            "M2_{} 已绑定「{}」。\n将其改为「{}」，并解除原来的绑定吗？",
+            i + 1,
+            other.label(),
+            key.label()
+        );
+        if unsafe {
+            MessageBoxW(
+                hwnd,
+                wide(&text).as_ptr(),
+                wide(TITLE).as_ptr(),
+                MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+            )
+        } != IDYES
+        {
+            return Ok(());
+        }
+    }
+    change_app(|a| {
+        if a.status.snapshot.disk_key(a.disk_index) != Some(&key)
+            || slot.and_then(|i| a.settings.dynamics.slots.get(i)?.as_ref()) != occupied.as_ref()
+        {
+            return Ok(());
+        }
+        let mut settings = a.settings.clone();
+        settings.dynamics.place_disk(key, slot);
+        a.apply_settings(settings)?;
+        a.follow_disk();
+        Ok(())
+    })
+}
+
 fn inspect_action(hwnd: HWND, action: Action) {
+    if let Action::Assign(slot) = action
+        && let Err(e) = assign_disk(hwnd, slot)
+    {
+        error(hwnd, &format!("保存硬盘位置失败，已保留原绑定。\n{e}"));
+    }
     change_app(|a| match action {
         Action::Tab(part) if a.view.selected != part => {
-            a.disk_index = 0;
             a.view.inspect(part, 0, 0);
+            a.follow_disk();
+        }
+        Action::ToggleGpu => a.view.toggle_gpu(),
+        Action::Locate(index) => {
+            a.disk_index = index;
+            if a.view.selected != twin::Part::Storage {
+                a.view.inspect(twin::Part::Storage, 0, 0);
+            }
+            a.follow_disk();
         }
         Action::FlipBoard => a.view.flip_board(),
         Action::Disk(delta) if !a.status.snapshot.disks.is_empty() => {
             let n = a.status.snapshot.disks.len() as i32;
             a.disk_index = (a.disk_index as i32 + delta).rem_euclid(n) as usize;
+            a.follow_disk();
         }
         Action::Close => {
             a.view.dismiss();
@@ -819,7 +918,14 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             WM_LBUTTONUP | WM_RBUTTONUP if with_app(|a| a.view.dragging()) => {
                 let (x, y) = pointer(hwnd, lp, false);
-                let base = change_app(|a| a.view.up(x, y));
+                let base = change_app(|a| {
+                    let before = a.view.selected;
+                    let base = a.view.up(x, y);
+                    if before != a.view.selected {
+                        a.follow_disk();
+                    }
+                    base
+                });
                 ReleaseCapture();
                 if base && msg == WM_LBUTTONUP {
                     show_panel(hwnd, Panel::Base);
@@ -1071,6 +1177,7 @@ pub fn run() -> io::Result<()> {
         let app = App {
             view,
             disk_index: 0,
+            last_disk: None,
             panel: Panel::Closed,
             worker: Worker::start(settings.clone(), preview),
             settings,

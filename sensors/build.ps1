@@ -32,5 +32,5 @@ foreach ($pkg in $packages) {
 $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $lib = Join-Path $Destination 'LibreHardwareMonitorLib.dll'
 $exe = Join-Path $Destination 'ch270-sensors.exe'
-& $csc /nologo /platform:x64 /target:exe /optimize+ "/out:$exe" "/reference:$lib" /reference:System.Web.Extensions.dll (Join-Path $PSScriptRoot 'Collector.cs')
+& $csc /nologo /platform:x64 /target:exe /optimize+ "/out:$exe" "/reference:$lib" "/reference:$Destination\DiskInfoToolkit.dll" /reference:System.Web.Extensions.dll (Join-Path $PSScriptRoot 'Collector.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Sensor helper build failed.' }

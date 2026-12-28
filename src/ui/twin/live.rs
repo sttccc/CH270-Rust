@@ -1,5 +1,5 @@
 //! Sensor-driven scene state. No controls, hardware calls, or independent sampling.
-use super::mesh::{Drive, ROTORS, Rotor, V, ZONES, Zone};
+use super::mesh::{Drive, M2_ZONES, ROTORS, Rotor, V, ZONES, Zone};
 use ch270::model::{Settings, Snapshot};
 use std::{f32::consts::TAU, time::Instant};
 
@@ -46,6 +46,14 @@ impl State {
         ] {
             self.frame.tints[zone as usize] = temp
                 .filter(|v| opts.thermal && v.is_finite())
+                .map(thermal_color);
+        }
+        for (zone, binding) in M2_ZONES.into_iter().zip(opts.slots.iter()) {
+            self.frame.tints[zone as usize] = binding
+                .as_ref()
+                .and_then(|key| snap.disk_index(key))
+                .and_then(|i| snap.disks[i].temp_c)
+                .filter(|t| opts.thermal && t.is_finite())
                 .map(thermal_color);
         }
         // Slow measured rates by 40x. The PSU has no tachometer channel.
@@ -180,7 +188,7 @@ mod tests {
         assert!(a[1] > a[0] && a[4] == a[8] && a[4] == a[0] * 0.5 && a[2] == 0.);
         assert_eq!(a[3], a[1] * 0.5);
         assert_eq!(
-            live.frame.tints,
+            live.frame.tints[..6],
             [0x00c9a7, 0xffb02e, 0xf34b40, 0x269cea, 0x00c9a7, 0xffb02e].map(Some)
         );
         live.step(t + Duration::from_secs(30));
@@ -207,6 +215,40 @@ mod tests {
         live.sync(&s, &snap, true);
         assert!(!live.moving());
         assert_eq!(live.frame.tints, [None; ZONES]);
+    }
+
+    #[test]
+    fn m2_temperatures_follow_only_a_unique_manually_placed_drive() {
+        use ch270::model::{DiskDetail, DiskKey};
+        let key = DiskKey {
+            name: "SSD 0".into(),
+            instance: None,
+        };
+        let mut state = State::default();
+        let mut settings = Settings::default();
+        let mut snap = Snapshot {
+            disks: vec![DiskDetail {
+                key: Some(key.clone()),
+                temp_c: Some(48.),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        state.sync(&settings, &snap, false);
+        assert_eq!(state.frame.tints, [None; ZONES]);
+        for (i, zone) in M2_ZONES.into_iter().enumerate() {
+            settings.dynamics.place_disk(key.clone(), Some(i));
+            state.sync(&settings, &snap, false);
+            assert_eq!(state.frame.tints[zone as usize], Some(thermal_color(48.)));
+            assert_eq!(state.frame.tints.iter().flatten().count(), 1);
+        }
+        snap.disks.push(snap.disks[0].clone());
+        state.sync(&settings, &snap, false);
+        assert_eq!(state.frame.tints, [None; ZONES]);
+        snap.disks.pop();
+        settings.dynamics.thermal = false;
+        state.sync(&settings, &snap, false);
+        assert_eq!(state.frame.tints, [None; ZONES]);
     }
 
     #[test]

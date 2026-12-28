@@ -13,6 +13,9 @@ pub(in crate::ui) enum Action {
     Tab(Part),
     Close,
     Disk(i32),
+    Assign(Option<usize>),
+    Locate(usize),
+    ToggleGpu,
     FlipBoard,
     Body,
 }
@@ -25,6 +28,15 @@ fn hit_at(part: Part, disks: usize, x: i32, y: i32) -> Option<Action> {
         Action::Close
     } else if (X..RIGHT).contains(&x) && (143..177).contains(&y) {
         Action::Tab(twin::DETAILS[((x - X) / TAB) as usize])
+    } else if part == Part::Gpu && (773..RIGHT).contains(&x) && (627..665).contains(&y) {
+        Action::ToggleGpu
+    } else if part == Part::Storage
+        && disks > 0
+        && (X..RIGHT).contains(&x)
+        && (335..371).contains(&y)
+    {
+        let index = ((x - X) / TAB) as usize;
+        Action::Assign((index < 4).then_some(index))
     } else if matches!(part, Part::Board | Part::Storage)
         && (773..RIGHT).contains(&x)
         && (627..665).contains(&y)
@@ -43,13 +55,23 @@ fn hit_at(part: Part, disks: usize, x: i32, y: i32) -> Option<Action> {
 
 pub(in crate::ui) fn hit(a: &App, x: i32, y: i32) -> Option<Action> {
     let (part, shift) = a.view.inspector_pose()?;
+    if matches!(part, Part::Board | Part::Storage)
+        && !a.view.animating()
+        && let Some(slot) = a.view.slot_at(x, y)
+        && let Some(key) = &a.settings.dynamics.slots[slot]
+        && let Some(index) = a.status.snapshot.disk_index(key)
+    {
+        return Some(Action::Locate(index));
+    }
     let action = hit_at(
         part,
         a.status.snapshot.disks.len(),
         x - shift,
         y + twin::TOP,
     )?;
-    Some(if a.view.details() {
+    let disabled =
+        matches!(action, Action::Assign(_)) && a.status.snapshot.disk_key(a.disk_index).is_none();
+    Some(if a.view.details() && !disabled {
         action
     } else {
         Action::Body
@@ -78,6 +100,77 @@ fn gib(v: Option<f32>) -> String {
 }
 
 impl Canvas {
+    pub(super) fn pcb_labels(&self, a: &App, image: &twin::Image) {
+        let s = &a.settings;
+        let snap = &a.status.snapshot;
+        let d = &snap.gpu_detail;
+        let core = snap.gpu.map(|m| m.temp_c);
+        let watts = d.package_w.or_else(|| snap.gpu.map(|g| g.watts.into()));
+        self.block(36, 80, 518, 30, 6, BACK);
+        self.text(
+            (46, 80, 356, 30),
+            "模型  ·  七彩虹 iGame RTX 5060 Ti Ultra Z OC",
+            14,
+            true,
+            TEAL,
+            DT_LEFT,
+        );
+        self.text(
+            (403, 80, 141, 30),
+            "8 GB   /   GDDR7",
+            13,
+            false,
+            SOFT,
+            DT_RIGHT,
+        );
+        // Projected contacts track the same surface in software and on D3D.
+        // Never assign board power to an individual phase or infer missing data.
+        let data = [
+            ("显存结温", temp(s, d.vram_c), clock(d.vram_mhz), d.vram_c),
+            (
+                "整卡功耗",
+                show(watts, |v| format!("{v:.1} W")),
+                "供电区".into(),
+                None,
+            ),
+            ("PCIe 总线负载", pct(d.bus_load), "金手指".into(), None),
+            (
+                "GPU 核心",
+                temp(s, core),
+                clock(snap.gpu.filter(|g| g.mhz > 0).map(|g| g.mhz.into())),
+                core,
+            ),
+        ];
+        for (i, (label, value, extra, celsius)) in data.into_iter().enumerate() {
+            let Some((u, v)) = image.pcb_pins[i] else {
+                continue;
+            };
+            let v = v + twin::TOP;
+            let x = if i % 2 == 0 { 46 } else { 330 };
+            let (y, edge, turn) = if i < 2 {
+                (127, 193, 215)
+            } else {
+                (574, 574, 552)
+            };
+            let tint = celsius
+                .filter(|_| s.dynamics.thermal)
+                .map_or(ACCENT, twin::thermal_color);
+            let stem = x + 109;
+            if (196..570).contains(&v) {
+                self.line((stem, edge), (stem, turn), TEAL);
+                self.line((stem, turn), (u, v), TEAL);
+                self.block(u - 6, v - 6, 12, 12, 6, BACK);
+                self.block(u - 4, v - 4, 8, 8, 4, tint);
+            }
+            self.block(x - 1, y - 1, 220, 68, 10, 0xc9dfdd);
+            self.block(x, y, 218, 66, 9, BACK);
+            self.block(x + 14, y + 15, 8, 8, 4, tint);
+            self.text((x + 29, y + 5, 174, 27), label, 13, true, SOFT, DT_LEFT);
+            self.text((x + 13, y + 27, 108, 34), &value, 22, true, INK, DT_LEFT);
+            self.text((x + 111, y + 29, 94, 31), &extra, 13, false, TEAL, DT_RIGHT);
+        }
+    }
+
     pub(super) fn inspector(&self, a: &App, p: Part) {
         let snap = &a.status.snapshot;
         let source = a.status.active.map_or("等待采样", Source::label);
@@ -129,13 +222,39 @@ impl Canvas {
 
         let note = match p {
             Part::Cpu => self.cpu_detail(a, snap),
-            Part::Gpu => self.gpu_detail(a, snap),
+            Part::Gpu => {
+                self.gpu_detail(a, snap);
+                ""
+            }
             Part::Board => self.board_detail(a, snap),
             Part::Memory => self.memory_detail(a, snap),
             Part::Storage => self.disk_detail(a, snap),
             _ => return,
         };
         self.block(X, 614, W, 1, 0, RULE);
+        if p == Part::Gpu {
+            let (caption, next) = if a.view.pcb() {
+                ("PCB  ·  元件位置示意", "查看整卡")
+            } else {
+                ("整卡  ·  三风扇散热", "拆开查看 PCB")
+            };
+            self.text((X, 620, 165, 25), caption, 13, true, INK, DT_LEFT);
+            self.text(
+                (X, 644, 165, 24),
+                if a.view.pcb() {
+                    "显存共用一个结温读数"
+                } else {
+                    "0 RPM 表示停转"
+                },
+                12,
+                false,
+                SOFT,
+                DT_LEFT,
+            );
+            self.block(773, 627, 142, 38, 8, TEAL);
+            self.text((773, 627, 142, 38), next, 14, true, BACK, DT_CENTER);
+            return;
+        }
         if matches!(p, Part::Board | Part::Storage) {
             let (side, button) = if a.view.board_rear() {
                 ("背面  ·  M2_4", "查看正面  M2_1–3")
@@ -218,7 +337,7 @@ impl Canvas {
         }
     }
 
-    fn gpu_detail(&self, a: &App, snap: &Snapshot) -> &'static str {
+    fn gpu_detail(&self, a: &App, snap: &Snapshot) {
         let d = &snap.gpu_detail;
         let s = &a.settings;
         self.processor(s, snap.gpu, d.package_w);
@@ -284,11 +403,6 @@ impl Canvas {
                 if n.is_some() { INK } else { DIM },
                 DT_CENTER,
             );
-        }
-        if a.status.active == Some(Source::DeepCool) {
-            "原厂服务未提供显卡转速。按 F2 切换到 PawnIO 或 HWiNFO 查看可用数据。"
-        } else {
-            "0 RPM 表示停转，横线表示缺少读数。编号按传感器排列，实物位置可能不同。"
         }
     }
 
@@ -464,20 +578,64 @@ impl Canvas {
                 self.text((x, 188, 32, 32), text, 24, true, TEAL, DT_CENTER);
             }
         }
-        self.block(X, 231, W, 60, 9, FILL);
-        self.text((X + 13, 231, W - 26, 60), &d.name, 16, true, INK, DT_LEFT);
-        self.item(312, "硬盘温度", &temp(&a.settings, d.temp_c));
-        self.item(354, "总容量", &show(d.size_gb, |n| format!("{n:.1} GB")));
-        self.item(396, "空间占用", &pct(d.load));
-        self.gauge(438, d.load);
-        self.title(472, "实时读写", if n > 1 { "←  →  切换硬盘" } else { "" });
-        for (y, label, value) in [(514, "读取", d.read_mb_s), (554, "写入", d.write_mb_s)] {
+        let key = snap.disk_key(a.disk_index);
+        let slot = key.and_then(|k| a.settings.dynamics.slot_for(k));
+        self.block(X, 229, W, 52, 9, FILL);
+        let name = if snap.disks.iter().filter(|disk| disk.name == d.name).count() > 1
+            && let Some(key) = key
+        {
+            key.label()
+        } else {
+            d.name.clone()
+        };
+        self.text((X + 12, 229, W - 24, 52), &name, 16, true, INK, DT_LEFT);
+        self.title(
+            294,
+            "安装位置",
+            if key.is_none() {
+                "无法区分物理盘"
+            } else if a.preview {
+                "预览中临时绑定"
+            } else {
+                "手动选择  ·  自动保存"
+            },
+        );
+        self.block(X, 335, W, 36, 7, FILL);
+        for (i, label) in ["M2_1", "M2_2", "M2_3", "M2_4", "未绑定"]
+            .into_iter()
+            .enumerate()
+        {
+            let x = X + TAB * i as i32;
+            let selected = key.is_some() && slot.unwrap_or(4) == i;
+            if selected {
+                self.block(x, 335, TAB, 36, 7, TEAL);
+            }
+            let tint = if key.is_none() {
+                DIM
+            } else if selected {
+                BACK
+            } else {
+                SOFT
+            };
+            self.text((x, 335, TAB, 36), label, 13, true, tint, DT_CENTER);
+            if !selected && i < 4 && a.settings.dynamics.slots[i].is_some() {
+                self.block(x + 22, 365, 18, 3, 1, ACCENT);
+            }
+        }
+        self.item(385, "硬盘温度", &temp(&a.settings, d.temp_c));
+        self.item(418, "总容量", &show(d.size_gb, |n| format!("{n:.1} GB")));
+        self.item(451, "空间占用", &pct(d.load));
+        self.gauge(486, d.load);
+        self.title(499, "实时读写", if n > 1 { "←  →  切换硬盘" } else { "" });
+        for (y, label, value) in [(535, "读取", d.read_mb_s), (568, "写入", d.write_mb_s)] {
             self.item(y, label, &show(value, |v| format!("{v:.2} MB/s")));
         }
         if a.status.active == Some(Source::DeepCool) {
-            "原厂读数未标明对应硬盘"
+            "原厂未标明磁盘，无法绑定"
+        } else if key.is_none() {
+            "无法唯一识别此硬盘"
         } else {
-            "磁盘顺序与槽位无关"
+            "下划线表示已有其他硬盘"
         }
     }
 }
@@ -498,7 +656,14 @@ mod tests {
         for p in [Part::Board, Part::Storage] {
             assert_eq!(hit_at(p, 0, 842, 645), Some(Action::FlipBoard));
         }
-        assert_eq!(hit_at(Part::Gpu, 2, 842, 645), Some(Action::Body));
+        assert_eq!(hit_at(Part::Gpu, 2, 842, 645), Some(Action::ToggleGpu));
+        for i in 0..5 {
+            assert_eq!(
+                hit_at(Part::Storage, 1, X + TAB * i + 9, 350),
+                Some(Action::Assign((i < 4).then_some(i as usize)))
+            );
+        }
+        assert_eq!(hit_at(Part::Storage, 0, X + 9, 350), Some(Action::Body));
         assert_eq!(hit_at(Part::Gpu, 1, 900, 115), Some(Action::Close));
         assert_eq!(hit_at(Part::Cpu, 1, 500, 300), None);
         assert_eq!(hit_at(Part::Empty, 1, 900, 115), None);
