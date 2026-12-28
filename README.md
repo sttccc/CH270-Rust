@@ -1,12 +1,12 @@
 # CH270 Rust
 
-**v0.5.4 · Windows 10 / 11 x64 本地测试版**　[开始使用](#开始使用) · [传感器来源](#传感器来源) · [登录启动](#登录启动) · [开发历程](#开发历程) · [English](#english)
+**v0.5.4 · Windows 10 / 11 x64 公开测试版**　[风扇布局](#风扇布局) · [开始使用](#开始使用) · [传感器来源](#传感器来源) · [登录启动](#登录启动) · [开发历程](#开发历程) · [English](#english)
 
 CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显底座控制软件。你可以让实体底座一直显示 CPU 温度和风扇转速，同时在电脑上转动 3D 机箱，点开显卡看功耗，或翻到主板背面查看硬盘温度。
 
-**v0.5.4 把[风扇布局](#风扇布局)和[底部进风视图](docs/CH270-intake.png)放在同一版。** 从主界面添加或移除机箱风扇，切换正叶、反叶和安装方向。点底扇可以透过防尘网查看扇叶。下方下载链接仍指向公开版 v0.5.3。
+**v0.5.4 新增[风扇布局](#风扇布局)和[底部进风视图](docs/CH270-intake.png)。** 逐把添加或移除风扇，切换正叶、反叶和安装方向，查看每个位置的进风与排风。点击底扇，镜头会转到机箱下方。[下载 19 秒操作演示（MP4）](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.4/CH270-v0.5.4.mp4)
 
-**[下载单文件版 ch270.exe](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.3/ch270.exe)**　·　[下载完整 ZIP](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.3/CH270-Rust-v0.5.3-Windows-x64.zip)　·　[版本说明和校验文件](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.3)
+**[下载单文件版 ch270.exe](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.4/ch270.exe)**　·　[下载完整 ZIP](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.4/CH270-Rust-v0.5.4-Windows-x64.zip)　·　[版本说明和校验文件](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.4)
 
 两种下载包含同一个程序。只想使用软件，下载 EXE 即可。ZIP 另附使用说明、演示、截图、可编辑的 GLB 模型和第三方许可。安装 **PawnIO** 或启用 **HWiNFO** 共享内存后即可独立采集，也可沿用 DeepCool 传感器服务。
 
@@ -21,7 +21,7 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 [查看静态主界面](docs/CH270.png) · [查看拆解视图](docs/CH270-exploded.png) · [反馈兼容性](https://github.com/sttccc/CH270-Rust/issues/new/choose)
 
-演示回放了实机采样，风扇绑定仅作示例。内置机箱布局固定，具体读数由当前电脑和传感器来源决定。程序只读取传感器并更新数显底座，不调节风扇、水泵或灯效。
+上方演示使用实机采样回放，风扇绑定仅作示例。你可以自定义机箱风扇布局，实际读数取决于当前电脑和传感器来源。程序读取传感器并更新数显底座，不调节风扇、水泵或灯效。
 
 > 想先试用 3D 界面，可以在下载目录打开 PowerShell，运行 `.\ch270.exe --preview`。只读预览可与旧版并行，不写底座、不保存设置。
 
@@ -179,7 +179,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 | v0.5.1 · 本地测试版 | 显卡三路转速独立联动，六个温度区域独立着色。新增五个硬件详情页、按需磁盘采集、I/O 朝下的主板和翻面查看 M.2 的功能。电源风扇默认做示意动画。 |
 | v0.5.2 · 本地测试版 | 手动绑定四个 M.2 槽位，支持翻面定位和盘温着色。新增显卡 PCB 视图，可查看核心、显存、整卡功耗和 PCIe 总线负载。 |
 | [v0.5.3 · 公开测试版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.3) | 汇总 v0.5 系列的改进。主板正面显示分区温度，点 CPU 可查看双 CCD 开盖模型，支持旋转、缩放和合盖。 |
-| v0.5.4 · 本地测试版 | 中空底座、进风网和仰视视角。新增风扇布局，支持逐把增删、正反叶与正反装、侧面三把 120 mm 或两把 140 mm，以及独立转速绑定。 |
+| [v0.5.4 · 公开测试版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.4) | 新增风扇布局。支持逐把增删、正反叶与正反装、侧面三把 120 mm 或两把 140 mm，以及独立转速绑定。点击底扇可从下方查看中空底座和进风网。 |
 
 后续先完善 v0.5.x 的硬件兼容性和交互，再规划 v0.6.0。
 
@@ -270,7 +270,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 
 ## English
 
-CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGITAL** case display (USB `3633:0016`). Inspect live temperatures in the 3D case while your physical display keeps showing the CPU or GPU page you chose. The app reads fan speeds without changing fan curves. [Download v0.5.3 for Windows x64](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.3/ch270.exe) or [preview the features](docs/CH270-tour.webp).
+CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGITAL** case display (USB `3633:0016`). Inspect live temperatures in the 3D case while your physical display keeps showing the CPU or GPU page you chose. The app reads fan speeds without changing fan curves. [Download v0.5.4 for Windows x64](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.4/ch270.exe) or [download the 19-second fan layout demo](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.4/CH270-v0.5.4.mp4).
 
 Starting with v0.4.0, drag with the left mouse button to orbit, right-drag to pan, and scroll to zoom. Click a component to inspect it, or select **拆解视图** for an exploded view. Click the display base on the model or press **F2** to open [display settings](docs/CH270-settings.png). Press **Esc** or click outside the panel to return to your original view. Changes take effect immediately in normal mode. Run `ch270.exe --preview` for a read-only session alongside an older installation. The case interior is illustrative. The included `docs/CH270.glb` is a static model.
 
