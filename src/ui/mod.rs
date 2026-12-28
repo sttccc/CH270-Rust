@@ -596,7 +596,7 @@ fn command(hwnd: HWND, id: usize) {
             change_app(|a| match id {
                 TOP_VIEW => a.view.align(twin::Angle::Top),
                 LEFT_VIEW => a.view.align(twin::Angle::Left),
-                LABELS if a.view.details() => {
+                LABELS if !a.view.can_show_labels() => {
                     a.view.dismiss();
                     a.view.hide_labels = false;
                 }

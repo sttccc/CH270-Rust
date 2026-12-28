@@ -549,6 +549,7 @@ mod tests {
         let (w, h) = (WIDTH as usize, HEIGHT as usize);
         for (angle, exploded, quick, part) in [
             (Angle::Orbit, false, false, Part::Empty),
+            (Angle::Orbit, false, false, Part::Bottom),
             (Angle::Orbit, true, false, Part::Gpu),
             (Angle::Top, false, false, Part::Psu),
             (Angle::Left, false, false, Part::Side),
@@ -567,7 +568,11 @@ mod tests {
                 exploded,
                 ..Default::default()
             };
-            if matches!(part, Part::Board | Part::Storage | Part::Gpu | Part::Cpu) && !exploded {
+            if matches!(
+                part,
+                Part::Board | Part::Storage | Part::Gpu | Part::Cpu | Part::Bottom
+            ) && !exploded
+            {
                 let mut v = crate::ui::twin::View::default();
                 v.inspect(part, 0, 0);
                 if part == Part::Cpu && quick {

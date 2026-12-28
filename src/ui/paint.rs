@@ -640,7 +640,10 @@ impl Canvas {
                             .map_or("暂无读数".into(), |n| format!("{n} RPM")),
                         None => "未绑定".into(),
                     };
-                    values.push(format!("{}  {rpm}", ["左", "右", "上", "下", "底部"][i]));
+                    values.push(format!(
+                        "{}  {rpm}",
+                        ["左", "右", "上", "下", "120 mm 进风"][i]
+                    ));
                 }
                 format!("{}    /    F3 绑定接口", values.join("    /    "))
             }
@@ -1006,7 +1009,7 @@ impl Canvas {
             "顶部  ·  右",
             "侧面  ·  上",
             "侧面  ·  下",
-            "底部",
+            "底部  ·  进风",
         ]
         .iter()
         .enumerate()

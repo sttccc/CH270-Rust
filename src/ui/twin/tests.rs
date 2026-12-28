@@ -460,6 +460,74 @@ fn geometry_is_finite_and_case_dimensions_are_in_millimetres() {
 }
 
 #[test]
+fn air_can_reach_the_bottom_fan_through_the_grille_and_base() {
+    // Project every surface below the rotor frame onto its central 90 mm square.
+    // A grille texture painted on an unbroken plinth must fail this check.
+    let mesh = mesh::case();
+    let below: Vec<_> = mesh
+        .faces
+        .iter()
+        .filter(|f| {
+            f.normal.1.abs() > 0.001 && f.vertices.iter().all(|v| v.1 < mesh::BOTTOM_FAN.1 - 12.5)
+        })
+        .collect();
+    let mut open = 0;
+    for x in -45..45 {
+        for z in -45..45 {
+            let p = mesh::BOTTOM_FAN + V(x as f32 + 0.37, 0., z as f32 + 0.22);
+            let mut blocked = false;
+            for f in &below {
+                let [a, b, c] = f.vertices;
+                if [(a, b), (b, c), (c, a)]
+                    .iter()
+                    .all(|&(u, v)| (v - u).cross(p - u).1 * f.normal.1 >= 0.)
+                {
+                    assert_eq!(f.part, Part::Bottom, "base blocks the intake at {p:?}");
+                    blocked = true;
+                }
+            }
+            open += usize::from(!blocked);
+        }
+    }
+    assert!((4500..6900).contains(&open), "{open}/8100 open samples");
+}
+
+#[test]
+fn inspecting_the_intake_shows_the_moving_rotor_through_the_filter() {
+    let mut v = View::default();
+    v.inspect(Part::Bottom, 0, 0);
+    assert!(v.camera.pitch < 0.);
+    assert!(!v.labels_visible());
+    let mesh = mesh::case();
+    let mut renderer = raster::Software::default();
+    let mut key = RenderKey {
+        camera: v.camera,
+        selected: v.selected,
+        quick: false,
+        spinning: true,
+        width: 480,
+        height: 316,
+        frame: Default::default(),
+    };
+    let still = renderer.render(&mesh, key);
+    key.frame.phases[mesh::Drive::Header(4).channel()] = 0.26;
+    let moving = renderer.render(&mesh, key);
+    let changed = still
+        .pixels
+        .iter()
+        .zip(&moving.pixels)
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(
+        changed > 100,
+        "only {changed} rotor pixels visible from below"
+    );
+    assert!(v.dismiss());
+    assert!(v.labels_visible());
+    assert_eq!(v.camera, Camera::default());
+}
+
+#[test]
 fn installed_atx_envelope_and_fan_rows_match_both_views() {
     let scene = mesh::case();
     let bounds = |part: Part| {

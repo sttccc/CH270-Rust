@@ -120,6 +120,7 @@ const FAN_120: (f32, f32) = (120., 25.);
 const FAN_Z: f32 = 41.;
 pub const TOP_FANS: [V; 2] = [V(-58., 218.5, FAN_Z), V(62., 218.5, FAN_Z)];
 pub const SIDE_FANS: [V; 2] = [V(-124., 124., FAN_Z), V(-124., -86., FAN_Z)];
+pub const BOTTOM_FAN: V = V(-19., -162., 8.);
 
 const X: V = V(1., 0., 0.);
 const Y: V = V(0., 1., 0.);
@@ -410,7 +411,21 @@ impl Mesh {
             let z = FAN_Z + dz;
             self.block(EDGE, V(-139., 2., z), V(5., 348., 6.));
             self.block(SILVER, V(0., 233., z), V(280., 4., 6.));
-            self.block(EDGE, V(-12., -176.5, 8. + dz), V(253., 4., 7.));
+            self.block(EDGE, V(0., -176.5, BOTTOM_FAN.2 + dz), V(280., 4., 7.));
+        }
+        // Slotted supports flank the filter. The downward-facing motherboard
+        // and expansion card connectors each need a separate opening.
+        for (start, end) in [(-140., BOTTOM_FAN.0 - FAN_120.0 / 2.), (84., 140.)] {
+            let width = end - start;
+            let mid = (start + end) / 2.;
+            for dz in [-55., 55.] {
+                self.block(SILVER, V(mid, -180., BOTTOM_FAN.2 + dz), V(width, 3., 10.));
+            }
+            self.block(EDGE, V(mid, -180., BOTTOM_FAN.2), V(width, 2.5, 4.));
+            for i in 0..=8 {
+                let x = start + 1.5 + (width - 3.) * i as f32 / 8.;
+                self.block(WHITE, V(x, -180., BOTTOM_FAN.2), V(3., 3., 100.));
+            }
         }
         // Support the supply from the back, leaving its intake unobstructed.
         for dx in [-70., 70.] {
@@ -467,8 +482,16 @@ impl Mesh {
     }
     fn base(&mut self) {
         self.part = Part::Display;
-        self.shell(EDGE, V(0., -201., 0.), V(291., 32., 219.), 2.);
-        self.shell(WHITE, V(0., -200., 0.), V(290., 29., 221.), 1.5);
+        // The display electronics sit on the glass side of a hollow plinth.
+        // Keep the opening below the fan clear all the way to the feet.
+        for side in [-1., 1.] {
+            self.block(WHITE, V(0., -200., side * 105.5), V(290., 30., 10.));
+            self.block(SILVER, V(side * 141., -200., 0.), V(8., 30., 201.));
+            self.block(EDGE, V(0., -215.5, side * 106.), V(290., 1., 9.));
+            self.block(EDGE, V(side * 140.5, -215.5, 0.), V(9., 1., 203.));
+            self.block(WHITE, V(0., -217.5, side * 108.5), V(296., 3., 8.));
+            self.block(WHITE, V(side * 144., -217.5, 0.), V(8., 3., 209.));
+        }
         self.shell(DARK, V(0., -200., 110.7), V(201., 23., 1.), 2.);
         self.shell(0x071921, V(0., -200., 111.4), V(199., 21., 0.8), 2.);
         for x in [-53., -11., 30., 78.] {
@@ -483,26 +506,61 @@ impl Mesh {
         ] {
             self.plane(MINT, V(x, y, 112.), X * (w * 0.5), Y * (h * 0.5));
         }
-        self.block(SILVER, V(0., -221., 0.), V(296., 8., 225.));
-        for sign in [-1., 1.] {
-            self.block(SILVER, V(sign * 125., -234., 0.), V(46., 18., 225.));
-            self.quad(
-                SILVER,
-                V(sign * 95., -225., 112.5),
-                V(sign * 102., -232., 112.5),
-                V(sign * 102., -232., -112.5),
-                V(sign * 95., -225., -112.5),
-            );
-            for z in [-112.5, 112.5] {
-                let corner = V(sign * 102., -225., z);
-                self.quad(
-                    SILVER,
-                    corner,
-                    V(sign * 95., -225., z),
-                    V(sign * 102., -232., z),
-                    corner,
-                );
+        for x in [-1., 1.] {
+            for z in [-1., 1.] {
+                let foot = V(128.5 * x, -230.5, 96.5 * z);
+                self.block(WHITE, foot, V(39., 23., 32.));
+                self.block(DARK, foot - Y * 12., V(31., 1., 24.));
+                self.arch_corner(V(109. * x, -219., 108.5 * z), X * -x, Z);
+                self.arch_corner(V(144. * x, -219., 80.5 * z), Z * -z, X);
             }
+        }
+    }
+    // Rounded inner corners of the intake slots, extruded only through the rim.
+    fn arch_corner(&mut self, corner: V, inward: V, depth: V) {
+        let d = depth * 4.;
+        let arc = |i: usize| {
+            let (s, c) = (TAU * i as f32 / 32.).sin_cos();
+            corner + inward * (8. * (1. - c)) - Y * (8. * (1. - s))
+        };
+        for i in 0..8 {
+            let (a, b) = (arc(i), arc(i + 1));
+            self.quad(SILVER, a - d, a + d, b + d, b - d);
+            for offset in [d, d * -1.] {
+                let p = corner + offset;
+                self.quad(WHITE, p, a + offset, b + offset, p);
+            }
+        }
+    }
+
+    fn bottom_filter(&mut self) {
+        // Reuse the fan centre and mounting pitch. Both renderers and the GLB
+        // see the same open cells, with no opaque backing or alpha texture.
+        let p = BOTTOM_FAN - Y * 19.;
+        let half = FAN_120.0 / 2.;
+        let opening = half - 5.;
+        for sign in [-1., 1.] {
+            self.block(SILVER, p + X * (sign * (half - 2.5)), V(5., 3., 2. * half));
+            self.block(
+                SILVER,
+                p + Z * (sign * (half - 2.5)),
+                V(2. * opening, 3., 5.),
+            );
+            for other in [-1., 1.] {
+                let mount = p + V(52.5 * sign, 0., 52.5 * other);
+                self.block(EDGE, mount + Y * 0.5, V(8., 4., 8.));
+                self.block(DARK, mount - Y * 1.8, V(4.8, 0.6, 4.8));
+                self.plane(SILVER, mount - Y * 2.11, X * 1.6, Z * 0.36);
+            }
+        }
+        for i in -12..=12 {
+            let offset = i as f32 * opening / 13.;
+            self.block(EDGE, p + X * offset + Y * 0.28, V(0.72, 0.56, 2. * opening));
+            self.block(
+                SILVER,
+                p + Z * offset - Y * 0.28,
+                V(2. * opening, 0.56, 0.72),
+            );
         }
     }
     fn psu(&mut self) {
@@ -617,7 +675,8 @@ pub fn case() -> Mesh {
         m.fan(p, Y, Z, FAN_120, p.1 * 0.02, Drive::Header(i + 2));
     }
     m.part = Part::Bottom;
-    m.fan(V(-19., -162., 8.), X, Z, FAN_120, 0.7, Drive::Header(4));
+    m.bottom_filter();
+    m.fan(BOTTOM_FAN, X, Z, FAN_120, 0.7, Drive::Header(4));
     debug_assert_eq!(m.rotors.len(), ROTORS);
     m
 }

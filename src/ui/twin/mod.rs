@@ -131,8 +131,11 @@ impl View {
     pub fn details(&self) -> bool {
         DETAILS.contains(&self.selected)
     }
+    pub fn can_show_labels(&self) -> bool {
+        !self.details() && self.selected != Part::Bottom
+    }
     pub fn labels_visible(&self) -> bool {
-        !self.hide_labels && !self.details()
+        !self.hide_labels && self.can_show_labels()
     }
     /// Release all scene resources before trimming the device. Lost devices
     /// are discarded; a healthy one can be reused on the next visible paint.

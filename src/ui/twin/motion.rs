@@ -318,13 +318,17 @@ impl View {
             Part::Fan => (V(-26., -100., 23.), 0.12, -0.52, 1.90),
             Part::Memory => (V(-28., 23., -39.), 0.05, 0.045, 1.68),
             Part::Psu => (mesh::PSU_CENTER, 0.14, 0.09, 1.42),
-            Part::Bottom => (V(-19., -162., 8.), 0.38, 0.55, 1.50),
+            // Frame the whole underside, including the feet around the intake.
+            Part::Bottom => (V(0., -207., 0.), 0.20, -1.09, 1.57),
             Part::Top => (V(2., 218.5, 41.), 0.19, 1.02, 1.32),
             Part::Side => (V(-124., 19., 41.), -1.08, 0.15, 1.32),
             Part::Case => (V::default(), 0.60, 0.27, 1.03),
             _ => return,
         };
-        let mut target = if origin.angle == Angle::Orbit || super::DETAILS.contains(&part) {
+        let mut target = if origin.angle == Angle::Orbit
+            || part == Part::Bottom
+            || super::DETAILS.contains(&part)
+        {
             Camera {
                 yaw,
                 pitch,
