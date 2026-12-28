@@ -16,6 +16,7 @@ pub enum Part {
     Side,
     Bottom,
     Display,
+    Storage,
 }
 impl Part {
     pub fn label(self) -> &'static str {
@@ -32,6 +33,7 @@ impl Part {
             Self::Side => "侧面风扇",
             Self::Bottom => "底部风扇",
             Self::Display => "数显底座",
+            Self::Storage => "存储设备",
         }
     }
     /// Additional translation in the exploded view.
@@ -48,6 +50,7 @@ impl Part {
             Bottom => V(-15., -54., 0.),
             Display => V(0., -102., 0.),
             Board => V(0., 0., -56.),
+            Storage => V(6., -38., 51.),
             _ => V::default(),
         }
     }
@@ -105,14 +108,37 @@ const X: V = V(1., 0., 0.);
 const Y: V = V(0., 1., 0.);
 const Z: V = V(0., 0., 1.);
 
-/// Each binding is a reading, not a physical fan controller. The GPU bank
-/// shares its first tachometer, but its three rotors have distinct pivots.
+/// Channels 0, 1..3 and 4..8 drive CPU, GPU and case blades respectively.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Drive {
     Cpu,
-    Gpu,
+    Gpu(usize),
     Header(usize),
 }
+
+impl Drive {
+    pub fn channel(self) -> usize {
+        match self {
+            Self::Cpu => 0,
+            Self::Gpu(i) => 1 + i,
+            Self::Header(i) => 4 + i,
+        }
+    }
+}
+
+/// Thermal regions are separate from picking IDs. A VRAM surface belongs
+/// to the same clickable and movable graphics card as the core heatsink.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Zone {
+    Cpu,
+    Gpu,
+    Vram,
+    Vrm,
+    Chipset,
+    Memory,
+}
+pub const ZONES: usize = Zone::Memory as usize + 1;
 
 #[derive(Debug, Copy, Clone)]
 pub struct Rotor {
@@ -129,6 +155,7 @@ pub struct Face {
     pub normal: V,
     pub color: u32,
     pub part: Part,
+    pub zone: Option<Zone>,
     pub rotor: Option<u8>,
 }
 #[derive(Default)]
@@ -136,6 +163,7 @@ pub struct Mesh {
     pub faces: Vec<Face>,
     pub rotors: Vec<Rotor>,
     part: Part,
+    zone: Option<Zone>,
 }
 
 const WHITE: u32 = 0xe4f0fa;
@@ -160,6 +188,12 @@ impl Mesh {
                     normal: n.unit(),
                     color: c,
                     part: self.part,
+                    zone: self.zone.or(match self.part {
+                        Part::Cpu => Some(Zone::Cpu),
+                        Part::Gpu => Some(Zone::Gpu),
+                        Part::Memory => Some(Zone::Memory),
+                        _ => None,
+                    }),
                     rotor: None,
                 })
             }
@@ -479,10 +513,24 @@ impl Mesh {
             self.block(EDGE, V(-94., y, -72.), V(34., 11., 9.));
             self.block(DARK, V(-94., y, -67.), V(30., 3., 1.));
         }
-        self.shell(DARK, V(-3., -126., -69.), V(138., 34., 16.), 4.);
+        self.zone = Some(Zone::Chipset);
+        self.shell(EDGE, V(-49., -127., -69.), V(42., 34., 16.), 4.);
+        for i in 0..6 {
+            self.block(SILVER, V(-64. + 6. * i as f32, -127., -59.), V(3., 29., 4.));
+        }
+        self.zone = None;
+        // A representative M.2 module. All detected disks share this entry.
+        self.part = Part::Storage;
+        self.shell(DARK, V(16., -126., -70.), V(80., 22., 10.), 2.);
+        for y in [-133., -126., -119.] {
+            self.block(SILVER, V(16., y, -63.), V(76., 5., 4.));
+        }
+        self.screw(V(-20., -126., -61.));
+        self.part = Part::Board;
         // VRM banks and the PCIe socket are also visible in the exploded view.
         self.block(BLACK, V(-23., -50., -75.), V(69., 69., 6.));
         self.block(SILVER, V(-23., -50., -70.), V(54., 54., 5.));
+        self.zone = Some(Zone::Vrm);
         for i in 0..8 {
             self.block(EDGE, V(24., -14. - i as f32 * 9., -69.), V(12., 7., 12.));
             self.block(
@@ -491,12 +539,9 @@ impl Mesh {
                 V(8., 11., 12.),
             );
         }
+        self.zone = None;
         self.block(SILVER, V(57., -46., -71.), V(8., 141., 15.));
         self.block(BLACK, V(57., -46., -63.), V(3., 136., 2.));
-        for i in 0..8 {
-            let x = -43. + i as f32 * 8.;
-            self.rod(0xff72b3fd, V(x, -137., -57.), V(x + 13., -115., -57.), 1.);
-        }
         self.part = Part::Memory;
         for y in [20., 4.] {
             self.block(DARK, V(-18., y, -55.), V(136., 11., 47.));
@@ -626,14 +671,16 @@ impl Mesh {
         for y in [-156., 149.] {
             self.block(WHITE, V(88., y, 0.), V(55., 12., 148.));
         }
-        for y in [-103., -4., 95.] {
+        // Sensor 1 is at the top of this upright model. Numbering is a
+        // visual convention; real board layouts vary by manufacturer.
+        for (i, y) in [95., -4., -103.].into_iter().enumerate() {
             self.fan(
                 V(106., y, -1.),
                 Y,
                 Z,
                 (98., 19.),
                 y * 0.01,
-                Some(Drive::Gpu),
+                Some(Drive::Gpu(i)),
             );
         }
         for z in [-72., 72.] {
@@ -644,6 +691,14 @@ impl Mesh {
             self.rod(WHITE, V(64., y, 73.), V(104., y + 25., 73.), 4.);
             self.rod(LILAC, V(66., y, 77.), V(102., y + 23., 77.), 1.);
         }
+        // Four pads on the visible edge of the memory cooling plate.
+        self.zone = Some(Zone::Vram);
+        for y in [-40., -16., 8., 32.] {
+            self.shell(SILVER, V(80., y, 73.), V(24., 20., 4.), 2.);
+            self.block(WHITE, V(80., y, 75.5), V(16., 3., 1.));
+            self.block(WHITE, V(115., y, 72.), V(2., 20., 6.));
+        }
+        self.zone = None;
     }
 }
 pub fn case() -> Mesh {

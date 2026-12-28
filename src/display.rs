@@ -232,7 +232,7 @@ mod tests {
                 mhz: 2670,
             }),
             fans: [("CPU".to_string(), 1117)].into(),
-            gpu_rpm: None,
+            ..Default::default()
         }
     }
     #[test]

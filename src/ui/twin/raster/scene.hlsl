@@ -9,9 +9,9 @@ cbuffer Camera : register(b0) {
     float4 canvas;     // raster size, samples per axis, selected part
     float4 mode;       // perspective, part separation, ground opacity, dragging
     float4 viewport;   // logical size, zoom, highlight strength
-    float4 delta[12];
+    float4 delta[13];
     Spin spins[9];
-    float4 tints[2];
+    float4 tints[6];
 };
 
 struct Vertex {
@@ -20,6 +20,7 @@ struct Vertex {
     uint color : COLOR;
     uint part : PART;
     uint rotor : ROTOR;
+    uint zone : ZONE;
 };
 struct Fragment {
     float4 position : SV_Position;
@@ -60,9 +61,9 @@ Fragment geometry(Vertex v) {
         rgb = min(255, rgb * (0.48 + 0.87 * key + 0.17 * side + float3(0.028, 0.046, 0.052))
                     + rim * rim * rim * float3(22, 28, 31));
     }
-    float4 tint = v.part == 4 ? tints[0] : (v.part == 5 ? tints[1] : 0.0);
+    float4 tint = v.zone ? tints[v.zone - 1] : 0.0;
     if (tint.w && !a) {
-        float amount = 22 + rgb.g * (68.0 / 255) + (v.part == (uint)canvas.w ? 35 * viewport.w : 0);
+        float amount = (v.zone >= 3 ? 78 : 22) + rgb.g * (68.0 / 255) + (v.part == (uint)canvas.w ? 35 * viewport.w : 0);
         rgb = lerp(rgb, tint.rgb, amount / 256);
     }
     else if (v.part == (uint)canvas.w) rgb = lerp(rgb, float3(0, 212, 180), viewport.w * 100.0 / 256);

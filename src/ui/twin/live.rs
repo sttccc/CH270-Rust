@@ -1,5 +1,5 @@
 //! Sensor-driven scene state. No controls, hardware calls, or independent sampling.
-use super::mesh::{Drive, ROTORS, Rotor, V};
+use super::mesh::{Drive, ROTORS, Rotor, V, ZONES, Zone};
 use ch270::model::{Settings, Snapshot};
 use std::{f32::consts::TAU, time::Instant};
 
@@ -17,34 +17,47 @@ pub(in crate::ui) fn thermal_color(c: f32) -> u32 {
     channel(16) << 16 | channel(8) << 8 | channel(0)
 }
 
-// Seven independent input speeds. The three modeled GPU fans use the same input.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(in crate::ui::twin) struct Frame {
-    pub phases: [f32; 7],
-    pub tints: [Option<u32>; 2],
+    pub phases: [f32; ROTORS],
+    pub tints: [Option<u32>; ZONES],
 }
 
 #[derive(Default)]
 pub(super) struct State {
     pub frame: Frame,
-    rpm: [u16; 7],
+    rpm: [u16; ROTORS],
     last: Option<Instant>,
 }
 
 impl State {
     pub fn sync(&mut self, settings: &Settings, snap: &Snapshot, enabled: bool) {
         let opts = &settings.dynamics;
-        self.frame.tints = [snap.cpu, snap.gpu].map(|m| {
-            m.filter(|v| opts.thermal && v.temp_c.is_finite())
-                .map(|v| thermal_color(v.temp_c))
-        });
+        for (zone, temp) in [
+            (Zone::Cpu, snap.cpu.map(|m| m.temp_c)),
+            (Zone::Gpu, snap.gpu.map(|m| m.temp_c)),
+            (Zone::Vram, snap.gpu.and(snap.gpu_detail.vram_c)),
+            (Zone::Vrm, snap.board.vrm_c),
+            (Zone::Chipset, snap.board.chipset_c),
+            (
+                Zone::Memory,
+                snap.memory.temps_c.iter().copied().reduce(f32::max),
+            ),
+        ] {
+            self.frame.tints[zone as usize] = temp
+                .filter(|v| opts.thermal && v.is_finite())
+                .map(thermal_color);
+        }
         let tach = |v: Option<u16>| v.filter(|rpm| *rpm < 10_000).unwrap_or_default();
         self.rpm.fill(0);
         if opts.spin && enabled {
-            self.rpm[0] = tach(snap.fans.get(&settings.fan).copied());
-            self.rpm[1] = tach(snap.gpu.and(snap.gpu_rpm));
-            for (slot, header) in self.rpm[2..].iter_mut().zip(&opts.headers) {
-                *slot = tach(header.as_ref().and_then(|key| snap.fans.get(key)).copied());
+            self.rpm[Drive::Cpu.channel()] = tach(snap.fans.get(&settings.fan).copied());
+            for (i, rpm) in snap.gpu_detail.rpm.into_iter().enumerate() {
+                self.rpm[Drive::Gpu(i).channel()] = tach(snap.gpu.and(rpm));
+            }
+            for (i, header) in opts.headers.iter().enumerate() {
+                self.rpm[Drive::Header(i).channel()] =
+                    tach(header.as_ref().and_then(|key| snap.fans.get(key)).copied());
             }
         }
         if self.moving() {
@@ -93,11 +106,7 @@ impl Frame {
     pub fn spins(self, rotors: &[Rotor]) -> [Spin; ROTORS] {
         let mut spins = [Spin::default(); ROTORS];
         for (slot, rotor) in spins.iter_mut().zip(rotors) {
-            let channel = match rotor.drive {
-                Drive::Cpu => 0,
-                Drive::Gpu => 1,
-                Drive::Header(i) => 2 + i,
-            };
+            let channel = rotor.drive.channel();
             let (sin, cos) = self.phases[channel].sin_cos();
             let V(x, y, z) = rotor.center;
             let V(a, b, c) = rotor.axis;
@@ -141,32 +150,41 @@ mod tests {
                 temp_c: 70.,
                 ..Default::default()
             }),
-            gpu_rpm: Some(0),
             fans: [("CPU".into(), 1200), ("System 4".into(), 600)].into(),
+            ..Default::default()
         };
         let mut live = State::default();
         live.sync(&s, &snap, true);
-        assert_eq!(live.rpm, [1200, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(live.rpm, [1200, 0, 0, 0, 0, 0, 0, 0, 0]);
         s.dynamics.headers[0] = Some("System 4".into());
         s.dynamics.headers[4] = Some("System 4".into());
-        snap.gpu_rpm = Some(1500);
+        snap.gpu_detail.rpm = [Some(1500), Some(0), Some(750)];
+        snap.gpu_detail.vram_c = Some(90.);
+        snap.board.vrm_c = Some(30.);
+        snap.board.chipset_c = Some(50.);
+        snap.memory.temps_c = vec![30., 70.];
         live.sync(&s, &snap, true);
         let t = live.last.unwrap();
         live.step(t + Duration::from_millis(30));
         let a = live.frame.phases;
         assert!((a[0] - TAU * 0.015).abs() < 1e-6);
-        assert!(a[1] > a[0] && a[2] == a[6] && a[2] == a[0] * 0.5 && a[3] == 0.);
-        assert_eq!(live.frame.tints, [Some(0x00c9a7), Some(0xffb02e)]);
+        assert!(a[1] > a[0] && a[4] == a[8] && a[4] == a[0] * 0.5 && a[2] == 0.);
+        assert_eq!(a[3], a[1] * 0.5);
+        assert_eq!(
+            live.frame.tints,
+            [0x00c9a7, 0xffb02e, 0xf34b40, 0x269cea, 0x00c9a7, 0xffb02e].map(Some)
+        );
         live.step(t + Duration::from_secs(30));
         assert_eq!(a, live.frame.phases);
-        snap.gpu_rpm = Some(0);
+        snap.gpu_detail.rpm = [None, Some(800), Some(0)];
         snap.fans.remove("CPU");
         live.sync(&s, &snap, true);
         live.step(t + Duration::from_millis(30030));
         assert_eq!(a[..2], live.frame.phases[..2]);
         assert!(live.frame.phases[2] > a[2]);
+        assert_eq!(live.frame.phases[3], a[3]);
         live.sync(&s, &Snapshot::default(), true);
-        assert_eq!(live.frame.tints, [None, None]);
+        assert_eq!(live.frame.tints, [None; ZONES]);
         assert!(!live.moving());
         live.sync(&s, &snap, false);
         assert!(!live.moving());
@@ -175,7 +193,7 @@ mod tests {
         s.dynamics.spin = false;
         live.sync(&s, &snap, true);
         assert!(!live.moving());
-        assert_eq!(live.frame.tints, [None, None]);
+        assert_eq!(live.frame.tints, [None; ZONES]);
     }
 
     #[test]
@@ -183,7 +201,7 @@ mod tests {
         let m = super::super::mesh::case();
         assert_eq!(m.rotors.len(), ROTORS);
         let spins = Frame {
-            phases: [1.3; 7],
+            phases: [1.3; ROTORS],
             ..Default::default()
         }
         .spins(&m.rotors);

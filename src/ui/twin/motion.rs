@@ -75,6 +75,7 @@ impl Flight {
             ),
             exploded: b.exploded,
             lens: Some(l.interpolate(r, t)),
+            clearance: mix(a.clearance, b.clearance, t),
             emphasis,
         };
         (camera, part)
@@ -159,6 +160,17 @@ impl View {
             .filter(|f| f.old != f.next)
             .map(|f| (f.old, f.progress))
     }
+    /// Slide on open/close, keeping the tabs in place across devices.
+    pub fn inspector_pose(&self) -> Option<(Part, i32)> {
+        let (previous, t) = self.detail_slide().unwrap_or((Part::Empty, 1.));
+        let (part, hidden) = match (super::DETAILS.contains(&previous), self.details()) {
+            (false, false) => return None,
+            (false, true) => (self.selected, 1. - t),
+            (true, false) => (previous, t),
+            (true, true) => (self.selected, 0.),
+        };
+        Some((part, (384. * hidden).round() as i32))
+    }
     pub fn dismiss(&mut self) -> bool {
         if self.selected == Part::Empty {
             return false;
@@ -168,7 +180,7 @@ impl View {
         true
     }
 
-    pub(super) fn inspect(&mut self, part: Part, x: i32, y: i32) {
+    pub fn inspect(&mut self, part: Part, x: i32, y: i32) {
         if part == self.selected || part == Part::Empty {
             self.dismiss();
             return;
@@ -178,9 +190,10 @@ impl View {
         // Keep the plan/elevation orientation when inspecting a dimension.
         let (mut pin, yaw, pitch, zoom) = match part {
             Part::Cpu => (V(-26., -50., 70.), 0.17, 0.08, 1.55),
-            Part::Gpu => (V(100., -4., 0.), 1.14, 0.10, 1.35),
+            Part::Gpu => (V(100., -4., 0.), 1.00, 0.10, 1.35),
             Part::Fan => (V(-26., -100., 23.), 0.12, -0.52, 1.90),
-            Part::Board => (V(-5., -60., -81.), -0.47, 0.22, 1.36),
+            Part::Board => (V(-5., -60., -81.), 0.15, 0.14, 1.85),
+            Part::Storage => (V(16., -126., -62.), 0.23, 0.30, 2.12),
             Part::Memory => (V(-18., 12., -27.), 0.05, 0.045, 1.68),
             Part::Psu => (mesh::PSU_CENTER, 0.14, 0.09, 1.42),
             Part::Bottom => (V(-19., -162., 8.), 0.38, 0.55, 1.50),
@@ -189,12 +202,17 @@ impl View {
             Part::Case => (V::default(), 0.60, 0.27, 1.03),
             _ => return,
         };
-        let mut target = if origin.angle == Angle::Orbit {
+        let mut target = if origin.angle == Angle::Orbit || super::DETAILS.contains(&part) {
             Camera {
                 yaw,
                 pitch,
                 zoom,
                 exploded: origin.exploded,
+                clearance: if matches!(part, Part::Board | Part::Storage) {
+                    1.
+                } else {
+                    0.
+                },
                 ..Default::default()
             }
         } else {
@@ -212,6 +230,9 @@ impl View {
             }
         };
         target.offset = raster::focus_offset(target, part, pin);
+        if super::DETAILS.contains(&part) {
+            target.offset.0 = (target.offset.0 - 180.).max(-310.);
+        }
         self.goto(target, part, 380);
     }
 
@@ -283,6 +304,29 @@ mod tests {
     fn step(view: &mut View, ms: u64) {
         let start = view.flight.as_ref().unwrap().start;
         view.advance(start + Duration::from_millis(ms));
+    }
+
+    #[test]
+    fn inspection_slide_preserves_plan_and_restores_clearance() {
+        let mut v = View::default();
+        v.align(Angle::Top);
+        let original = v.camera;
+        v.enable_motion(true);
+        v.inspect(Part::Board, 0, 0);
+        step(&mut v, 190);
+        assert_eq!(v.inspector_pose(), Some((Part::Board, 192)));
+        step(&mut v, 380);
+        assert_eq!(v.camera.clearance, 1.);
+        v.inspect(Part::Storage, 0, 0);
+        step(&mut v, 190);
+        assert_eq!(v.inspector_pose(), Some((Part::Storage, 0)));
+        step(&mut v, 380);
+        v.dismiss();
+        step(&mut v, 140);
+        assert!(v.inspector_pose().unwrap().1 > 0);
+        step(&mut v, 345);
+        assert_eq!(v.inspector_pose(), None);
+        assert_eq!(v.camera, original);
     }
 
     #[test]

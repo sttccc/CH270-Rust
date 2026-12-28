@@ -232,13 +232,70 @@ impl Metrics {
     }
 }
 
+/// Optional inspection data never participates in choosing a USB display page.
+/// All temperatures are Celsius regardless of the user's display unit.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct CpuDetail {
+    pub name: String,
+    pub ccd_c: [Option<f32>; 2],
+    pub package_w: Option<f32>,
+    pub cores: Vec<(u16, u16)>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct GpuDetail {
+    pub name: String,
+    /// Sensor order, independent of which headers actually report a value.
+    pub rpm: [Option<u16>; 3],
+    pub hotspot_c: Option<f32>,
+    pub vram_c: Option<f32>,
+    pub vram_mhz: Option<u32>,
+    pub vram_load: Option<f32>,
+    pub used_mib: Option<f32>,
+    pub total_mib: Option<f32>,
+    pub package_w: Option<f32>,
+    pub controller_load: Option<f32>,
+    pub video_load: Option<f32>,
+    pub bus_load: Option<f32>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct BoardDetail {
+    pub name: String,
+    pub system_c: Option<f32>,
+    pub vrm_c: Option<f32>,
+    pub chipset_c: Option<f32>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct MemoryDetail {
+    pub clock_mhz: Option<u32>,
+    pub used_gib: Option<f32>,
+    pub available_gib: Option<f32>,
+    pub load: Option<f32>,
+    pub temps_c: Vec<f32>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct DiskDetail {
+    pub name: String,
+    pub temp_c: Option<f32>,
+    pub size_gb: Option<f32>,
+    pub load: Option<f32>,
+    pub read_mb_s: Option<f32>,
+    pub write_mb_s: Option<f32>,
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Snapshot {
     pub cpu: Option<Metrics>,
     pub gpu: Option<Metrics>,
-    /// First tachometer of the selected GPU. Never include this in the CPU fan picker.
-    pub gpu_rpm: Option<u16>,
     pub fans: BTreeMap<String, u16>,
+    pub cpu_detail: CpuDetail,
+    pub gpu_detail: GpuDetail,
+    pub board: BoardDetail,
+    pub memory: MemoryDetail,
+    pub disks: Vec<DiskDetail>,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]

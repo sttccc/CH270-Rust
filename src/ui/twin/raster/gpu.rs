@@ -1,7 +1,7 @@
 //! Hardware Direct3D 11 scene. The native window composites GDI labels over a
 //! cached DIB. Blade angles and temperature colors update the constant buffer.
 use super::{Camera, DIST, HEIGHT, Image, Mesh, Part, Projection, V, WIDTH, finish, live, samples};
-use ch270::chassis::{ROTORS, Rotor};
+use ch270::chassis::{ROTORS, Rotor, ZONES};
 use windows::{
     Win32::{
         Foundation::{E_FAIL, HMODULE},
@@ -10,7 +10,7 @@ use windows::{
     core::{Error, Result, s},
 };
 
-const PARTS: [Part; 12] = [
+const PARTS: [Part; 13] = [
     Part::Empty,
     Part::Case,
     Part::Board,
@@ -23,6 +23,7 @@ const PARTS: [Part; 12] = [
     Part::Side,
     Part::Bottom,
     Part::Display,
+    Part::Storage,
 ];
 
 fn create<T>(f: impl FnOnce(*mut Option<T>) -> Result<()>) -> Result<T> {
@@ -38,6 +39,7 @@ struct Vertex {
     color: u32,
     part: u32,
     rotor: u32,
+    zone: u32,
 }
 
 // Matches the float4 registers of Camera in scene.hlsl.
@@ -50,7 +52,7 @@ struct Uniforms {
     viewport: [f32; 4],
     shifts: [[f32; 4]; PARTS.len()],
     spins: [live::Spin; ROTORS],
-    tints: [[f32; 4]; 2],
+    tints: [[f32; 4]; ZONES],
 }
 
 struct Targets {
@@ -250,6 +252,7 @@ impl Renderer {
                         color: face.color,
                         part: face.part as u32,
                         rotor: face.rotor.map_or(0, |i| u32::from(i) + 1),
+                        zone: face.zone.map_or(0, |z| z as u32 + 1),
                     });
                 }
             }
@@ -296,6 +299,7 @@ impl Renderer {
             attr(s!("COLOR"), DXGI_FORMAT_R32_UINT, 24),
             attr(s!("PART"), DXGI_FORMAT_R32_UINT, 28),
             attr(s!("ROTOR"), DXGI_FORMAT_R32_UINT, 32),
+            attr(s!("ZONE"), DXGI_FORMAT_R32_UINT, 36),
         ];
         let geometry_code = include_bytes!(concat!(env!("OUT_DIR"), "/geometry.cso"));
         let vertex =
@@ -390,7 +394,7 @@ impl Renderer {
             canvas: [w as f32, h as f32, ss as f32, focus as u8 as f32],
             mode: [
                 proj.perspective,
-                proj.spread,
+                proj.spread.max(proj.clearance),
                 super::lens(cam).floor,
                 quick as u8 as f32,
             ],
@@ -511,9 +515,10 @@ mod tests {
 
     #[test]
     fn vertex_and_shader_layout_match() {
-        assert_eq!(size_of::<Vertex>(), 36);
+        assert_eq!(size_of::<Vertex>(), 40);
         assert_eq!(ROTORS, 9);
-        assert_eq!(size_of::<Uniforms>(), (19 + 9 * 2 + 2) * 16);
+        assert_eq!(ZONES, 6);
+        assert_eq!(size_of::<Uniforms>(), (20 + 9 * 2 + 6) * 16);
         for (i, part) in PARTS.iter().enumerate() {
             assert_eq!(*part as usize, i);
         }
@@ -534,12 +539,20 @@ mod tests {
             (Angle::Left, false, false, Part::Side),
             (Angle::Orbit, false, true, Part::Empty),
             (Angle::Orbit, false, false, Part::Cpu),
+            (Angle::Orbit, false, false, Part::Board),
+            (Angle::Orbit, false, false, Part::Storage),
+            (Angle::Orbit, false, false, Part::Gpu),
         ] {
             let mut camera = Camera {
                 angle,
                 exploded,
                 ..Default::default()
             };
+            if matches!(part, Part::Board | Part::Storage | Part::Gpu) && !exploded {
+                let mut v = crate::ui::twin::View::default();
+                v.inspect(part, 0, 0);
+                camera = v.camera;
+            }
             if part == Part::Cpu {
                 camera.pitch = 0.68;
                 camera.emphasis = 0.55;
@@ -554,8 +567,8 @@ mod tests {
                 live::Frame::default()
             } else {
                 live::Frame {
-                    phases: [0.28, 1.45, 2.8, 0.52, 2., 0.1, 3.1],
-                    tints: [Some(0xf34b40), Some(0x00c9a7)],
+                    phases: [0.28, 1.45, 0., 0.76, 2.8, 0.52, 2., 0.1, 3.1],
+                    tints: [0xf34b40, 0x00c9a7, 0xffb02e, 0x269cea, 0x00c9a7, 0xffb02e].map(Some),
                 }
             };
             let mut gpu = renderer.render(camera, part, w, h, quick, frame)?;

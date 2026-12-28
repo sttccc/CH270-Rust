@@ -113,13 +113,21 @@ fn decode(b: &[u8], now: u64) -> io::Result<Snapshot> {
             "Cpu"
         } else if prefix.starts_with("GPU [#") || prefix == "GPU" {
             "Gpu"
+        } else if name.starts_with("S.M.A.R.T.: ") || name.starts_with("Drive: ") {
+            "Storage"
+        } else if name.starts_with("DIMM ") || name == "Memory" {
+            "Memory"
         } else {
             "Motherboard"
         };
-        let key = if kind == "Motherboard" {
-            format!("mb{i}")
-        } else {
-            prefix.to_string()
+        let key = match kind {
+            "Motherboard" | "Memory" => format!("device{i}"),
+            // Require an exact drive name including any physical drive suffix.
+            "Storage" => format!(
+                "disk/{}",
+                name.split_once(": ").map_or(name.as_str(), |(_, s)| s)
+            ),
+            _ => prefix.to_string(),
         };
         let index = *indices.entry(key).or_insert_with(|| {
             devices.push(Device {
@@ -144,16 +152,53 @@ fn decode(b: &[u8], now: u64) -> io::Result<Snapshot> {
             5 => "Power",
             6 => "Clock",
             7 => "Load",
+            8 => "Other",
             _ => continue,
         };
-        if device.kind == "Motherboard" && kind != "Fan" {
-            continue;
-        }
         // The original English fields are stable even when the user has renamed
         // sensors in a localized UI. Value is the first double, not min/max/avg.
         let label = string(&row[12..140]);
         let unit = string(&row[268..284]).to_ascii_lowercase();
         let value = f64::from_le_bytes(row[284..292].try_into().unwrap());
+        // System RAM statistics can be in the system group. Normalize those
+        // exact labels only (virtual/committed memory has a different meaning).
+        if matches!(device.kind.as_str(), "Motherboard" | "Memory") && value.is_finite() {
+            let ram = match (label.as_str(), unit.as_str()) {
+                ("Physical Memory Used", "mb") => Some(("Data", "Memory Used", value / 1024.)),
+                ("Physical Memory Available", "mb") => {
+                    Some(("Data", "Memory Available", value / 1024.))
+                }
+                ("Physical Memory Load", "%") => Some(("Load", "Memory", value)),
+                _ => None,
+            };
+            if let Some((k, n, v)) = ram {
+                device.readings.push((k.into(), n.into(), v));
+                continue;
+            }
+        }
+        if device.kind == "Motherboard" && !matches!(kind, "Temperature" | "Fan") {
+            continue;
+        }
+        if device.kind == "Storage"
+            && matches!(label.as_str(), "Read Rate" | "Write Rate")
+            && unit == "mb/s"
+            && value.is_finite()
+        {
+            device
+                .readings
+                .push(("Throughput".into(), label, value * 1_000_000.));
+            continue;
+        }
+        if device.kind == "Gpu"
+            && label == "GPU Memory Allocated"
+            && unit == "mb"
+            && value.is_finite()
+        {
+            device
+                .readings
+                .push(("SmallData".into(), "GPU Memory Used".into(), value));
+            continue;
+        }
         let value = match (kind, unit.as_str()) {
             ("Temperature", u) if u.ends_with('f') => (value - 32.0) / 1.8,
             ("Temperature", u) if u.ends_with('c') => value,
@@ -269,6 +314,9 @@ mod tests {
             "CPU [#0]: Ryzen 9: Enhanced",
             "MSI B850",
             "GPU [#0]: NVIDIA RTX",
+            "S.M.A.R.T.: SSD 0",
+            "Drive: SSD 0",
+            "DIMM [#1]",
         ];
         let rows = [
             (0, 7, "Total CPU Usage", "%", 2f64),
@@ -282,6 +330,18 @@ mod tests {
             (3, 7, "GPU Core Load", "%", 3.),
             (3, 3, "GPU Fan duty", "%", 42.),
             (3, 3, "GPU Fan", "RPM", 1275.),
+            (3, 3, "GPU Fan #3", "RPM", 0.),
+            (3, 1, "GPU Memory Junction Temperature", "°F", 140.),
+            (3, 6, "GPU Memory Clock", "MHz", 14_001.),
+            (3, 8, "GPU Memory Allocated", "MB", 2012.),
+            (2, 1, "VR MOS", "°C", 34.5),
+            (2, 1, "Chipset", "°C", 38.),
+            (2, 8, "Physical Memory Used", "MB", 14336.),
+            (2, 8, "Physical Memory Available", "MB", 18432.),
+            (2, 7, "Physical Memory Load", "%", 43.75),
+            (4, 1, "Drive Temperature", "°C", 47.),
+            (5, 8, "Read Rate", "MB/s", 4.5),
+            (6, 1, "SPD Hub Temperature", "°C", 35.),
         ];
         let start = 48 + 392 * groups.len();
         let mut b = vec![0u8; start + 460 * rows.len()];
@@ -330,7 +390,7 @@ mod tests {
         let recovered = decode(&b, 1002).unwrap();
         assert_eq!(recovered.cpu.unwrap().watts, 36);
         assert!(recovered.gpu.is_none());
-        assert_eq!(recovered.gpu_rpm, None);
+        assert_eq!(recovered.gpu_detail.rpm, [None; 3]);
     }
     #[test]
     fn decodes_extended_records_and_combines_cpu_groups() {
@@ -342,7 +402,19 @@ mod tests {
         );
         assert_eq!(s.fans["CPU"], 1105);
         assert_eq!(s.gpu.unwrap().mhz, 2670);
-        assert_eq!(s.gpu_rpm, Some(1275));
+        assert_eq!(s.gpu_detail.rpm, [Some(1275), None, Some(0)]);
+        assert_eq!(s.gpu_detail.vram_c, Some(60.));
+        assert_eq!(s.gpu_detail.vram_mhz, Some(14_001));
+        assert_eq!(s.gpu_detail.used_mib, Some(2012.));
+        assert_eq!(s.board.vrm_c, Some(34.5));
+        assert_eq!(s.board.chipset_c, Some(38.));
+        assert_eq!(s.memory.used_gib, Some(14.));
+        assert_eq!(s.memory.available_gib, Some(18.));
+        assert_eq!(s.memory.load, Some(43.75));
+        assert_eq!(s.memory.temps_c, vec![35.]);
+        assert_eq!(s.disks.len(), 1);
+        assert_eq!(s.disks[0].temp_c, Some(47.));
+        assert_eq!(s.disks[0].read_mb_s, Some(4.5));
         assert!(!s.fans.contains_key("GPU Fan"));
     }
     #[test]
@@ -391,7 +463,7 @@ mod tests {
             (32, 45),
             (36, 315),
             (40, 99999),
-            (48 + 392 * 4 + 4, 4),
+            (u32_at(&b, 32) + 4, u32_at(&b, 28)),
         ] {
             let mut bad = b.clone();
             word(&mut bad, at, n);

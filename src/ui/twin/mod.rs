@@ -17,6 +17,13 @@ use std::time::Instant;
 pub(super) const WIDTH: i32 = 960;
 pub(super) const TOP: i32 = 68;
 pub(super) const HEIGHT: i32 = 632;
+pub(super) const DETAILS: [Part; 5] = [
+    Part::Cpu,
+    Part::Gpu,
+    Part::Board,
+    Part::Memory,
+    Part::Storage,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum Angle {
@@ -36,6 +43,7 @@ struct Camera {
     offset: (f32, f32),
     lens: Option<motion::Lens>,
     emphasis: f32,
+    clearance: f32,
 }
 impl Default for Camera {
     fn default() -> Self {
@@ -48,6 +56,7 @@ impl Default for Camera {
             offset: (0., 0.),
             lens: None,
             emphasis: 1.,
+            clearance: 0.,
         }
     }
 }
@@ -110,8 +119,14 @@ impl View {
     pub fn motion_allowed(&self) -> bool {
         self.animations
     }
-    pub fn fan_phase(&self, gpu: bool) -> f32 {
-        self.live.frame.phases[usize::from(gpu)]
+    pub fn fan_phase(&self, drive: mesh::Drive) -> f32 {
+        self.live.frame.phases[drive.channel()]
+    }
+    pub fn details(&self) -> bool {
+        DETAILS.contains(&self.selected)
+    }
+    pub fn labels_visible(&self) -> bool {
+        !self.hide_labels && !self.details()
     }
     /// Release all scene resources before trimming the device. Lost devices
     /// are discarded; a healthy one can be reused on the next visible paint.
@@ -141,7 +156,15 @@ impl View {
             ..Camera::default()
         };
         self.overview = None;
-        self.goto(target, self.selected, 420);
+        self.goto(
+            target,
+            if self.details() {
+                Part::Empty
+            } else {
+                self.selected
+            },
+            420,
+        );
         self.cancel();
     }
     pub fn exploded(&self) -> bool {
@@ -153,12 +176,13 @@ impl View {
             exploded: !self.camera.exploded,
             zoom: 1.,
             offset: (0., 0.),
+            clearance: 0.,
             ..self.camera
         };
         self.overview = None;
         self.goto(
             target,
-            if self.selected == Part::Case {
+            if self.selected == Part::Case || self.details() {
                 Part::Empty
             } else {
                 self.selected
@@ -223,7 +247,7 @@ impl View {
         let k = zoom / c.zoom;
         let center = (WIDTH as f32 * 0.5, HEIGHT as f32 * CENTER_Y);
         c.offset = if zoom <= 1.001 {
-            (0., 0.)
+            (if self.details() { -180. } else { 0. }, 0.)
         } else {
             (
                 (c.offset.0 * k + (x as f32 - center.0) * (1. - k)).clamp(-310., 310.),
@@ -242,7 +266,7 @@ impl View {
         self.last_move = None;
     }
     pub fn pick(&self, x: i32, y: i32) -> Part {
-        self.cache.borrow().image.pick(x, y, !self.hide_labels)
+        self.cache.borrow().image.pick(x, y, self.labels_visible())
     }
     /// Return the new hover state when the cursor crosses the base outline.
     pub fn hover(&mut self, cursor: Option<(i32, i32)>) -> Option<bool> {

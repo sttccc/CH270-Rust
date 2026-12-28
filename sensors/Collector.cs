@@ -1,5 +1,5 @@
 // Small process boundary for the .NET Framework build of LibreHardwareMonitor.
-// Stdin accepts only "read" or EOF. stdout has one UTF-8 JSON object per reply.
+// Stdin accepts "read", "read+storage" or EOF. One JSON object per reply.
 using System;
 using System.Collections.Generic;
 using System.Security.Principal;
@@ -26,6 +26,9 @@ internal static class Collector
                     case SensorType.Load:
                     case SensorType.Clock:
                     case SensorType.Fan:
+                    case SensorType.Data:
+                    case SensorType.SmallData:
+                    case SensorType.Throughput:
                         float? value = s.Value;
                         if (value.HasValue && !float.IsNaN(value.Value) && !float.IsInfinity(value.Value))
                             rows.Add(new object[] { s.SensorType.ToString(), s.Name, value.Value });
@@ -51,7 +54,8 @@ internal static class Collector
         var pc = new Computer();
         try
         {
-            if (Console.ReadLine() != "read") return 0;
+            string command = Console.ReadLine();
+            if (command != "read" && command != "read+storage") return 0;
             if (!PawnIo.IsInstalled)
             {
                 Console.WriteLine(json.Serialize(new { admin, error = "missing" }));
@@ -63,6 +67,7 @@ internal static class Collector
             pc.IsCpuEnabled = true;
             pc.IsMotherboardEnabled = true;
             pc.IsGpuEnabled = true;
+            pc.IsMemoryEnabled = true;
             pc.Open();
             // Load and package power require a delta between two observations.
             var devices = new List<object>();
@@ -73,9 +78,18 @@ internal static class Collector
             {
                 devices.Clear();
                 errors.Clear();
+                // Keep disk discovery and SMART polling out of normal base updates.
+                // A machine without storage access must still report CPU/GPU data.
+                bool storage = command == "read+storage";
+                try
+                {
+                    if (storage != pc.IsStorageEnabled) pc.IsStorageEnabled = storage;
+                }
+                catch (Exception ex) { errors.Add("Storage " + ex.GetType().Name); }
                 foreach (IHardware hw in pc.Hardware) ReadDevice(hw, devices, errors);
                 Console.WriteLine(json.Serialize(new { admin, driver, library, devices, errors }));
-            } while (Console.ReadLine() == "read");
+                command = Console.ReadLine();
+            } while (command == "read" || command == "read+storage");
             return 0;
         }
         catch (Exception ex)

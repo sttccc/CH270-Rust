@@ -5,6 +5,7 @@ mod paint;
 mod setup;
 mod tray;
 mod twin;
+use paint::inspector::{self, Action};
 
 use ch270::{
     model::{CpuField, Mode, Page, PsuField, Settings, Source, Unit},
@@ -158,6 +159,7 @@ const BUTTONS: [Button; 33] = [
 
 struct App {
     view: twin::View,
+    disk_index: usize,
     panel: Panel,
     settings: Settings,
     status: Status,
@@ -189,7 +191,7 @@ impl App {
         match id {
             TOP_VIEW => self.view.angle() == twin::Angle::Top,
             LEFT_VIEW => self.view.angle() == twin::Angle::Left,
-            LABELS => !self.view.hide_labels,
+            LABELS => self.view.labels_visible(),
             EXPLODE => self.view.exploded(),
             POWER => s.enabled,
             SPIN => s.dynamics.spin,
@@ -497,6 +499,7 @@ fn show_panel(hwnd: HWND, next: Panel) {
                 hwnd
             });
         }
+        sync_scene(hwnd);
         schedule_motion(hwnd);
         refresh(hwnd);
         UpdateWindow(hwnd);
@@ -578,10 +581,15 @@ fn command(hwnd: HWND, id: usize) {
             change_app(|a| match id {
                 TOP_VIEW => a.view.align(twin::Angle::Top),
                 LEFT_VIEW => a.view.align(twin::Angle::Left),
+                LABELS if a.view.details() => {
+                    a.view.dismiss();
+                    a.view.hide_labels = false;
+                }
                 LABELS => a.view.hide_labels = !a.view.hide_labels,
                 EXPLODE => a.view.toggle_explode(),
                 _ => a.view.reset(),
             });
+            sync_scene(hwnd);
             schedule_motion(hwnd);
             refresh(hwnd);
         }
@@ -640,6 +648,9 @@ fn sync_scene(hwnd: HWND) {
     let changed = change_app(|a| {
         let was_moving = a.view.spinning();
         a.view.synchronize(&a.settings, &a.status.snapshot, visible);
+        a.worker.watch_storage(
+            visible && a.panel == Panel::Closed && a.view.selected == twin::Part::Storage,
+        );
         was_moving != a.view.spinning()
     });
     if changed {
@@ -653,6 +664,9 @@ fn poll(hwnd: HWND) {
         let fan_changed = current.snapshot.fans != a.status.snapshot.fans;
         let redraw = current != a.status;
         a.status = current;
+        if a.disk_index >= a.status.snapshot.disks.len() {
+            a.disk_index = 0;
+        }
         (redraw, fan_changed)
     });
     sync_scene(hwnd);
@@ -718,7 +732,30 @@ fn suspend_view(hwnd: HWND) {
     unsafe {
         KillTimer(hwnd, ANIMATION);
     }
-    change_app(|a| a.view.suspend());
+    change_app(|a| {
+        a.worker.watch_storage(false);
+        a.view.suspend();
+    });
+}
+
+fn inspect_action(hwnd: HWND, action: Action) {
+    change_app(|a| match action {
+        Action::Tab(part) if a.view.selected != part => {
+            a.disk_index = 0;
+            a.view.inspect(part, 0, 0);
+        }
+        Action::Disk(delta) if !a.status.snapshot.disks.is_empty() => {
+            let n = a.status.snapshot.disks.len() as i32;
+            a.disk_index = (a.disk_index as i32 + delta).rem_euclid(n) as usize;
+        }
+        Action::Close => {
+            a.view.dismiss();
+        }
+        _ => (),
+    });
+    sync_scene(hwnd);
+    schedule_motion(hwnd);
+    refresh(hwnd);
 }
 
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -735,6 +772,12 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     }
                     return 0;
                 }
+                if let Some(action) = with_app(|a| inspector::hit(a, x, y)) {
+                    if msg == WM_LBUTTONDOWN {
+                        inspect_action(hwnd, action);
+                    }
+                    return 0;
+                }
                 if on_model(x, y) && !with_app(|a| a.view.dragging()) {
                     SetCapture(hwnd);
                     change_app(|a| a.view.down(x, y, msg == WM_RBUTTONDOWN));
@@ -748,7 +791,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     }
                     return 0;
                 }
-                let Some(over) = change_app(|a| a.view.hover(Some((x, y)))) else {
+                let Some(over) = change_app(|a| {
+                    a.view
+                        .hover(inspector::hit(a, x, y).is_none().then_some((x, y)))
+                }) else {
                     return 0;
                 };
                 if over {
@@ -773,6 +819,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 if base && msg == WM_LBUTTONUP {
                     show_panel(hwnd, Panel::Base);
                 } else {
+                    sync_scene(hwnd);
                     schedule_motion(hwnd);
                     InvalidateRect(hwnd, null(), 0);
                 }
@@ -786,7 +833,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             WM_MOUSEWHEEL => {
                 let (x, y) = pointer(hwnd, lp, true);
-                if on_model(x, y) && with_app(|a| a.panel == Panel::Closed) {
+                if on_model(x, y)
+                    && with_app(|a| a.panel == Panel::Closed && inspector::hit(a, x, y).is_none())
+                {
                     change_app(|a| a.view.zoom((wp >> 16) as i16 as i32, x, y));
                     schedule_motion(hwnd);
                     InvalidateRect(hwnd, null(), 0);
@@ -800,6 +849,12 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let cursor = with_app(|a| {
                     if a.panel != Panel::Closed || !on_model(x, y) {
                         IDC_ARROW
+                    } else if let Some(action) = inspector::hit(a, x, y) {
+                        if matches!(action, Action::Body) {
+                            IDC_ARROW
+                        } else {
+                            IDC_HAND
+                        }
                     } else if a.view.pick(x, y) == twin::Part::Empty {
                         IDC_SIZEALL
                     } else {
@@ -1010,6 +1065,7 @@ pub fn run() -> io::Result<()> {
         view.enable_motion(motion_enabled());
         let app = App {
             view,
+            disk_index: 0,
             panel: Panel::Closed,
             worker: Worker::start(settings.clone(), preview),
             settings,
@@ -1071,11 +1127,35 @@ pub fn run() -> io::Result<()> {
                     let open = with_app(|a| a.panel == Panel::Dynamics);
                     show_panel(hwnd, if open { Panel::Closed } else { Panel::Dynamics });
                 }
+            } else if msg.message == WM_KEYDOWN
+                && msg.wParam == VK_F4 as usize
+                && with_app(|a| a.panel == Panel::Closed)
+            {
+                if msg.lParam & (1 << 30) == 0 {
+                    let next = with_app(|a| {
+                        twin::DETAILS
+                            .iter()
+                            .position(|&p| p == a.view.selected)
+                            .map_or(twin::Part::Gpu, |i| {
+                                twin::DETAILS[(i + 1) % twin::DETAILS.len()]
+                            })
+                    });
+                    inspect_action(hwnd, Action::Tab(next));
+                }
+            } else if msg.message == WM_KEYDOWN
+                && matches!(msg.wParam as u16, VK_LEFT | VK_RIGHT)
+                && with_app(|a| a.panel == Panel::Closed && a.view.selected == twin::Part::Storage)
+            {
+                inspect_action(
+                    hwnd,
+                    Action::Disk(if msg.wParam as u16 == VK_LEFT { -1 } else { 1 }),
+                );
             } else if msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE as usize {
                 if with_app(|a| a.panel != Panel::Closed) {
                     show_panel(hwnd, Panel::Closed);
                 } else if msg.lParam & (1 << 30) == 0 {
                     if change_app(|a| a.view.dismiss()) {
+                        sync_scene(hwnd);
                         schedule_motion(hwnd);
                         refresh(hwnd);
                     } else {

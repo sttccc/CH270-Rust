@@ -16,7 +16,7 @@ fn fixture() -> Snapshot {
             mhz: 2700,
         }),
         fans: [("CPU".into(), 1105), ("Pump".into(), 2100)].into(),
-        gpu_rpm: None,
+        ..Default::default()
     }
 }
 
@@ -74,17 +74,96 @@ fn changing_temperature_and_fan_motion_do_not_retain_stale_pixels() {
     };
     let mut draw = |key| software.render(&mesh, key).pixels;
     let base = draw(key);
-    key.frame.phases[2] = 0.2;
+    key.frame.phases[mesh::Drive::Header(0).channel()] = 0.2;
     let spun = draw(key);
     assert_ne!(base, spun);
     assert_eq!(spun, raster::Software::default().render(&mesh, key).pixels);
-    key.frame.phases[2] = 0.;
+    key.frame.phases[mesh::Drive::Header(0).channel()] = 0.;
     assert_eq!(base, draw(key));
     key.frame.tints[0] = Some(thermal_color(85.));
     let hot = draw(key);
     assert_ne!(base, hot);
     key.frame.tints[0] = None;
     assert_eq!(base, draw(key));
+}
+
+#[test]
+fn one_tachometer_moves_only_its_own_visible_gpu_fan() {
+    let mut view = View::default();
+    view.inspect(Part::Gpu, 0, 0);
+    let mesh = mesh::case();
+    let mut renderer = raster::Software::default();
+    let mut key = RenderKey {
+        camera: view.camera,
+        selected: view.selected,
+        quick: false,
+        spinning: true,
+        width: 480,
+        height: 316,
+        frame: Default::default(),
+    };
+    let base = renderer.render(&mesh, key);
+    let mut last_y = 0;
+    for i in 0..3 {
+        key.frame.phases.fill(0.);
+        key.frame.phases[mesh::Drive::Gpu(i).channel()] = 0.26;
+        let spun = renderer.render(&mesh, key);
+        let rows: Vec<_> = base
+            .pixels
+            .iter()
+            .zip(&spun.pixels)
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .map(|(idx, _)| idx / key.width)
+            .collect();
+        assert!(rows.len() > 100, "GPU fan {} has no visible motion", i + 1);
+        assert!(
+            rows[0] > last_y,
+            "GPU rotor masks overlap or are out of order"
+        );
+        last_y = *rows.last().unwrap();
+    }
+}
+
+#[test]
+fn each_temperature_changes_visible_geometry_on_its_inspection_page() {
+    use mesh::Zone::*;
+    let mesh = mesh::case();
+    for (part, zone) in [
+        (Part::Cpu, Cpu),
+        (Part::Gpu, Gpu),
+        (Part::Gpu, Vram),
+        (Part::Board, Vrm),
+        (Part::Board, Chipset),
+        (Part::Memory, Memory),
+    ] {
+        let mut view = View::default();
+        view.inspect(part, 0, 0);
+        let mut key = RenderKey {
+            camera: view.camera,
+            selected: part,
+            quick: true,
+            spinning: false,
+            width: 480,
+            height: 316,
+            frame: Default::default(),
+        };
+        let mut renderer = raster::Software::default();
+        let original = renderer.render(&mesh, key);
+        key.frame.tints[zone as usize] = Some(thermal_color(89.));
+        let hot = renderer.render(&mesh, key);
+        let left = original
+            .pixels
+            .iter()
+            .zip(hot.pixels)
+            .enumerate()
+            .filter(|(i, (a, b))| i % key.width < 292 && **a != *b)
+            .count();
+        assert!(
+            left > 20,
+            "{zone:?} was hidden behind another surface or the details pane"
+        );
+    }
 }
 
 #[test]
@@ -145,10 +224,12 @@ fn unknown_telemetry_does_not_become_a_measurement() {
 fn labels_and_gestures_only_change_the_view() {
     let mut v = View::default();
     for tag in Angle::Orbit.labels() {
+        v.dismiss();
         let (x, y) = tag.pos;
         v.down(x + 8, y + 8, false);
         v.up(x + 8, y + 8);
         assert_eq!(v.selected, tag.part);
+        assert_eq!(v.labels_visible(), !DETAILS.contains(&tag.part));
     }
     let selected = v.selected;
     v.down(300, 240, false);

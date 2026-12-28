@@ -8,6 +8,7 @@ use std::{
     io,
     sync::{
         Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError},
     },
     thread,
@@ -173,6 +174,7 @@ impl Published {
 
 pub struct Worker {
     changes: mpsc::Sender<Command>,
+    storage: Arc<AtomicBool>,
     status: Arc<Mutex<Published>>,
     handle: Option<thread::JoinHandle<()>>,
 }
@@ -185,6 +187,8 @@ impl Worker {
             ..Default::default()
         }));
         let visible = Arc::clone(&status);
+        let storage = Arc::new(AtomicBool::new(false));
+        let watch_storage = Arc::clone(&storage);
         let handle = thread::spawn(move || {
             let mut controller = Controller::default();
             let mut last = None;
@@ -210,6 +214,7 @@ impl Worker {
                 }
                 let start = Instant::now();
                 let started = SystemTime::now();
+                controller.source.storage = watch_storage.load(Ordering::Relaxed);
                 let mut current = controller.read(&settings);
                 // A power broadcast, shutdown or settings change can arrive while
                 // a driver is blocked. Never present that in-flight sample.
@@ -250,9 +255,15 @@ impl Worker {
         });
         Self {
             changes,
+            storage,
             status,
             handle: Some(handle),
         }
+    }
+    /// The next normal sample observes this flag. Opening a detail view must
+    /// not wake the output worker or send an additional HID report.
+    pub fn watch_storage(&self, visible: bool) {
+        self.storage.store(visible, Ordering::Relaxed);
     }
     pub fn update(&self, settings: &Settings) {
         let mut published = self.status.lock().unwrap();

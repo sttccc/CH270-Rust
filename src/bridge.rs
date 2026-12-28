@@ -1,7 +1,7 @@
 //! Read-only client of the locally installed JZFS Sensor Bridge v2.
 //! Pull snapshots on demand. No SET_GPU, fan service, or persistent subscription.
 use crate::{
-    model::{Metrics, Snapshot, four_digits},
+    model::{DiskDetail, Metrics, Snapshot, four_digits},
     win::Port,
 };
 use serde_json::Value;
@@ -86,12 +86,46 @@ fn parse(body: &Value) -> io::Result<Snapshot> {
             Some((k.clone(), n))
         })
         .collect();
-    Ok(Snapshot {
+    let mut result = Snapshot {
         cpu,
         gpu,
         fans,
-        gpu_rpm: None,
-    })
+        ..Default::default()
+    };
+    let measure = |name: &str, unit: &str, max: f64| {
+        metric(name)
+            .filter(|v| body[name]["Unit"] == unit && (0.0..=max).contains(v))
+            .map(|v| v as f32)
+    };
+    if cpu.is_some() {
+        result.cpu_detail.package_w = metric("CPU Power").map(|w| w as f32);
+    }
+    if gpu.is_some() {
+        let d = &mut result.gpu_detail;
+        d.package_w = metric("Gpu power").map(|w| w as f32);
+        d.vram_mhz = measure("Gpu memory clock", "MHz", 100_000.).map(|n| n as u32);
+        d.used_mib = measure("Gpu memory usage", "MB", 1e9);
+    }
+    let ram = &mut result.memory;
+    ram.load = measure("Memory Load", "%", 100.);
+    ram.used_gib = measure("Memory Used", "MB", 1e9).map(|m| m / 1024.);
+    ram.available_gib = measure("Memory Available", "MB", 1e9).map(|m| m / 1024.);
+    ram.clock_mhz = measure("Memory Clock", "MHz", 100_000.).map(|v| v as u32);
+    if let Some(c) = measure("Memory Temp", "C", 150.) {
+        ram.temps_c.push(c);
+    }
+    // The bridge exposes a single disk group without a physical device ID.
+    let disk = DiskDetail {
+        name: "DeepCool 磁盘读数".into(),
+        temp_c: measure("Disk Temperature", "C", 150.),
+        read_mb_s: measure("Disk Read Rate", "MB/s", 1e7),
+        write_mb_s: measure("Disk Write Rate", "MB/s", 1e7),
+        ..Default::default()
+    };
+    if disk.temp_c.is_some() || disk.read_mb_s.is_some() || disk.write_mb_s.is_some() {
+        result.disks.push(disk);
+    }
+    Ok(result)
 }
 
 pub struct Bridge {
@@ -205,7 +239,15 @@ mod tests {
             "CPU Clock":{"Value":5675.0}, "CPU Power":{"Value":41.76},
             "Gpu temperature":{"Value":50.25},"Gpu power":{"Value":29.254},
             "Gpu usage":{"Value":2.0}, "Gpu clock":{"Value":2670.0},
-            "Fan list":{"CPU":1117.0,"System 1":0.0,"bad":-1}
+            "Fan list":{"CPU":1117.0,"System 1":0.0,"bad":-1},
+            "Memory Used":{"Unit":"MB","Value":14336},
+            "Memory Available":{"Unit":"MB","Value":17408},
+            "Memory Temp":{"Unit":"C","Value":32.75},
+            "Gpu memory usage":{"Unit":"MB","Value":1662.2},
+            "Gpu memory clock":{"Unit":"MHz","Value":2333.5},
+            "Disk Temperature":{"Unit":"C","Value":48},
+            "Disk Read Rate":{"Unit":"MB/s","Value":0.201},
+            "Disk Write Rate":{"Unit":"%","Value":20}
         });
         let s = parse(&body).unwrap();
         assert_eq!(
@@ -218,6 +260,14 @@ mod tests {
             })
         );
         assert_eq!(s.gpu.unwrap().mhz, 2670);
+        assert_eq!(s.gpu_detail.used_mib, Some(1662.2));
+        assert_eq!(s.gpu_detail.vram_load, None);
+        assert_eq!(s.gpu_detail.rpm, [None; 3]);
+        assert_eq!(s.memory.used_gib, Some(14.));
+        assert_eq!(s.memory.temps_c, vec![32.75]);
+        assert_eq!(s.disks[0].temp_c, Some(48.));
+        assert_eq!(s.disks[0].write_mb_s, None);
+        assert_eq!(s.disks[0].read_mb_s, Some(0.201));
         assert_eq!(s.fans.len(), 2);
         assert_eq!(s.fans["System 1"], 0);
         body["CPU Power"]["Value"] = Value::Null;

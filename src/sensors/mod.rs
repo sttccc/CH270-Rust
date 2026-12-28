@@ -27,6 +27,7 @@ pub struct Sample {
 
 #[derive(Default)]
 pub struct Sensors {
+    pub(crate) storage: bool,
     collector: Option<pawnio::Collector>,
     bridge: Option<Bridge>,
     retry: Option<Instant>,
@@ -172,7 +173,7 @@ impl Sensors {
             self.retry = Some(Instant::now() + Duration::from_secs(5));
             self.collector = Some(pawnio::Collector::start()?);
         }
-        let result = self.collector.as_mut().unwrap().read(details);
+        let result = self.collector.as_mut().unwrap().read(details, self.storage);
         match &result {
             Err(_) => {
                 self.collector = None;

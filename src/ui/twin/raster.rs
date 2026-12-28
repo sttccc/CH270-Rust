@@ -5,7 +5,7 @@ pub(super) mod gpu;
 
 use super::{
     Angle, Camera, HEIGHT, Part, WIDTH, live,
-    mesh::{Face, Mesh, V},
+    mesh::{Face, Mesh, V, ZONES},
     segments,
 };
 
@@ -87,6 +87,7 @@ struct Projection {
     height: f32,
     scale: f32,
     spread: f32,
+    clearance: f32,
 }
 const DIST: f32 = 1660.;
 impl Projection {
@@ -105,6 +106,7 @@ impl Projection {
             height: h as f32 * super::CENTER_Y + camera.offset.1 * k,
             scale: fit * if camera.exploded { 0.694 } else { 0.91 },
             spread: if camera.exploded { 1. } else { 0. },
+            clearance: camera.clearance,
         };
         if let Some(lens) = camera.lens {
             projection.scale = lens.scale * k;
@@ -178,7 +180,16 @@ impl Projection {
         projection
     }
     fn offset(&self, part: Part) -> V {
-        part.shift() * self.spread
+        // Separate the cooler and GPU just for the motherboard / M.2 view.
+        // Keep connectors, sensors and the picking buffer on the same transform.
+        let shift = match part {
+            Part::Cpu | Part::Fan => V(-272., 0., 0.),
+            Part::Gpu => V(204., 0., 0.),
+            Part::Side => V(-130., 0., 0.),
+            Part::Bottom => V(0., -92., 0.),
+            _ => V::default(),
+        };
+        part.shift() * self.spread + shift * self.clearance
     }
     // Interpolate perspective in homogeneous coordinates. Its depth stays
     // monotonic even at the orthographic end, so picking and LEDs never pop.
@@ -197,7 +208,7 @@ impl Projection {
         let z = depth - 1.;
         (self.right * u + self.up * v + self.eye * (z * DIST)) * (1. / (1. + self.perspective * z))
     }
-    fn light(&self, face: &Face, focus: Part, tints: [Option<u32>; 2]) -> u32 {
+    fn light(&self, face: &Face, focus: Part, tints: [Option<u32>; ZONES]) -> u32 {
         let mut normal = face.normal;
         let to_eye =
             self.eye * DIST - (face.vertices[0] + self.offset(face.part)) * self.perspective;
@@ -216,16 +227,13 @@ impl Projection {
                 | (component(8, a + 0.046, 28.) << 8)
                 | component(0, a + 0.052, 31.);
         }
-        let tint = match face.part {
-            Part::Cpu => tints[0],
-            Part::Gpu => tints[1],
-            _ => None,
-        };
+        let tint = face.zone.and_then(|zone| tints[zone as usize]);
         if let Some(tint) = tint
             && face.color >> 24 == 0
         {
             // Preserve the shadow detail of the fins. Tint pale surfaces more.
-            let amount = 22 + ((col >> 8) & 255) * 68 / 255;
+            let small = matches!(face.zone, Some(z) if z as u8 >= super::mesh::Zone::Vram as u8);
+            let amount = (if small { 78 } else { 22 }) + ((col >> 8) & 255) * 68 / 255;
             return mix(
                 col,
                 tint,
@@ -418,7 +426,7 @@ fn background(x: f32, y: f32, camera: Camera) -> u32 {
         let spread = camera
             .lens
             .map_or(if camera.exploded { 1. } else { 0. }, |l| l.spread);
-        let ground = 267. - 18. * spread;
+        let ground = 267. - 18. * spread.max(camera.clearance);
         let shadow =
             (1. - (dx / camera.zoom / 258.).powi(2) - ((dy / camera.zoom - ground) / 45.).powi(2))
                 .max(0.);
@@ -503,7 +511,7 @@ impl Layer {
         let mut glass = vec![];
         let mut blades = vec![];
         for face in &scene.faces {
-            if proj.spread > 0.01 && face.part == Part::Case {
+            if proj.spread.max(proj.clearance) > 0.01 && face.part == Part::Case {
                 continue;
             }
             if face.rotor.is_some() {

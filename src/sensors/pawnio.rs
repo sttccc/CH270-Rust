@@ -1,4 +1,4 @@
-//! Supervise the private LHM helper. The only commands are "read" and EOF.
+//! Supervise the private LHM helper. Both request types are read-only.
 use super::metrics::{Device, snapshot};
 use crate::model::Snapshot;
 use serde::Deserialize;
@@ -116,8 +116,16 @@ impl Collector {
             first: true,
         })
     }
-    pub(super) fn read(&mut self, details: Option<&mut String>) -> io::Result<Snapshot> {
-        self.input.as_mut().unwrap().write_all(b"read\n")?;
+    pub(super) fn read(
+        &mut self,
+        details: Option<&mut String>,
+        storage: bool,
+    ) -> io::Result<Snapshot> {
+        self.input.as_mut().unwrap().write_all(if storage {
+            b"read+storage\n"
+        } else {
+            b"read\n"
+        })?;
         let timeout = if self.first { 12 } else { 3 };
         self.first = false;
         let data = self
