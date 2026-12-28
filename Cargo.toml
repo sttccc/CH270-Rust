@@ -1,6 +1,6 @@
 [package]
 name = "ch270"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 default-run = "ch270"
 description = "Windows controller for the DeepCool CH270 DIGITAL base"
@@ -13,6 +13,10 @@ crc32fast = "1.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 windows = { version = "0.62", default-features = false, features = [
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_System_Com",
     "Win32_System_Ole",
     "Win32_System_TaskScheduler",

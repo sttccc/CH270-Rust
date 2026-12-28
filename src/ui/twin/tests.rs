@@ -20,6 +20,42 @@ fn fixture() -> Snapshot {
 }
 
 #[test]
+fn suspended_view_drops_the_scene_but_keeps_pose_and_selection() {
+    let mut v = View::new(false);
+    v.selected = Part::Psu;
+    v.align(Angle::Left);
+    v.draw(480, 316, None, None, |_| {});
+    assert!(v.cache.borrow().mesh.is_some());
+    let before = v.cache.borrow().image.pixels.clone();
+    v.down(470, 300, false);
+    v.suspend();
+    assert!(!v.dragging());
+    assert!(v.cache.borrow().mesh.is_none());
+    assert!(v.cache.borrow().last.is_none());
+    assert!(v.cache.borrow().image.pixels.is_empty());
+    assert_eq!(v.angle(), Angle::Left);
+    assert_eq!(v.selected, Part::Psu);
+    v.draw(480, 316, None, None, |img| assert_eq!(img.pixels, before));
+    assert!(!v.using_gpu());
+}
+
+#[test]
+fn unavailable_gpu_keeps_leds_and_picking_working_until_the_next_resume() {
+    let mut v = View::new(true);
+    v.cache.get_mut().gpu_failed = true;
+    let mut lit = vec![];
+    v.draw(480, 316, None, Some([44, 36, 2, 1105]), |img| {
+        assert_eq!(img.pick(430, 605 - TOP, false), Part::Display);
+        lit = img.pixels.clone();
+    });
+    v.draw(480, 316, None, None, |img| assert_ne!(img.pixels, lit));
+    assert!(!v.using_gpu());
+    assert!(v.cache.borrow().gpu_failed);
+    v.suspend();
+    assert!(!v.cache.borrow().gpu_failed);
+}
+
+#[test]
 fn base_matches_fixed_fields_and_units() {
     let mut s = Settings::default();
     let snap = fixture();

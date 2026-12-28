@@ -11,14 +11,14 @@ body:
     id: version
     attributes:
       label: 软件与系统版本 / App and OS versions
-      placeholder: CH270 Rust v0.4.0, Windows 11 x64
+      placeholder: CH270 Rust v0.4.1, Windows 11 x64
     validations:
       required: true
   - type: textarea
     id: hardware
     attributes:
       label: 硬件配置 / Hardware
-      description: 机箱、主板、CPU 和显卡型号。无需提供序列号。
+      description: 机箱、主板、CPU 和显卡型号。遇到画面问题时请注明窗口顶部的渲染模式。无需提供序列号。
       placeholder: CH270 DIGITAL, motherboard, CPU, GPU
   - type: dropdown
     id: source

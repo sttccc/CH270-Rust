@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, env, fmt::Write, fs, path::PathBuf};
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     embed_collector();
+    compile_shaders();
     let path = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("base.ico");
     fs::write(&path, icon()).unwrap();
     winresource::WindowsResource::new()
@@ -20,6 +21,42 @@ fn main() {
         .set_icon(path.to_str().unwrap())
         .compile()
         .unwrap();
+}
+
+// Ship bytecode inside ch270.exe. No shader compiler or loose shader files
+// are loaded at runtime, including for elevated logon tasks.
+fn compile_shaders() {
+    const SOURCE: &str = "src/ui/twin/raster/scene.hlsl";
+    println!("cargo:rerun-if-changed={SOURCE}");
+    println!("cargo:rerun-if-env-changed=WindowsSdkDir");
+    let kit = env::var_os("WindowsSdkDir")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env::var_os("ProgramFiles(x86)").unwrap()).join("Windows Kits/10")
+        });
+    let compiler = fs::read_dir(kit.join("bin"))
+        .expect("install the Windows 10 or 11 SDK")
+        .flatten()
+        .map(|entry| entry.path().join("x64/fxc.exe"))
+        .filter(|p| p.is_file())
+        .max()
+        .expect("missing Windows SDK x64/fxc.exe");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    for (entry, profile) in [
+        ("geometry", "vs_5_0"),
+        ("screen", "vs_5_0"),
+        ("studio", "ps_5_0"),
+        ("surface", "ps_5_0"),
+        ("resolve", "ps_5_0"),
+    ] {
+        let result = std::process::Command::new(&compiler)
+            .args(["/nologo", "/O3", "/WX", "/T", profile, "/E", entry, "/Fo"])
+            .arg(out.join(format!("{entry}.cso")))
+            .arg(SOURCE)
+            .status()
+            .expect("cannot run fxc");
+        assert!(result.success(), "shader compilation failed for {entry}");
+    }
 }
 
 // build.ps1 lists only the compiled collector and pinned dependencies. Never

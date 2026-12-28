@@ -11,7 +11,10 @@ fn main() -> ExitCode {
     let mut args = env::args().skip(1);
     let first = args.next();
     let option = first.as_deref();
-    let cli = matches!(option, Some("--check" | "--licenses" | "--verify"));
+    let cli = matches!(
+        option,
+        Some("--check" | "--licenses" | "--verify" | "--check-renderer")
+    );
     if cli {
         // GUI binaries do not inherit a console. Respect a redirected stdout.
         unsafe {
@@ -22,13 +25,14 @@ fn main() -> ExitCode {
     }
     let result = match option {
         Some("--check") => check::run(),
-        Some("--verify" | "--licenses") if args.next().is_some() => {
+        Some("--verify" | "--licenses" | "--check-renderer") if args.next().is_some() => {
             Err(io::Error::other("该选项不能与其他参数组合"))
         }
         Some("--verify") => {
             ch270::sensors::verify_bundle().map(|()| println!("CH270 collector OK"))
         }
         Some("--licenses") => check::licenses(),
+        Some("--check-renderer") => ui::check_renderer(),
         _ => ui::run(),
     };
     if let Err(e) = result {

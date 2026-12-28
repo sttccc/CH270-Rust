@@ -47,6 +47,7 @@ const PANEL: RECT = RECT {
 const STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
 const TRAY: u32 = WM_APP + 1;
 const OPEN: u32 = WM_APP + 2;
+const ANIMATION: usize = 3;
 const SHOW: usize = 100;
 const POWER: usize = 101;
 const CPU: usize = 102;
@@ -333,17 +334,47 @@ fn pointer(hwnd: HWND, lp: LPARAM, screen: bool) -> (i32, i32) {
             ScreenToClient(hwnd, &mut p);
         }
     }
-    let dpi = scale(hwnd) as i32;
-    (p.x * 96 / dpi, p.y * 96 / dpi - twin::TOP)
+    model_position(p, scale(hwnd))
+}
+// Match the actual DIB boundaries (two independently rounded endpoints).
+// div_euclid keeps a pointer just outside the model outside at high DPI.
+fn model_position(p: POINT, dpi: u32) -> (i32, i32) {
+    let top = px(dpi, twin::TOP);
+    let h = px(dpi, twin::TOP + twin::HEIGHT) - top;
+    (
+        (p.x * twin::WIDTH).div_euclid(px(dpi, twin::WIDTH)),
+        ((p.y - top) * twin::HEIGHT).div_euclid(h),
+    )
 }
 fn on_model(x: i32, y: i32) -> bool {
     (0..twin::WIDTH).contains(&x) && (0..twin::HEIGHT).contains(&y)
+}
+
+#[cfg(test)]
+#[test]
+fn pointer_and_bitmap_share_the_same_edges_at_fractional_scales() {
+    for dpi in 48..=192 {
+        let width = px(dpi, WIDTH);
+        let top = px(dpi, twin::TOP);
+        let bottom = px(dpi, twin::TOP + twin::HEIGHT);
+        let inside = |x, y| {
+            let (a, b) = model_position(POINT { x, y }, dpi);
+            on_model(a, b)
+        };
+        assert!(inside(0, top));
+        assert!(inside(width - 1, bottom - 1));
+        assert!(!inside(-1, top));
+        assert!(!inside(0, top - 1));
+        assert!(!inside(width, bottom - 1));
+        assert!(!inside(width - 1, bottom));
+    }
 }
 fn layout(hwnd: HWND, create: bool) -> io::Result<()> {
     unsafe {
         let dpi = scale(hwnd);
         for b in BUTTONS {
-            let (x, y, w, h) = (px(dpi, b.x), px(dpi, b.y), px(dpi, b.w), px(dpi, b.h));
+            let (x, y) = (px(dpi, b.x), px(dpi, b.y));
+            let (w, h) = (px(dpi, b.x + b.w) - x, px(dpi, b.y + b.h) - y);
             if create {
                 let btn = CreateWindowExW(
                     0,
@@ -406,6 +437,7 @@ fn settings_panel(hwnd: HWND, open: bool) {
         }
         change_app(|a| {
             a.view.cancel();
+            a.view.panel(open, PANEL.left / 2);
             a.settings_open = open;
         });
         for b in BUTTONS {
@@ -423,6 +455,7 @@ fn settings_panel(hwnd: HWND, open: bool) {
                 hwnd
             });
         }
+        schedule_motion(hwnd);
         refresh(hwnd);
         UpdateWindow(hwnd);
     }
@@ -507,6 +540,7 @@ fn command(hwnd: HWND, id: usize) {
                 EXPLODE => a.view.toggle_explode(),
                 _ => a.view.reset(),
             });
+            schedule_motion(hwnd);
             refresh(hwnd);
         }
         SHOW => {
@@ -523,7 +557,12 @@ fn command(hwnd: HWND, id: usize) {
         AUTO => apply_startup(hwnd, true),
         SETUP if with_app(|a| a.enabled(SETUP)) => setup::choose(hwnd),
         ADMIN if with_app(|a| a.enabled(ADMIN)) => {
-            if let Err(e) = instance::restart_as_admin(hwnd, "") {
+            let arg = if env::args().any(|arg| arg == "--software") {
+                "--software"
+            } else {
+                ""
+            };
+            if let Err(e) = instance::restart_as_admin(hwnd, arg) {
                 error(hwnd, &e.to_string());
             }
         }
@@ -568,6 +607,48 @@ fn poll(hwnd: HWND) {
             }
         }
     }
+}
+
+fn motion_enabled() -> bool {
+    let mut enabled = 1i32;
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut enabled as *mut i32).cast(),
+            0,
+        );
+    }
+    enabled != 0
+}
+
+// Telemetry keeps its existing timer. This one exists only during a move.
+fn schedule_motion(hwnd: HWND) {
+    unsafe {
+        if !with_app(|a| a.view.animating()) {
+            KillTimer(hwnd, ANIMATION);
+            return;
+        }
+        let interval = if with_app(|a| a.view.using_gpu()) {
+            16
+        } else {
+            32
+        };
+        if IsWindowVisible(hwnd) == 0
+            || IsIconic(hwnd) != 0
+            || SetTimer(hwnd, ANIMATION, interval, None) == 0
+        {
+            KillTimer(hwnd, ANIMATION);
+            change_app(|a| a.view.finish_motion());
+        }
+    }
+}
+
+fn suspend_view(hwnd: HWND) {
+    unsafe {
+        KillTimer(hwnd, ANIMATION);
+    }
+    change_app(|a| a.view.suspend());
 }
 
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -622,6 +703,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 if base && msg == WM_LBUTTONUP {
                     settings_panel(hwnd, true);
                 } else {
+                    schedule_motion(hwnd);
                     InvalidateRect(hwnd, null(), 0);
                 }
             }
@@ -636,6 +718,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let (x, y) = pointer(hwnd, lp, true);
                 if on_model(x, y) && !with_app(|a| a.settings_open) {
                     change_app(|a| a.view.zoom((wp >> 16) as i16 as i32, x, y));
+                    schedule_motion(hwnd);
                     InvalidateRect(hwnd, null(), 0);
                 }
             }
@@ -643,8 +726,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let mut p = POINT::default();
                 GetCursorPos(&mut p);
                 ScreenToClient(hwnd, &mut p);
-                let dpi = scale(hwnd) as i32;
-                let (x, y) = (p.x * 96 / dpi, p.y * 96 / dpi - twin::TOP);
+                let (x, y) = model_position(p, scale(hwnd));
                 let cursor = with_app(|a| {
                     if a.settings_open || !on_model(x, y) {
                         IDC_ARROW
@@ -660,10 +742,27 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let dc = BeginPaint(hwnd, &mut ps);
-                with_app(|app| paint::window(hwnd, dc, app));
+                if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 && !dc.is_null() {
+                    with_app(|app| paint::window(hwnd, dc, app));
+                }
                 EndPaint(hwnd, &ps);
+                return 0;
             }
-            WM_PRINTCLIENT => with_app(|app| paint::window(hwnd, wp as HDC, app)),
+            WM_PRINTCLIENT if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 && wp != 0 => {
+                with_app(|app| paint::window(hwnd, wp as HDC, app))
+            }
+            WM_SHOWWINDOW if wp == 0 => suspend_view(hwnd),
+            WM_SIZE if wp as u32 == SIZE_MINIMIZED => suspend_view(hwnd),
+            WM_DISPLAYCHANGE => {
+                suspend_view(hwnd);
+                InvalidateRect(hwnd, null(), 0);
+            }
+            WM_SETTINGCHANGE if wp as u32 == SPI_SETCLIENTAREAANIMATION => {
+                let enabled = motion_enabled();
+                change_app(|a| a.view.enable_motion(enabled));
+                schedule_motion(hwnd);
+                InvalidateRect(hwnd, null(), 0);
+            }
             WM_DRAWITEM if lp != 0 && wp != 0 => {
                 let di = &*(lp as *const DRAWITEMSTRUCT);
                 if di.CtlType == ODT_BUTTON {
@@ -676,6 +775,16 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     command(hwnd, wp & 0xffff);
                 }
             }
+            WM_TIMER if wp == ANIMATION => {
+                let more = change_app(|a| {
+                    a.view.advance(std::time::Instant::now());
+                    a.view.animating()
+                });
+                if !more {
+                    KillTimer(hwnd, ANIMATION);
+                }
+                InvalidateRect(hwnd, null(), 0);
+            }
             WM_TIMER if wp == 2 => {
                 KillTimer(hwnd, 2);
                 refresh_startup();
@@ -685,8 +794,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             WM_POWERBROADCAST
                 if matches!(wp as u32, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMECRITICAL) =>
             {
+                suspend_view(hwnd);
                 with_app(|a| a.worker.resume());
                 poll(hwnd);
+                InvalidateRect(hwnd, null(), 0);
                 return 1;
             }
             WM_DPICHANGED => {
@@ -732,6 +843,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             WM_DESTROY => {
                 KillTimer(hwnd, 1);
+                KillTimer(hwnd, ANIMATION);
                 tray::remove(hwnd);
                 PostQuitMessage(0);
             }
@@ -742,9 +854,14 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     }
 }
 
+pub fn check_renderer() -> io::Result<()> {
+    twin::check_renderer()
+}
+
 pub fn run() -> io::Result<()> {
     let mut hidden = false;
     let mut preview = false;
+    let mut prefer_gpu = true;
     let args: Vec<_> = env::args().skip(1).collect();
     if let [flag, action, sid] = args.as_slice()
         && flag == "--configure-login"
@@ -769,7 +886,12 @@ pub fn run() -> io::Result<()> {
             match arg.as_str() {
                 "--tray" => hidden = true,
                 "--preview" => preview = true,
-                _ => return Err(io::Error::other("支持的启动参数为 --tray 和 --preview")),
+                "--software" => prefer_gpu = false,
+                _ => {
+                    return Err(io::Error::other(
+                        "支持的启动参数为 --tray、--preview 和 --software",
+                    ));
+                }
             }
         }
     }
@@ -802,8 +924,10 @@ pub fn run() -> io::Result<()> {
         if RegisterClassW(&class) == 0 {
             return Err(io::Error::last_os_error());
         }
+        let mut view = twin::View::new(prefer_gpu);
+        view.enable_motion(motion_enabled());
         let app = App {
-            view: twin::View::default(),
+            view,
             settings_open: false,
             worker: Worker::start(settings.clone(), preview),
             settings,
@@ -864,7 +988,12 @@ pub fn run() -> io::Result<()> {
                 if with_app(|a| a.settings_open) {
                     settings_panel(hwnd, false);
                 } else if msg.lParam & (1 << 30) == 0 {
-                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    if change_app(|a| a.view.dismiss()) {
+                        schedule_motion(hwnd);
+                        refresh(hwnd);
+                    } else {
+                        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    }
                 }
             } else if IsDialogMessageW(hwnd, &msg) == 0 {
                 TranslateMessage(&msg);

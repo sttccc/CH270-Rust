@@ -162,10 +162,41 @@ pub struct Metrics {
     pub mhz: u16,
 }
 
-/// Sanity limit per package / board for this desktop display. A counter
-/// reset must invalidate the reading, never turn into a clipped wattage.
-pub(crate) fn package_watts(value: f64) -> Option<u16> {
-    (0.0..=1500.0).contains(&value).then_some(value as u16)
+/// Validate all three providers before casting floats to the HID fields.
+/// The base has only four digits for either MHz or RPM. A stopped fan is
+/// valid, but a disconnected header reporting 0xffff is not a speed.
+pub(crate) fn four_digits(value: f64) -> Option<u16> {
+    (0.0..10_000.0).contains(&value).then_some(value as u16)
+}
+
+impl Metrics {
+    pub(crate) fn from_sensor(
+        cpu: bool,
+        temp: f64,
+        watts: f64,
+        usage: f64,
+        clock: Option<f64>,
+    ) -> Option<Self> {
+        // A counter reset can yield thousands of watts. Some inaccessible
+        // drivers return zero for every CPU counter. Preserve real idle GPUs.
+        if !(-50.0..=150.0).contains(&temp)
+            || !(0.0..=1500.0).contains(&watts)
+            || !usage.is_finite()
+            || usage < 0.0
+            || (cpu && (temp == 0.0 || watts == 0.0))
+            || (temp == 0.0 && watts == 0.0)
+        {
+            return None;
+        }
+        let mhz = clock.and_then(four_digits);
+        // The CPU RPM page works independently of clock availability.
+        Some(Self {
+            temp_c: temp as f32,
+            watts: watts as u16,
+            usage: usage.min(100.0) as u8,
+            mhz: if cpu { mhz.unwrap_or_default() } else { mhz? },
+        })
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]

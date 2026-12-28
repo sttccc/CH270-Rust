@@ -1,6 +1,8 @@
 //! Software triangle rasterizer. A depth buffer resolves opaque geometry and
 //! an ID buffer supports mouse picking. The panes are composited afterwards.
 //! Only the projected LED samples change on a telemetry tick.
+pub(super) mod gpu;
+
 use super::{
     Angle, Camera, HEIGHT, Part, WIDTH,
     mesh::{Face, Mesh, V},
@@ -9,7 +11,7 @@ use super::{
 
 #[derive(Default)]
 pub(in crate::ui) struct Image {
-    angle: Angle,
+    pub(in crate::ui) angle: Angle,
     pub width: usize,
     pub height: usize,
     pub pixels: Vec<u32>,
@@ -76,14 +78,15 @@ impl Image {
 }
 
 struct Projection {
-    orthographic: bool,
+    perspective: f32,
+    emphasis: f32,
     right: V,
     up: V,
     eye: V,
     width: f32,
     height: f32,
     scale: f32,
-    exploded: bool,
+    spread: f32,
 }
 const DIST: f32 = 1660.;
 impl Projection {
@@ -93,18 +96,45 @@ impl Projection {
         let k = h as f32 / HEIGHT as f32;
         let fit = h as f32 / 560. * camera.zoom;
         let mut projection = Self {
-            orthographic: camera.angle != Angle::Orbit,
+            perspective: if camera.angle == Angle::Orbit { 1. } else { 0. },
+            emphasis: camera.emphasis,
             right: V(c, 0., -s),
             up: V(-s * a, b, -c * a),
             eye: V(s * b, a, c * b),
             width: w as f32 * 0.5 + camera.offset.0 * k,
             height: h as f32 * super::CENTER_Y + camera.offset.1 * k,
             scale: fit * if camera.exploded { 0.694 } else { 0.91 },
-            exploded: camera.exploded,
+            spread: if camera.exploded { 1. } else { 0. },
         };
+        if let Some(lens) = camera.lens {
+            projection.scale = lens.scale * k;
+            projection.perspective = lens.perspective;
+            projection.spread = lens.spread;
+            // A tilted case can occupy more height than either endpoint.
+            // Fit the moving envelope while preserving intentional zoom.
+            let (rx, ry, rz) = (
+                148. + 163. * lens.spread,
+                243. + 102. * lens.spread,
+                113. + 89. * lens.spread,
+            );
+            for x in [-rx, rx] {
+                for y in [-ry, ry] {
+                    for z in [-rz, rz] {
+                        let p = V(x, y, z);
+                        let d = 1. - lens.perspective * p.dot(projection.eye) / DIST;
+                        let v = p.dot(projection.up);
+                        let limit = if v > 0. { 0.457 } else { 0.49 };
+                        let max_scale =
+                            h as f32 * limit * d * camera.zoom.max(1.) / v.abs().max(1.);
+                        projection.scale = projection.scale.min(max_scale);
+                    }
+                }
+            }
+            return projection;
+        }
         // Exact orthogonal bases keep the same mm/pixel at every depth.
         // Both views use +Z for the glass side (down in plan, right in elevation).
-        if projection.orthographic {
+        if camera.angle != Angle::Orbit {
             let (right, up, eye, scale) = match camera.angle {
                 Angle::Top => (V(1., 0., 0.), V(0., 0., -1.), V(0., 1., 0.), 1.48),
                 Angle::Left => (V(0., 0., 1.), V(0., 1., 0.), V(-1., 0., 0.), 1.01),
@@ -148,42 +178,29 @@ impl Projection {
         projection
     }
     fn offset(&self, part: Part) -> V {
-        if self.exploded {
-            part.shift()
-        } else {
-            V::default()
-        }
+        part.shift() * self.spread
     }
+    // Interpolate perspective in homogeneous coordinates. Its depth stays
+    // monotonic even at the orthographic end, so picking and LEDs never pop.
     fn point(&self, p: V) -> V {
-        if self.orthographic {
-            return V(
-                self.width + p.dot(self.right) * self.scale,
-                self.height - p.dot(self.up) * self.scale,
-                1. + p.dot(self.eye) / DIST,
-            );
-        }
-        let w = DIST / (DIST - p.dot(self.eye));
+        let z = p.dot(self.eye) / DIST;
+        let w = 1. / (1. - self.perspective * z);
         V(
             self.width + p.dot(self.right) * self.scale * w,
             self.height - p.dot(self.up) * self.scale * w,
-            w,
+            1. + z * w,
         )
     }
-    fn world(&self, x: f32, y: f32, w: f32) -> V {
+    fn world(&self, x: f32, y: f32, depth: f32) -> V {
         let u = (x - self.width) / self.scale;
         let v = (self.height - y) / self.scale;
-        if self.orthographic {
-            return self.right * u + self.up * v + self.eye * ((w - 1.) * DIST);
-        }
-        (self.right * u + self.up * v) * (1. / w) + self.eye * (DIST - DIST / w)
+        let z = depth - 1.;
+        (self.right * u + self.up * v + self.eye * (z * DIST)) * (1. / (1. + self.perspective * z))
     }
     fn light(&self, face: &Face, focus: Part) -> u32 {
         let mut normal = face.normal;
-        let to_eye = if self.orthographic {
-            self.eye
-        } else {
-            self.eye * DIST - face.vertices[0] - self.offset(face.part)
-        };
+        let to_eye =
+            self.eye * DIST - (face.vertices[0] + self.offset(face.part)) * self.perspective;
         if normal.dot(to_eye) < 0. {
             normal = normal * (-1.);
         }
@@ -200,13 +217,33 @@ impl Projection {
                 | component(0, a + 0.052, 31.);
         }
         if face.part == focus {
-            mix(col, 0x00d4b4, 100)
+            mix(col, 0x00d4b4, (100. * self.emphasis) as u32)
         } else if focus != Part::Empty && face.color >> 24 == 0 {
-            mix(col, 0xc1cfd6, 67)
+            mix(col, 0xc1cfd6, (67. * self.emphasis) as u32)
         } else {
             col
         }
     }
+}
+
+pub(super) fn lens(camera: Camera) -> super::motion::Lens {
+    camera.lens.unwrap_or_else(|| {
+        let proj = Projection::new(camera, WIDTH as usize, HEIGHT as usize);
+        super::motion::Lens {
+            scale: proj.scale,
+            perspective: proj.perspective,
+            spread: proj.spread,
+            floor: if camera.angle == Angle::Top { 0. } else { 1. },
+        }
+    })
+}
+pub(super) fn focus_offset(camera: Camera, part: Part, pin: V) -> (f32, f32) {
+    let proj = Projection::new(camera, WIDTH as usize, HEIGHT as usize);
+    let point = proj.point(pin + proj.offset(part));
+    (
+        (proj.width - point.0).clamp(-260., 260.),
+        (proj.height - point.1).clamp(-195., 195.),
+    )
 }
 
 fn mix(a: u32, b: u32, t: u32) -> u32 {
@@ -320,7 +357,7 @@ impl Buffer {
                         .iter()
                         .any(|&j| self.id[j] != part)
                 {
-                    self.color[i] = 0x00a78e;
+                    self.color[i] = mix(self.color[i], 0x00a78e, (256. * proj.emphasis) as u32);
                 }
             }
         }
@@ -350,12 +387,20 @@ fn background(x: f32, y: f32, camera: Camera) -> u32 {
             );
         }
     }
-    if camera.angle != Angle::Top {
-        let ground = if camera.exploded { 249. } else { 267. };
+    let floor = camera
+        .lens
+        .map_or(if camera.angle == Angle::Top { 0. } else { 1. }, |l| {
+            l.floor
+        });
+    if floor > 0. {
+        let spread = camera
+            .lens
+            .map_or(if camera.exploded { 1. } else { 0. }, |l| l.spread);
+        let ground = 267. - 18. * spread;
         let shadow =
             (1. - (dx / camera.zoom / 258.).powi(2) - ((dy / camera.zoom - ground) / 45.).powi(2))
                 .max(0.);
-        c = mix(c, 0x4b7279, (shadow * shadow * 117.) as u32);
+        c = mix(c, 0x4b7279, (shadow * shadow * 117. * floor) as u32);
     }
     c
 }
@@ -406,6 +451,14 @@ fn spot(p: V, pixel: usize, base: u32) -> Option<Spot> {
     None
 }
 
+fn samples(width: usize, height: usize, quick: bool) -> usize {
+    if quick || width * height > 1_350_000 {
+        1
+    } else {
+        2
+    }
+}
+
 pub(super) fn render(
     scene: &Mesh,
     cam: Camera,
@@ -414,17 +467,13 @@ pub(super) fn render(
     height: usize,
     quick: bool,
 ) -> Image {
-    let ss = if quick || width * height > 1_350_000 {
-        1
-    } else {
-        2
-    };
+    let ss = samples(width, height, quick);
     let (w, h) = (width * ss, height * ss);
     let proj = Projection::new(cam, w, h);
     let mut fb = Buffer::new(w, h);
     let mut transparent = vec![];
     for face in &scene.faces {
-        if cam.exploded && face.part == Part::Case {
+        if proj.spread > 0.01 && face.part == Part::Case {
             continue;
         }
         let delta = proj.offset(face.part);
@@ -458,6 +507,32 @@ pub(super) fn render(
     for (tri, rgb, alpha) in transparent {
         fb.triangle(tri, Part::Case, rgb, alpha);
     }
+    finish(cam, width, height, quick, &proj, |x, y| {
+        let i = y * ss * w + x * ss;
+        let c = if ss == 1 {
+            fb.color[i]
+        } else {
+            let p = mix(fb.color[i], fb.color[i + 1], 128);
+            let q = mix(fb.color[i + w], fb.color[i + w + 1], 128);
+            mix(p, q, 128)
+        };
+        (c, fb.id[i], fb.depth[i])
+    })
+}
+
+// Both paths resolve RGB, part and depth at the same sample locations.
+// Build only the small dynamic overlays here. A tick reuses the projected image.
+fn finish(
+    cam: Camera,
+    width: usize,
+    height: usize,
+    quick: bool,
+    proj: &Projection,
+    sample: impl Fn(usize, usize) -> (u32, Part, f32),
+) -> Image {
+    let ss = samples(width, height, quick);
+    let sx = WIDTH as f32 / (width * ss) as f32;
+    let sy = HEIGHT as f32 / (height * ss) as f32;
     let mut out = Image {
         angle: cam.angle,
         width,
@@ -467,9 +542,9 @@ pub(super) fn render(
         ..Default::default()
     };
     let mut best = [f32::INFINITY; 4];
-    // Cache the visible outline while the full-resolution ID buffer is
+    // Cache the visible outline while the ID buffer is
     // available. Hovering shouldn't trigger another 3D render.
-    let edge = (2 * width / WIDTH as usize).max(1) * ss;
+    let edge = (2 * width / WIDTH as usize).max(1);
     let targets: Vec<_> = cam
         .angle
         .labels()
@@ -478,31 +553,28 @@ pub(super) fn render(
         .collect();
     for y in 0..height {
         for x in 0..width {
-            let i = y * ss * w + x * ss;
-            let c = if ss == 1 {
-                fb.color[i]
-            } else {
-                let p = mix(fb.color[i], fb.color[i + 1], 128);
-                let q = mix(fb.color[i + w], fb.color[i + w + 1], 128);
-                mix(p, q, 128)
-            };
-            let part = fb.id[i];
+            let (c, part, depth) = sample(x, y);
+            if part == Part::Empty {
+                out.pixels.push(c);
+                out.ids.push(part);
+                continue;
+            }
             if part == Part::Display
                 && !quick
-                && x * ss >= edge
-                && x * ss + edge < w
-                && y * ss >= edge
-                && y * ss + edge < h
-                && [i - edge, i + edge, i - edge * w, i + edge * w]
-                    .iter()
-                    .any(|&j| fb.id[j] != Part::Display)
+                && x >= edge
+                && x + edge < width
+                && y >= edge
+                && y + edge < height
+                && [(x - edge, y), (x + edge, y), (x, y - edge), (x, y + edge)]
+                    .into_iter()
+                    .any(|(x, y)| sample(x, y).1 != Part::Display)
             {
                 out.base_edge.push((out.pixels.len(), c));
             }
             let (u, v) = (x as f32 * ss as f32 + 0.5, y as f32 * ss as f32 + 0.5);
             if part == Part::Display
                 && let Some(s) = spot(
-                    proj.world(u, v, fb.depth[i]) - proj.offset(part),
+                    proj.world(u, v, depth) - proj.offset(part),
                     out.pixels.len(),
                     c,
                 )
@@ -524,4 +596,35 @@ pub(super) fn render(
         }
     }
     out
+}
+
+#[test]
+fn perspective_transition_preserves_depth_and_fits_the_enclosure() {
+    use super::motion::Lens;
+    for step in 0..=20 {
+        let t = step as f32 / 20.;
+        let cam = Camera {
+            yaw: 0.44 * (1. - t),
+            pitch: 0.25 + (std::f32::consts::FRAC_PI_2 - 0.25) * t,
+            lens: Some(Lens {
+                scale: 1. + 0.67 * t,
+                perspective: 1. - t,
+                spread: 0.,
+                floor: 1. - t,
+            }),
+            ..Default::default()
+        };
+        let proj = Projection::new(cam, WIDTH as usize, HEIGHT as usize);
+        for x in [-148., 148.] {
+            for y in [-243., 243.] {
+                for z in [-113., 113.] {
+                    let p = V(x, y, z);
+                    let V(u, v, d) = proj.point(p);
+                    assert!((0.0..WIDTH as f32).contains(&u) && (0.0..HEIGHT as f32).contains(&v));
+                    let delta = proj.world(u, v, d) - p;
+                    assert!(delta.dot(delta) < 1e-5);
+                }
+            }
+        }
+    }
 }

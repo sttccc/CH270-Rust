@@ -1,7 +1,7 @@
 //! Read-only client of the locally installed JZFS Sensor Bridge v2.
 //! Pull snapshots on demand. No SET_GPU, fan service, or persistent subscription.
 use crate::{
-    model::{Metrics, Snapshot, package_watts},
+    model::{Metrics, Snapshot, four_digits},
     win::Port,
 };
 use serde_json::Value;
@@ -54,20 +54,23 @@ fn response(reader: &mut impl Read, expected_seq: u32, op: &str) -> io::Result<V
 
 fn parse(body: &Value) -> io::Result<Snapshot> {
     let metric = |name: &str| body[name]["Value"].as_f64().filter(|x| x.is_finite());
-    let group = |names: [&str; 4]| -> Option<Metrics> {
-        let temp_c = metric(names[0])?;
-        if !(-80.0..=250.0).contains(&temp_c) {
-            return None;
-        }
-        Some(Metrics {
-            temp_c: temp_c as f32,
-            watts: package_watts(metric(names[1])?)?,
-            usage: metric(names[2])?.clamp(0.0, 100.0) as u8,
-            mhz: metric(names[3])?.clamp(0.0, 9999.0) as u16,
-        })
+    let group = |cpu, names: [&str; 4]| -> Option<Metrics> {
+        Metrics::from_sensor(
+            cpu,
+            metric(names[0])?,
+            metric(names[1])?,
+            metric(names[2])?,
+            metric(names[3]),
+        )
     };
-    let cpu = group(["CPU Temperature", "CPU Power", "CPU Usage", "CPU Clock"]);
-    let gpu = group(["Gpu temperature", "Gpu power", "Gpu usage", "Gpu clock"]);
+    let cpu = group(
+        true,
+        ["CPU Temperature", "CPU Power", "CPU Usage", "CPU Clock"],
+    );
+    let gpu = group(
+        false,
+        ["Gpu temperature", "Gpu power", "Gpu usage", "Gpu clock"],
+    );
     if cpu.is_none() && gpu.is_none() {
         return Err(bad("没有完整的 CPU 或 GPU 读数"));
     }
@@ -76,15 +79,11 @@ fn parse(body: &Value) -> io::Result<Snapshot> {
         .into_iter()
         .flatten()
         .filter_map(|(k, v)| {
-            let n = v.as_f64()?;
-            if k.is_empty()
-                || k.chars().count() > 100
-                || k.chars().any(char::is_control)
-                || !(0.0..=65535.0).contains(&n)
-            {
+            let n = four_digits(v.as_f64()?)?;
+            if k.is_empty() || k.chars().count() > 100 || k.chars().any(char::is_control) {
                 return None;
             }
-            Some((k.clone(), n as u16))
+            Some((k.clone(), n))
         })
         .collect();
     Ok(Snapshot { cpu, gpu, fans })
@@ -157,6 +156,27 @@ mod tests {
         assert!(response(&mut &frame[..21], 1, HELLO).is_err());
     }
 
+    #[test]
+    fn invalid_clock_and_fan_do_not_turn_into_maximum_readings() {
+        let mut data = json!({
+            "CPU Temperature":{"Value":44}, "CPU Usage":{"Value":2},
+            "CPU Clock":{"Value":65535}, "CPU Power":{"Value":36},
+            "Fan list":{"CPU":1105,"Stopped":0,"Disconnected":65535},
+            "Gpu temperature":{"Value":50}, "Gpu power":{"Value":32},
+            "Gpu usage":{"Value":5},"Gpu clock":{"Value":-1}
+        });
+        let result = parse(&data).unwrap();
+        assert!(result.gpu.is_none());
+        assert_eq!(result.cpu.unwrap().mhz, 0);
+        assert_eq!(result.fans["CPU"], 1105);
+        assert_eq!(result.fans["Stopped"], 0);
+        assert!(!result.fans.contains_key("Disconnected"));
+        data["CPU Temperature"]["Value"] = json!(255);
+        assert!(parse(&data).is_err());
+        data["CPU Temperature"]["Value"] = json!(44);
+        data["CPU Clock"]["Value"] = json!(5110);
+        assert_eq!(parse(&data).unwrap().cpu.unwrap().mhz, 5110);
+    }
     #[test]
     fn discards_impossible_power_only_for_affected_device() {
         let mut data = json!({

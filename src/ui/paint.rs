@@ -188,6 +188,13 @@ impl Canvas {
                 }
             },
         );
+        let (label, fill, ink) = if a.view.using_gpu() {
+            ("GPU 渲染", TINT, TEAL)
+        } else {
+            ("软件渲染", FILL, SOFT)
+        };
+        self.block(391, 22, 62, 24, 6, fill);
+        self.text((391, 22, 62, 24), label, 12, true, ink, DT_CENTER);
         self.block(0, HEIGHT - 52, WIDTH, 1, 0, RULE);
         if a.settings_open {
             self.text(
@@ -238,7 +245,7 @@ impl Canvas {
     fn labels(&self, a: &App, image: &twin::Image) {
         let snap = &a.status.snapshot;
         let s = &a.settings;
-        let angle = a.view.angle();
+        let angle = image.angle;
         for (i, tag) in angle.labels().iter().enumerate() {
             let (x, top) = tag.pos;
             let part = tag.part;
@@ -261,7 +268,9 @@ impl Canvas {
             if let Some((px, py)) = image.anchors[i] {
                 let py = py + twin::TOP;
                 let sign = if right { -1 } else { 1 };
-                if (px - start) * sign > 16 && py < twin::TOP + twin::HEIGHT {
+                if (px - start) * sign > 16
+                    && (twin::TOP + 6..twin::TOP + twin::HEIGHT - 6).contains(&py)
+                {
                     let elbow = px - sign * (py - mid).abs().min((px - start).abs() / 2);
                     let line = if focus { TEAL } else { 0x6ca8a1 };
                     self.line((start, mid), (elbow, mid), line);
@@ -347,9 +356,29 @@ impl Canvas {
         }
     }
     fn detail(&self, a: &App) {
+        if let Some((previous, t)) = a.view.detail_slide() {
+            // Keep both live rows clipped to the status strip while one
+            // slides out and its successor slides in from below.
+            let shift = (51. * t).round() as i32;
+            for (part, dy) in [(previous, -shift), (a.view.selected, 51 - shift)] {
+                unsafe {
+                    let saved = SaveDC(self.dc);
+                    if saved == 0 {
+                        continue;
+                    }
+                    IntersectClipRect(self.dc, 0, self.s(HEIGHT - 51), self.s(752), self.s(HEIGHT));
+                    SetViewportOrgEx(self.dc, 0, self.s(dy.abs()) * dy.signum(), null_mut());
+                    self.detail_row(a, part);
+                    RestoreDC(self.dc, saved);
+                }
+            }
+        } else {
+            self.detail_row(a, a.view.selected);
+        }
+    }
+    fn detail_row(&self, a: &App, p: Part) {
         let snap = &a.status.snapshot;
         let s = &a.settings;
-        let p = a.view.selected;
         let line = match p {
             Part::Empty | Part::Display => {
                 let (status, tint) = Self::connection(a);
@@ -407,7 +436,7 @@ impl Canvas {
         self.text((165, HEIGHT - 51, 452, 51), &line, 14, false, INK, DT_LEFT);
         self.text(
             (623, HEIGHT - 51, 109, 51),
-            "点空白取消",
+            "空白处 / Esc 返回",
             12,
             false,
             SOFT,

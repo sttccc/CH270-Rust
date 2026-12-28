@@ -138,16 +138,52 @@ enum Command {
     Stop,
 }
 
+// Changes to the requested source and publishing a completed frame use
+// the same short lock. No driver, USB or child-process call holds it.
+#[derive(Default)]
+struct Published {
+    current: Status,
+    captured: Option<SystemTime>,
+    source: Source,
+}
+
+impl Published {
+    fn get(&self, now: SystemTime) -> Status {
+        if self.captured.is_some_and(|t| interrupted(t, now)) {
+            return Status {
+                output: Output::Unavailable("采集已中断，暂时隐藏过期读数".into()),
+                ..Default::default()
+            };
+        }
+        self.current.clone()
+    }
+    fn clear(&mut self) {
+        self.current = Status::default();
+        self.captured = None;
+    }
+    fn change(&mut self, s: &Settings) {
+        if self.source != s.source {
+            self.clear();
+            self.source = s.source;
+        } else {
+            self.current.page = Page::select(s, &self.current.snapshot);
+        }
+    }
+}
+
 pub struct Worker {
     changes: mpsc::Sender<Command>,
-    status: Arc<Mutex<Status>>,
+    status: Arc<Mutex<Published>>,
     handle: Option<thread::JoinHandle<()>>,
 }
 
 impl Worker {
     pub fn start(mut settings: Settings, preview: bool) -> Self {
         let (changes, commands) = mpsc::channel();
-        let status = Arc::new(Mutex::new(Status::default()));
+        let status = Arc::new(Mutex::new(Published {
+            source: settings.source,
+            ..Default::default()
+        }));
         let visible = Arc::clone(&status);
         let handle = thread::spawn(move || {
             let mut controller = Controller::default();
@@ -168,21 +204,40 @@ impl Worker {
                 if reset || last.is_some_and(|t| interrupted(t, SystemTime::now())) {
                     // Release USB and the bridge, including the old LHM process.
                     // A new helper warms up on two post-resume observations.
-                    *visible.lock().unwrap() = Status::default();
+                    visible.lock().unwrap().clear();
                     controller = Controller::default();
                     last = None;
                 }
                 let start = Instant::now();
+                let started = SystemTime::now();
                 let mut current = controller.read(&settings);
                 // A power broadcast, shutdown or settings change can arrive while
                 // a driver is blocked. Never present that in-flight sample.
                 pending = commands.try_recv().ok();
-                if pending.is_some() || last.is_some_and(|t| interrupted(t, SystemTime::now())) {
+                let captured = SystemTime::now();
+                if pending.is_some() || last.is_some_and(|t| interrupted(t, captured)) {
+                    continue;
+                }
+                if interrupted(started, captured) {
+                    // A slow first enumeration can take up to 12 s. Discard
+                    // its sample, then read the warmed-up helper again instead
+                    // of repeatedly restarting a slow machine at login.
+                    last = Some(captured);
                     continue;
                 }
                 controller.present(&settings, &mut current, preview);
-                *visible.lock().unwrap() = current;
-                last = Some(SystemTime::now());
+                last = Some(captured);
+                {
+                    let mut published = visible.lock().unwrap();
+                    // A settings change or wake may also arrive during USB I/O.
+                    // Do not restore the old frame after the UI invalidated it.
+                    pending = commands.try_recv().ok();
+                    if pending.is_some() || interrupted(captured, SystemTime::now()) {
+                        continue;
+                    }
+                    published.current = current;
+                    published.captured = Some(captured);
+                }
                 let period = Duration::from_secs(1);
                 let delay = period.checked_sub(start.elapsed()).unwrap_or(period);
                 match commands.recv_timeout(delay) {
@@ -200,14 +255,17 @@ impl Worker {
         }
     }
     pub fn update(&self, settings: &Settings) {
+        let mut published = self.status.lock().unwrap();
+        published.change(settings);
         let _ = self.changes.send(Command::Settings(settings.clone()));
     }
     pub fn resume(&self) {
-        *self.status.lock().unwrap() = Status::default();
+        let mut published = self.status.lock().unwrap();
+        published.clear();
         let _ = self.changes.send(Command::Resume);
     }
     pub fn status(&self) -> Status {
-        self.status.lock().unwrap().clone()
+        self.status.lock().unwrap().get(SystemTime::now())
     }
 }
 
@@ -223,6 +281,46 @@ impl Drop for Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn old_samples_expire_even_if_a_driver_blocks_and_source_changes_clear_immediately() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(500);
+        let mut published = Published {
+            current: Status {
+                snapshot: Snapshot {
+                    cpu: Some(crate::model::Metrics {
+                        watts: 36,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                active: Some(Source::PawnIo),
+                output: Output::Active,
+                ..Default::default()
+            },
+            captured: Some(now),
+            source: Source::Auto,
+        };
+        assert!(
+            published
+                .get(now + Duration::from_millis(4999))
+                .snapshot
+                .cpu
+                .is_some()
+        );
+        for t in [now - Duration::from_secs(1), now + Duration::from_secs(5)] {
+            let stale = published.get(t);
+            assert_eq!(stale.snapshot, Snapshot::default());
+            assert_eq!(stale.page, Page::Off);
+            assert!(matches!(stale.output, Output::Unavailable(_)));
+        }
+        published.change(&Settings::default());
+        assert_eq!(published.get(now).page, Page::CpuFan);
+        published.change(&Settings {
+            source: Source::Hwinfo,
+            ..Default::default()
+        });
+        assert_eq!(published.get(now), Status::default());
+    }
     #[test]
     fn normal_ticks_keep_history_but_sleep_and_clock_adjustments_reset_it() {
         let t = SystemTime::UNIX_EPOCH + Duration::from_secs(500);

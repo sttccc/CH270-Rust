@@ -1,6 +1,7 @@
 //! The view is an observer. It cannot change settings, open the HID or start a collector.
 use ch270::chassis as mesh;
 pub(super) use ch270::chassis::Part;
+mod motion;
 mod raster;
 #[cfg(test)]
 mod tests;
@@ -9,6 +10,7 @@ use ch270::model::{Mode, Page, Settings, Snapshot};
 use mesh::{Mesh, V};
 pub(super) use raster::Image;
 use std::cell::RefCell;
+use std::time::Instant;
 
 pub(super) const WIDTH: i32 = 960;
 pub(super) const TOP: i32 = 68;
@@ -30,6 +32,8 @@ struct Camera {
     zoom: f32,
     exploded: bool,
     offset: (f32, f32),
+    lens: Option<motion::Lens>,
+    emphasis: f32,
 }
 impl Default for Camera {
     fn default() -> Self {
@@ -40,6 +44,8 @@ impl Default for Camera {
             zoom: 1.,
             exploded: false,
             offset: (0., 0.),
+            lens: None,
+            emphasis: 1.,
         }
     }
 }
@@ -53,15 +59,43 @@ pub(super) struct View {
     drag: Option<(i32, i32, Camera)>,
     moved: bool,
     pan: bool,
+    prefer_gpu: bool,
+    animations: bool,
+    flight: Option<motion::Flight>,
+    overview: Option<Camera>,
+    last_move: Option<(Instant, i32, i32)>,
+    velocity: (f32, f32),
     cache: RefCell<Cache>,
 }
 #[derive(Default)]
 struct Cache {
+    device: Option<raster::gpu::Device>,
     mesh: Option<Mesh>,
+    renderer: Option<raster::gpu::Renderer>,
+    gpu_failed: bool,
     last: Option<(Camera, Part, usize, usize, bool)>,
     image: Image,
 }
 impl View {
+    pub fn new(prefer_gpu: bool) -> Self {
+        Self {
+            prefer_gpu,
+            ..Default::default()
+        }
+    }
+    pub fn using_gpu(&self) -> bool {
+        self.cache.borrow().renderer.is_some()
+    }
+    /// Release all scene resources before trimming the device. Lost devices
+    /// are discarded; a healthy one can be reused on the next visible paint.
+    pub fn suspend(&mut self) {
+        self.cancel();
+        self.flight = None;
+        let cache = self.cache.get_mut();
+        let device = cache.device.take();
+        *cache = Cache::default();
+        cache.device = device.filter(|d| d.trim());
+    }
     pub fn angle(&self) -> Angle {
         self.camera.angle
     }
@@ -71,13 +105,15 @@ impl View {
             Angle::Left => (-std::f32::consts::FRAC_PI_2, 0.),
             Angle::Orbit => (Camera::default().yaw, Camera::default().pitch),
         };
-        self.camera = Camera {
+        let target = Camera {
             angle,
             yaw,
             pitch,
             exploded: self.camera.exploded,
             ..Camera::default()
         };
+        self.overview = None;
+        self.goto(target, self.selected, 420);
         self.cancel();
     }
     pub fn exploded(&self) -> bool {
@@ -85,16 +121,26 @@ impl View {
     }
     pub fn toggle_explode(&mut self) {
         self.cancel();
-        self.camera.exploded = !self.camera.exploded;
-        self.camera.zoom = 1.;
-        self.camera.offset = (0., 0.);
-        if self.selected == Part::Case {
-            self.selected = Part::Empty;
-        }
+        let target = Camera {
+            exploded: !self.camera.exploded,
+            zoom: 1.,
+            offset: (0., 0.),
+            ..self.camera
+        };
+        self.overview = None;
+        self.goto(
+            target,
+            if self.selected == Part::Case {
+                Part::Empty
+            } else {
+                self.selected
+            },
+            440,
+        );
     }
     pub fn reset(&mut self) {
-        self.camera = Camera::default();
-        self.selected = Part::Empty;
+        self.overview = None;
+        self.goto(Camera::default(), Part::Empty, 420);
         self.cancel();
         self.hide_labels = false;
     }
@@ -104,7 +150,9 @@ impl View {
     pub fn down(&mut self, x: i32, y: i32, pan: bool) {
         self.over_base = false;
         self.pan = pan;
-        self.drag = Some((x, y, self.camera));
+        self.drag = Some((x, y, self.drag_origin()));
+        self.last_move = Some((Instant::now(), x, y));
+        self.velocity = (0., 0.);
         self.moved = false;
     }
     pub fn dragging(&self) -> bool {
@@ -115,7 +163,12 @@ impl View {
             return false;
         };
         let (dx, dy) = (x - sx, y - sy);
-        self.moved |= dx.abs() + dy.abs() > 3;
+        if !self.moved && dx.abs() + dy.abs() > 3 {
+            self.moved = true;
+            self.flight = None;
+            self.camera = c;
+        }
+        self.track_motion(x, y, Instant::now());
         if self.moved && self.pan {
             self.camera.offset = (
                 (c.offset.0 + dx as f32).clamp(-310., 310.),
@@ -124,7 +177,10 @@ impl View {
         } else if self.moved {
             self.camera.angle = Angle::Orbit;
             self.camera.yaw = c.yaw - dx as f32 * 0.009;
-            self.camera.pitch = (c.pitch + dy as f32 * 0.009).clamp(-1.45, 1.45);
+            let travel = (dx as f32).hypot(dy as f32);
+            let limit = (c.pitch - travel * 0.004).max(1.45);
+            self.camera.pitch = (c.pitch + dy as f32 * 0.009).clamp(-1.45, limit);
+            self.orbit_lens(c, travel);
         }
         self.moved
     }
@@ -133,7 +189,8 @@ impl View {
             return;
         }
         self.over_base = false;
-        let c = &mut self.camera;
+        let mut target = self.camera;
+        let c = &mut target;
         let zoom = (c.zoom * 1.12f32.powf(delta as f32 / 120.)).clamp(0.64, 2.25);
         let k = zoom / c.zoom;
         let center = (WIDTH as f32 * 0.5, HEIGHT as f32 * CENTER_Y);
@@ -146,10 +203,15 @@ impl View {
             )
         };
         c.zoom = zoom;
+        self.goto(target, self.selected, 145);
     }
     pub fn cancel(&mut self) {
+        if self.drag.is_some() && self.moved {
+            self.camera.lens = None;
+        }
         self.over_base = false;
         self.drag = None;
+        self.last_move = None;
     }
     pub fn pick(&self, x: i32, y: i32) -> Part {
         self.cache.borrow().image.pick(x, y, !self.hide_labels)
@@ -162,20 +224,22 @@ impl View {
     /// Only an unmodified left click on the visible base requests its settings.
     /// Retain the current part selection so it is still there on return.
     pub fn up(&mut self, x: i32, y: i32) -> bool {
-        let click = self.drag.is_some() && !self.motion(x, y) && !self.pan;
+        if self.drag.is_none() {
+            return false;
+        }
+        let moved = self.motion(x, y);
+        if moved {
+            self.glide(Instant::now());
+        }
         self.cancel();
-        if !click {
+        if moved || self.pan {
             return false;
         }
         let part = self.pick(x, y);
         if part == Part::Display {
             return true;
         }
-        self.selected = if self.selected == part {
-            Part::Empty
-        } else {
-            part
-        };
+        self.inspect(part, x, y);
         false
     }
     pub fn draw(
@@ -188,24 +252,49 @@ impl View {
     ) {
         // The settings sheet always shows the front of the base, including
         // when opened via the keyboard from a top or exploded view.
-        let (camera, selected) = if let Some(x) = preview_center {
-            (
-                Camera {
-                    offset: ((x - WIDTH / 2) as f32, 0.),
-                    ..Camera::default()
-                },
-                Part::Empty,
-            )
+        let (camera, selected) = if let Some(f) = &self.flight {
+            f.frame()
+        } else if let Some(x) = preview_center {
+            (Camera::panel(x), Part::Empty)
         } else {
             (self.camera, self.selected)
         };
-        let quick = self.dragging() && self.moved;
+        let quick = (self.dragging() && self.moved) || (self.animating() && !self.using_gpu());
         let key = (camera, selected, width, height, quick);
         let mut cache = self.cache.borrow_mut();
-        let Cache { mesh, last, image } = &mut *cache;
+        let Cache {
+            mesh,
+            device,
+            renderer,
+            gpu_failed,
+            last,
+            image,
+        } = &mut *cache;
         if *last != Some(key) {
             let scene = mesh.get_or_insert_with(mesh::case);
-            *image = raster::render(scene, camera, selected, width, height, quick);
+            let accelerated = if self.prefer_gpu && !*gpu_failed {
+                if renderer.is_none() {
+                    if device.is_none() {
+                        *device = raster::gpu::Device::new().ok();
+                    }
+                    *renderer = device
+                        .as_ref()
+                        .and_then(|d| raster::gpu::Renderer::new(d, scene).ok());
+                }
+                renderer
+                    .as_mut()
+                    .and_then(|r| r.render(camera, selected, width, height, quick).ok())
+            } else {
+                None
+            };
+            *image = accelerated.unwrap_or_else(|| {
+                // Device creation, resize and Map can all fail, including
+                // partway through a drag. Finish the same frame in software.
+                *renderer = None;
+                *device = None;
+                *gpu_failed = self.prefer_gpu;
+                raster::render(scene, camera, selected, width, height, quick)
+            });
             *last = Some(key);
         }
         image.update(led, self.over_base && preview_center.is_none());
@@ -214,6 +303,29 @@ impl View {
 }
 
 const CENTER_Y: f32 = 0.483;
+
+/// A standalone hardware check. Never start a collector or fall back silently.
+pub(super) fn check_renderer() -> std::io::Result<()> {
+    let graphics_error =
+        |e: windows::core::Error| std::io::Error::other(format!("Direct3D 11: {e}"));
+    let device = raster::gpu::Device::new().map_err(graphics_error)?;
+    let mut gpu = raster::gpu::Renderer::new(&device, &mesh::case()).map_err(graphics_error)?;
+    let adapter = gpu.adapter_name().map_err(graphics_error)?;
+    let image = gpu
+        .render(
+            Camera::default(),
+            Part::Empty,
+            WIDTH as usize,
+            HEIGHT as usize,
+            false,
+        )
+        .map_err(graphics_error)?;
+    if !(0..HEIGHT).any(|y| image.pick(WIDTH / 2, y, false) == Part::Display) {
+        return Err(std::io::Error::other("未检测到数显底座的渲染结果"));
+    }
+    println!("Direct3D 11 OK | {adapter} | {WIDTH}x{HEIGHT}");
+    Ok(())
+}
 
 /// The same fixed field and missing-value policies as the controller. A
 /// missing PSU sensor is shown as unknown in the UI and never as a reading.

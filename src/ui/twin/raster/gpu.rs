@@ -1,0 +1,608 @@
+//! Hardware Direct3D 11 scene. The native window composites GDI labels over a
+//! cached DIB, so only camera/selection changes incur a resolve and readback.
+use super::{Camera, DIST, HEIGHT, Image, Mesh, Part, Projection, V, WIDTH, finish, samples};
+use windows::{
+    Win32::{
+        Foundation::{E_FAIL, HMODULE},
+        Graphics::{Direct3D::*, Direct3D11::*, Dxgi::Common::*},
+    },
+    core::{Error, Result, s},
+};
+
+const PARTS: [Part; 12] = [
+    Part::Empty,
+    Part::Case,
+    Part::Board,
+    Part::Memory,
+    Part::Cpu,
+    Part::Gpu,
+    Part::Psu,
+    Part::Fan,
+    Part::Top,
+    Part::Side,
+    Part::Bottom,
+    Part::Display,
+];
+
+fn create<T>(f: impl FnOnce(*mut Option<T>) -> Result<()>) -> Result<T> {
+    let mut object = None;
+    f(&mut object)?;
+    object.ok_or_else(|| Error::from_hresult(E_FAIL))
+}
+
+#[repr(C)]
+struct Vertex {
+    position: [f32; 3],
+    normal: [f32; 3],
+    color: u32,
+    part: u32,
+}
+
+// Matches the float4 registers of Camera in scene.hlsl.
+#[repr(C)]
+struct Uniforms {
+    axes: [[f32; 4]; 3],
+    projection: [f32; 4],
+    canvas: [f32; 4],
+    mode: [f32; 4],
+    viewport: [f32; 4],
+    shifts: [[f32; 4]; PARTS.len()],
+}
+
+struct Targets {
+    size: (usize, usize),
+    color: ID3D11RenderTargetView,
+    depth: ID3D11DepthStencilView,
+    inputs: [Option<ID3D11ShaderResourceView>; 2],
+    output: ID3D11Texture2D,
+    resolved: ID3D11RenderTargetView,
+    staging: ID3D11Texture2D,
+}
+
+impl Targets {
+    fn new(device: &ID3D11Device, width: usize, height: usize) -> Result<Self> {
+        // During motion the viewport uses only the upper left quarter.
+        // This avoids reallocating targets at the start/end of every drag.
+        let ss = samples(width, height, false);
+        let full = D3D11_TEXTURE2D_DESC {
+            Width: (width * ss) as u32,
+            Height: (height * ss) as u32,
+            MipLevels: 1,
+            ArraySize: 1,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            ..Default::default()
+        };
+        let single = D3D11_TEXTURE2D_DESC {
+            Width: width as u32,
+            Height: height as u32,
+            Format: DXGI_FORMAT_R32G32_UINT,
+            ..full
+        };
+        let texture = |desc: D3D11_TEXTURE2D_DESC| unsafe {
+            create(|out| device.CreateTexture2D(&desc, None, Some(out)))
+        };
+        let rgb = texture(D3D11_TEXTURE2D_DESC {
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            BindFlags: (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE).0 as u32,
+            ..full
+        })?;
+        let z = texture(D3D11_TEXTURE2D_DESC {
+            Format: DXGI_FORMAT_R32_TYPELESS,
+            BindFlags: (D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE).0 as u32,
+            ..full
+        })?;
+        let output = texture(D3D11_TEXTURE2D_DESC {
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            ..single
+        })?;
+        let staging = texture(D3D11_TEXTURE2D_DESC {
+            Usage: D3D11_USAGE_STAGING,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            ..single
+        })?;
+        let write_depth = D3D11_DEPTH_STENCIL_VIEW_DESC {
+            Format: DXGI_FORMAT_D32_FLOAT,
+            ViewDimension: D3D11_DSV_DIMENSION_TEXTURE2D,
+            ..Default::default()
+        };
+        let read_depth = D3D11_SHADER_RESOURCE_VIEW_DESC {
+            Format: DXGI_FORMAT_R32_FLOAT,
+            ViewDimension: D3D_SRV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 {
+                Texture2D: D3D11_TEX2D_SRV {
+                    MostDetailedMip: 0,
+                    MipLevels: 1,
+                },
+            },
+        };
+        unsafe {
+            Ok(Self {
+                size: (width, height),
+                color: create(|o| device.CreateRenderTargetView(&rgb, None, Some(o)))?,
+                depth: create(|o| device.CreateDepthStencilView(&z, Some(&write_depth), Some(o)))?,
+                inputs: [
+                    Some(create(|o| {
+                        device.CreateShaderResourceView(&rgb, None, Some(o))
+                    })?),
+                    Some(create(|o| {
+                        device.CreateShaderResourceView(&z, Some(&read_depth), Some(o))
+                    })?),
+                ],
+                resolved: create(|o| device.CreateRenderTargetView(&output, None, Some(o)))?,
+                output,
+                staging,
+            })
+        }
+    }
+}
+
+// Retain just the D3D device across tray transitions. Recreating it on
+// every restore accumulates driver handles on some NVIDIA configurations.
+pub(in crate::ui::twin) struct Device(ID3D11Device);
+
+impl Device {
+    pub(in crate::ui::twin) fn new() -> Result<Self> {
+        let mut device = None;
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&[D3D_FEATURE_LEVEL_11_0]),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                None,
+            )?;
+        }
+        device.map(Self).ok_or_else(|| Error::from_hresult(E_FAIL))
+    }
+
+    pub(in crate::ui::twin) fn trim(&self) -> bool {
+        use windows::{Win32::Graphics::Dxgi::IDXGIDevice3, core::Interface};
+        unsafe {
+            if self.0.GetDeviceRemovedReason().is_err() {
+                return false;
+            }
+            if let Ok(dxgi) = self.0.cast::<IDXGIDevice3>() {
+                dxgi.Trim();
+            }
+        }
+        true
+    }
+}
+
+pub(in crate::ui::twin) struct Renderer {
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    layout: ID3D11InputLayout,
+    vertices: ID3D11Buffer,
+    indices: ID3D11Buffer,
+    opaque: u32,
+    glass: Vec<(u32, [V; 3], Part)>,
+    uniforms: ID3D11Buffer,
+    geometry: ID3D11VertexShader,
+    screen: ID3D11VertexShader,
+    studio: ID3D11PixelShader,
+    surface: ID3D11PixelShader,
+    resolve: ID3D11PixelShader,
+    blend: ID3D11BlendState,
+    write: ID3D11DepthStencilState,
+    test: ID3D11DepthStencilState,
+    targets: Option<Targets>,
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        // The immediate context holds references to bound buffers and
+        // shaders. Release these even when rendering stops for the tray.
+        unsafe {
+            self.context.ClearState();
+            self.context.Flush();
+        }
+    }
+}
+
+impl Renderer {
+    pub(in crate::ui::twin) fn adapter_name(&self) -> Result<String> {
+        use windows::{Win32::Graphics::Dxgi::IDXGIDevice, core::Interface};
+        let name = unsafe {
+            self.device
+                .cast::<IDXGIDevice>()?
+                .GetAdapter()?
+                .GetDesc()?
+                .Description
+        };
+        let end = name.iter().position(|&ch| ch == 0).unwrap_or(name.len());
+        Ok(String::from_utf16_lossy(&name[..end]))
+    }
+
+    pub(in crate::ui::twin) fn new(adapter: &Device, scene: &Mesh) -> Result<Self> {
+        let device = adapter.0.clone();
+        let context = unsafe { device.GetImmediateContext()? };
+        let mut data = Vec::with_capacity(scene.faces.len() * 3);
+        let mut glass = Vec::new();
+        let mut opaque = 0;
+        for transparent in [false, true] {
+            for face in &scene.faces {
+                if (1..255).contains(&(face.color >> 24)) != transparent {
+                    continue;
+                }
+                if transparent {
+                    glass.push((data.len() as u32, face.vertices, face.part));
+                } else {
+                    opaque += 3;
+                }
+                let V(a, b, c) = face.normal;
+                for V(x, y, z) in face.vertices {
+                    data.push(Vertex {
+                        position: [x, y, z],
+                        normal: [a, b, c],
+                        color: face.color,
+                        part: face.part as u32,
+                    });
+                }
+            }
+        }
+        let buffer =
+            |bytes: usize, bind: D3D11_BIND_FLAG, initial: Option<D3D11_SUBRESOURCE_DATA>| unsafe {
+                let desc = D3D11_BUFFER_DESC {
+                    ByteWidth: bytes as u32,
+                    BindFlags: bind.0 as u32,
+                    Usage: if initial.is_some() {
+                        D3D11_USAGE_IMMUTABLE
+                    } else {
+                        D3D11_USAGE_DEFAULT
+                    },
+                    ..Default::default()
+                };
+                create(|o| {
+                    device.CreateBuffer(&desc, initial.as_ref().map(std::ptr::from_ref), Some(o))
+                })
+            };
+        let vertices = buffer(
+            size_of_val(data.as_slice()),
+            D3D11_BIND_VERTEX_BUFFER,
+            Some(D3D11_SUBRESOURCE_DATA {
+                pSysMem: data.as_ptr().cast(),
+                ..Default::default()
+            }),
+        )?;
+        let indices = buffer(
+            glass.len().max(1) * size_of::<[u32; 3]>(),
+            D3D11_BIND_INDEX_BUFFER,
+            None,
+        )?;
+        let uniforms = buffer(size_of::<Uniforms>(), D3D11_BIND_CONSTANT_BUFFER, None)?;
+        let attr = |semantic, format, offset| D3D11_INPUT_ELEMENT_DESC {
+            SemanticName: semantic,
+            Format: format,
+            AlignedByteOffset: offset,
+            ..Default::default()
+        };
+        let attributes = [
+            attr(s!("POSITION"), DXGI_FORMAT_R32G32B32_FLOAT, 0),
+            attr(s!("NORMAL"), DXGI_FORMAT_R32G32B32_FLOAT, 12),
+            attr(s!("COLOR"), DXGI_FORMAT_R32_UINT, 24),
+            attr(s!("PART"), DXGI_FORMAT_R32_UINT, 28),
+        ];
+        let geometry_code = include_bytes!(concat!(env!("OUT_DIR"), "/geometry.cso"));
+        let vertex =
+            |code: &[u8]| unsafe { create(|o| device.CreateVertexShader(code, None, Some(o))) };
+        let pixel =
+            |code: &[u8]| unsafe { create(|o| device.CreatePixelShader(code, None, Some(o))) };
+        let depth = |mask| unsafe {
+            let desc = D3D11_DEPTH_STENCIL_DESC {
+                DepthEnable: true.into(),
+                DepthFunc: D3D11_COMPARISON_GREATER,
+                DepthWriteMask: mask,
+                ..Default::default()
+            };
+            create(|o| device.CreateDepthStencilState(&desc, Some(o)))
+        };
+        let mut blending = D3D11_BLEND_DESC::default();
+        blending.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+            BlendEnable: true.into(),
+            SrcBlend: D3D11_BLEND_SRC_ALPHA,
+            DestBlend: D3D11_BLEND_INV_SRC_ALPHA,
+            BlendOp: D3D11_BLEND_OP_ADD,
+            SrcBlendAlpha: D3D11_BLEND_ZERO,
+            DestBlendAlpha: D3D11_BLEND_ONE,
+            BlendOpAlpha: D3D11_BLEND_OP_ADD,
+            RenderTargetWriteMask: 7,
+        };
+        let raster = D3D11_RASTERIZER_DESC {
+            CullMode: D3D11_CULL_NONE,
+            FillMode: D3D11_FILL_SOLID,
+            DepthClipEnable: true.into(),
+            ..Default::default()
+        };
+        unsafe {
+            let state = create(|o| device.CreateRasterizerState(&raster, Some(o)))?;
+            context.RSSetState(&state);
+            context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            context.VSSetConstantBuffers(0, Some(&[Some(uniforms.clone())]));
+            context.PSSetConstantBuffers(0, Some(&[Some(uniforms.clone())]));
+            Ok(Self {
+                layout: create(|o| device.CreateInputLayout(&attributes, geometry_code, Some(o)))?,
+                geometry: vertex(geometry_code)?,
+                screen: vertex(include_bytes!(concat!(env!("OUT_DIR"), "/screen.cso")))?,
+                studio: pixel(include_bytes!(concat!(env!("OUT_DIR"), "/studio.cso")))?,
+                surface: pixel(include_bytes!(concat!(env!("OUT_DIR"), "/surface.cso")))?,
+                resolve: pixel(include_bytes!(concat!(env!("OUT_DIR"), "/resolve.cso")))?,
+                blend: create(|o| device.CreateBlendState(&blending, Some(o)))?,
+                write: depth(D3D11_DEPTH_WRITE_MASK_ALL)?,
+                test: depth(D3D11_DEPTH_WRITE_MASK_ZERO)?,
+                vertices,
+                indices,
+                opaque,
+                glass,
+                uniforms,
+                device,
+                context,
+                targets: None,
+            })
+        }
+    }
+
+    fn glass_order(&self, proj: &Projection) -> Vec<[u32; 3]> {
+        let mut order: Vec<_> = self
+            .glass
+            .iter()
+            .map(|&(i, vertices, part)| {
+                let offset = proj.offset(part);
+                let z = vertices.map(|p| proj.point(p + offset).2);
+                (z[0] + z[1] + z[2], i)
+            })
+            .collect();
+        order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        order.into_iter().map(|(_, i)| [i, i + 1, i + 2]).collect()
+    }
+
+    pub(in crate::ui::twin) fn render(
+        &mut self,
+        cam: Camera,
+        focus: Part,
+        width: usize,
+        height: usize,
+        quick: bool,
+    ) -> Result<Image> {
+        let ss = samples(width, height, quick);
+        let (w, h) = (width * ss, height * ss);
+        let proj = Projection::new(cam, w, h);
+        let axis = |V(x, y, z): V| [x, y, z, 0.];
+        let params = Uniforms {
+            axes: [proj.right, proj.up, proj.eye].map(axis),
+            projection: [proj.width, proj.height, proj.scale, DIST],
+            canvas: [w as f32, h as f32, ss as f32, focus as u8 as f32],
+            mode: [
+                proj.perspective,
+                proj.spread,
+                super::lens(cam).floor,
+                quick as u8 as f32,
+            ],
+            viewport: [WIDTH as f32, HEIGHT as f32, cam.zoom, cam.emphasis],
+            shifts: PARTS.map(|p| axis(proj.offset(p))),
+        };
+        let viewport = |w, h| D3D11_VIEWPORT {
+            Width: w as f32,
+            Height: h as f32,
+            MaxDepth: 1.,
+            ..Default::default()
+        };
+        let indices = self.glass_order(&proj);
+        if self.targets.as_ref().map(|t| t.size) != Some((width, height)) {
+            self.targets = None;
+            self.targets = Some(Targets::new(&self.device, width, height)?);
+        }
+        let t = self
+            .targets
+            .as_ref()
+            .ok_or_else(|| Error::from_hresult(E_FAIL))?;
+        let ctx = &self.context;
+        unsafe {
+            // The buffers match the exact sizes of params and indices. D3D11
+            // copies the source bytes during UpdateSubresource.
+            ctx.UpdateSubresource(
+                &self.uniforms,
+                0,
+                None,
+                std::ptr::from_ref(&params).cast(),
+                0,
+                0,
+            );
+            ctx.RSSetViewports(Some(&[viewport(w, h)]));
+            let color = [Some(t.color.clone())];
+            ctx.OMSetRenderTargets(Some(&color), None);
+            ctx.IASetInputLayout(None);
+            ctx.VSSetShader(&self.screen, None);
+            ctx.PSSetShader(&self.studio, None);
+            ctx.Draw(3, 0);
+
+            ctx.ClearDepthStencilView(&t.depth, D3D11_CLEAR_DEPTH.0, 0., 0);
+            ctx.OMSetRenderTargets(Some(&color), &t.depth);
+            ctx.OMSetDepthStencilState(&self.write, 0);
+            ctx.IASetInputLayout(&self.layout);
+            ctx.IASetVertexBuffers(
+                0,
+                1,
+                Some(&Some(self.vertices.clone())),
+                Some(&(size_of::<Vertex>() as u32)),
+                Some(&0),
+            );
+            ctx.VSSetShader(&self.geometry, None);
+            ctx.PSSetShader(&self.surface, None);
+            ctx.Draw(self.opaque, 0);
+
+            if !indices.is_empty() {
+                ctx.UpdateSubresource(&self.indices, 0, None, indices.as_ptr().cast(), 0, 0);
+                ctx.IASetIndexBuffer(&self.indices, DXGI_FORMAT_R32_UINT, 0);
+                ctx.OMSetDepthStencilState(&self.test, 0);
+                ctx.OMSetBlendState(&self.blend, None, u32::MAX);
+                ctx.DrawIndexed(indices.len() as u32 * 3, 0, 0);
+                ctx.OMSetBlendState(None, None, u32::MAX);
+            }
+
+            ctx.RSSetViewports(Some(&[viewport(width, height)]));
+            ctx.OMSetRenderTargets(Some(&[Some(t.resolved.clone())]), None);
+            ctx.IASetInputLayout(None);
+            ctx.VSSetShader(&self.screen, None);
+            ctx.PSSetShaderResources(0, Some(&t.inputs));
+            ctx.PSSetShader(&self.resolve, None);
+            ctx.Draw(3, 0);
+            ctx.PSSetShaderResources(0, Some(&[None, None]));
+            ctx.OMSetRenderTargets(None, None);
+            ctx.CopyResource(&t.staging, &t.output);
+
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            ctx.Map(&t.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            // RowPitch may include padding between rows. Use only the valid
+            // texels of each row, never the padding at the end of a texture.
+            let stride = mapped.RowPitch as usize;
+            if mapped.pData.is_null() || stride < width * 8 {
+                ctx.Unmap(&t.staging, 0);
+                return Err(Error::from_hresult(E_FAIL));
+            }
+            let image = finish(cam, width, height, quick, &proj, |x, y| {
+                let pixel = mapped.pData.byte_add(y * stride + x * 8).cast::<[u32; 2]>();
+                let [packed, z] = pixel.read_unaligned();
+                let part = PARTS
+                    .get((packed >> 24) as usize)
+                    .copied()
+                    .unwrap_or_default();
+                (packed & 0xffffff, part, f32::from_bits(z))
+            });
+            ctx.Unmap(&t.staging, 0);
+            self.device.GetDeviceRemovedReason()?;
+            Ok(image)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::twin::Angle;
+    use std::time::Instant;
+
+    #[test]
+    fn vertex_and_shader_layout_match() {
+        assert_eq!(size_of::<Vertex>(), 32);
+        assert_eq!(size_of::<Uniforms>(), 19 * 16);
+        for (i, part) in PARTS.iter().enumerate() {
+            assert_eq!(*part as usize, i);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a real D3D11 adapter, no sensors or HID"]
+    fn hardware_matches_software() -> Result<()> {
+        let mesh = ch270::chassis::case();
+        let adapter = Device::new()?;
+        let mut renderer = Renderer::new(&adapter, &mesh)?;
+        println!("D3D11: {}", renderer.adapter_name()?);
+        let (w, h) = (WIDTH as usize, HEIGHT as usize);
+        for (angle, exploded, quick, part) in [
+            (Angle::Orbit, false, false, Part::Empty),
+            (Angle::Orbit, true, false, Part::Gpu),
+            (Angle::Top, false, false, Part::Psu),
+            (Angle::Left, false, false, Part::Side),
+            (Angle::Orbit, false, true, Part::Empty),
+            (Angle::Orbit, false, false, Part::Cpu),
+        ] {
+            let mut camera = Camera {
+                angle,
+                exploded,
+                ..Default::default()
+            };
+            if part == Part::Cpu {
+                camera.pitch = 0.68;
+                camera.emphasis = 0.55;
+                camera.lens = Some(crate::ui::twin::motion::Lens {
+                    scale: 1.26,
+                    perspective: 0.48,
+                    spread: 0.32,
+                    floor: 0.65,
+                });
+            }
+            let mut gpu = renderer.render(camera, part, w, h, quick)?;
+            let cpu = super::super::render(&mesh, camera, part, w, h, quick);
+            let hits = gpu.ids.iter().zip(&cpu.ids).filter(|(a, b)| a == b).count();
+            let error: u64 = gpu
+                .pixels
+                .iter()
+                .zip(&cpu.pixels)
+                .map(|(a, b)| {
+                    [0, 8, 16]
+                        .into_iter()
+                        .map(|n| u64::from(((a >> n) & 255u32).abs_diff((b >> n) & 255u32)))
+                        .sum::<u64>()
+                })
+                .sum();
+            let mae = error as f64 / (w * h * 3) as f64;
+            println!(
+                "{angle:?} exploded={exploded} quick={quick} hits={hits}/{} color MAE={mae:.2}",
+                w * h
+            );
+            assert!(hits > w * h * 99 / 100);
+            assert!(mae < 7.);
+            if camera == Camera::default() {
+                assert!(!gpu.spots.is_empty());
+                let original = gpu.pixels.clone();
+                gpu.update(Some([44, 36, 2, 1105]), false);
+                assert_ne!(original, gpu.pixels);
+                gpu.update(None, false);
+                assert_eq!(original, gpu.pixels);
+            }
+        }
+        for gpu in [true, false] {
+            let count = if gpu { 60 } else { 12 };
+            let start = Instant::now();
+            for i in 0..count {
+                let cam = Camera {
+                    yaw: 0.4 + (i % 12) as f32 * 0.05,
+                    ..Default::default()
+                };
+                let img = if gpu {
+                    renderer.render(cam, Part::Empty, w, h, true)?
+                } else {
+                    super::super::render(&mesh, cam, Part::Empty, w, h, true)
+                };
+                std::hint::black_box(img);
+            }
+            println!(
+                "960x632 orbit, GPU={gpu}, {} frames, {:.2} ms/frame incl. readback, no GDI",
+                count,
+                start.elapsed().as_secs_f64() * 1000. / count as f64
+            );
+        }
+        for (w, h) in [(1200, 790), (1440, 948), (1920, 1264), (697, 459)] {
+            let img = renderer.render(Camera::default(), Part::Empty, w, h, false)?;
+            assert_eq!(img.ids.len(), w * h);
+            assert!(!img.spots.is_empty());
+            assert!(!img.base_edge.is_empty());
+        }
+        drop(renderer);
+        assert!(adapter.trim());
+        let mut view = crate::ui::twin::View::new(true);
+        assert!(view.cache.borrow().device.is_none());
+        let mut first = None;
+        for _ in 0..8 {
+            view.draw(w, h, None, None, |img| {
+                assert_eq!(img.pick(430, 537, false), Part::Display);
+            });
+            assert!(view.using_gpu());
+            view.suspend();
+            let cache = view.cache.borrow();
+            assert!(cache.renderer.is_none() && cache.mesh.is_none());
+            assert!(cache.image.pixels.is_empty());
+            let device = &cache.device.as_ref().unwrap().0;
+            assert_eq!(device, first.get_or_insert_with(|| device.clone()));
+        }
+        Ok(())
+    }
+}

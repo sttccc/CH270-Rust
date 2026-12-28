@@ -1,5 +1,5 @@
 //! Translate original sensor labels, never display aliases or historical peaks.
-use crate::model::{Metrics, Snapshot, package_watts};
+use crate::model::{Metrics, Snapshot, four_digits};
 use serde::Deserialize;
 
 #[derive(Default, Deserialize)]
@@ -95,7 +95,7 @@ impl Device {
                     ],
                 )?,
                 // Frequency isn't needed when the user selected fan RPM.
-                self.cpu_clock().unwrap_or_default(),
+                self.cpu_clock(),
             )
         } else {
             (
@@ -124,25 +124,10 @@ impl Device {
                         "GPU D3D Usage",
                     ],
                 )?,
-                self.value("Clock", &["GPU Clock", "GPU Core", "GPU Core Clock"])?,
+                self.value("Clock", &["GPU Clock", "GPU Core", "GPU Core Clock"]),
             )
         };
-        // When driver access is denied some LHM backends return all-zero counters.
-        // Zero load and a stopped fan, on the other hand, are valid readings.
-        if !(-50.0..=150.0).contains(&temp)
-            || !(0.0..=9999.0).contains(&clock)
-            || usage < 0.0
-            || (cpu && (temp == 0.0 || watts == 0.0))
-            || (temp == 0.0 && watts == 0.0)
-        {
-            return None;
-        }
-        Some(Metrics {
-            temp_c: temp as f32,
-            watts: package_watts(watts)?,
-            usage: usage.min(100.0) as u8,
-            mhz: clock as u16,
-        })
+        Metrics::from_sensor(cpu, temp, watts, usage, clock)
     }
 
     fn discrete(&self) -> bool {
@@ -197,13 +182,15 @@ pub(super) fn snapshot(devices: &[Device]) -> Snapshot {
             "Motherboard" | "SuperIO" | "EmbeddedController" => {
                 for (k, n, rpm) in &d.readings {
                     if k != "Fan"
-                        || !(0.0..=65535.0).contains(rpm)
                         || n.trim().is_empty()
                         || n.chars().count() > 90
                         || n.chars().any(char::is_control)
                     {
                         continue;
                     }
+                    let Some(speed) = four_digits(*rpm) else {
+                        continue;
+                    };
                     let name = fan_name(n.trim());
                     // Keep identically named headers accessible without replacing the first.
                     let mut key = name.clone();
@@ -213,7 +200,7 @@ pub(super) fn snapshot(devices: &[Device]) -> Snapshot {
                         }
                         key = format!("{name} ({index})");
                     }
-                    out.fans.insert(key, *rpm as u16);
+                    out.fans.insert(key, speed);
                 }
             }
             _ => {}

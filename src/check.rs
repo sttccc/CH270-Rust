@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const HELP: &str = "ch270.exe --check [--source auto|pawnio|hwinfo|deepcool] [--mode cpu|gpu] [--samples 1..60] [--report] [--test]\nch270.exe --verify | --licenses | --preview | --tray";
+const HELP: &str = "ch270.exe --check [--source auto|pawnio|hwinfo|deepcool] [--mode cpu|gpu] [--samples 1..60] [--report] [--test]\nch270.exe --verify | --licenses | --check-renderer\nch270.exe [--preview] [--tray] [--software]";
 
 pub fn licenses() -> io::Result<()> {
     let dir = env::current_dir()?.join(concat!("CH270-licenses-v", env!("CARGO_PKG_VERSION")));
