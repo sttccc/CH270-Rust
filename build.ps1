@@ -57,7 +57,7 @@ try {
     Copy-Item -LiteralPath 'README.md','使用说明.txt','LICENSE' -Destination $dist -Force
     $docs = Join-Path $dist 'docs'
     New-Item -ItemType Directory -Force -Path $docs | Out-Null
-    $screens = @('docs\CH270.png','docs\CH270-settings.png','docs\CH270-exploded.png','docs\CH270-top.png','docs\CH270-left.png')
+    $screens = @('docs\CH270.png','docs\CH270-settings.png','docs\CH270-dynamics.png','docs\CH270-exploded.png','docs\CH270-top.png','docs\CH270-left.png')
     Copy-Item -LiteralPath $screens -Destination $docs -Force
     # The editable reference model is optional. The executable has its own mesh.
     $model = Join-Path $PSScriptRoot ".work\CH270-$([guid]::NewGuid()).glb"

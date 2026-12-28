@@ -141,6 +141,31 @@ impl Canvas {
         }
     }
 
+    // Keep motion legible at angles where the tower hides the real CPU rotor.
+    fn fan_icon(&self, x: i32, y: i32, r: i32, angle: f32, tint: u32) {
+        for i in 0..5 {
+            let (sin, cos) = (angle + i as f32 * std::f32::consts::TAU / 5.).sin_cos();
+            let points = [
+                (0.11, 0.),
+                (0.45, -0.21),
+                (0.88, -0.06),
+                (0.98, 0.18),
+                (0.92, 0.42),
+                (0.66, 0.49),
+                (0.31, 0.18),
+            ]
+            .map(|(u, v)| {
+                (
+                    x + ((u * cos - v * sin) * r as f32).round() as i32,
+                    y + ((u * sin + v * cos) * r as f32).round() as i32,
+                )
+            });
+            self.poly(&points, tint);
+        }
+        self.block(x - 3, y - 3, 6, 6, 3, tint);
+        self.block(x - 1, y - 1, 2, 2, 1, BACK);
+    }
+
     fn window(&self, a: &App) {
         self.block(0, 0, WIDTH + 2, HEIGHT + 2, 0, BACK);
         self.block(0, twin::TOP - 1, WIDTH, 1, 0, RULE);
@@ -179,11 +204,11 @@ impl Canvas {
         a.view.draw(
             w,
             h,
-            a.settings_open.then_some(PANEL.left / 2),
+            (a.panel != Panel::Closed).then_some(PANEL.left / 2),
             twin::display(&a.settings, &a.status.snapshot),
             |image| {
                 self.model(image);
-                if !a.settings_open && !a.view.hide_labels {
+                if a.panel == Panel::Closed && !a.view.hide_labels {
                     self.labels(a, image);
                 }
             },
@@ -196,7 +221,7 @@ impl Canvas {
         self.block(391, 22, 62, 24, 6, fill);
         self.text((391, 22, 62, 24), label, 12, true, ink, DT_CENTER);
         self.block(0, HEIGHT - 52, WIDTH, 1, 0, RULE);
-        if a.settings_open {
+        if a.panel != Panel::Closed {
             self.text(
                 (0, HEIGHT - 51, PANEL.left, 51),
                 "点击空白处或按 Esc 返回原视角",
@@ -205,7 +230,12 @@ impl Canvas {
                 SOFT,
                 DT_CENTER,
             );
-            self.settings(a);
+            self.sheet();
+            if a.panel == Panel::Dynamics {
+                self.dynamics(a);
+            } else {
+                self.settings(a);
+            }
         } else {
             self.detail(a);
         }
@@ -287,6 +317,8 @@ impl Canvas {
                     146,
                     if part == Part::Psu && angle == twin::Angle::Orbit {
                         68
+                    } else if matches!(part, Part::Cpu | Part::Gpu) && s.dynamics.thermal {
+                        103
                     } else {
                         92
                     },
@@ -319,7 +351,20 @@ impl Canvas {
                     self.text((x, y + 23, 132, 37), "PQ650P", 23, true, INK, DT_LEFT);
                     self.text((x, y + 59, 132, 21), &dims, 14, false, SOFT, DT_LEFT);
                 }
-                Part::Side | Part::Top => label("120".into(), "mm", "厚度  25 mm".into()),
+                Part::Side | Part::Top => {
+                    let index = if part == Part::Top { i - 1 } else { i + 1 };
+                    if let Some(header) = &s.dynamics.headers[index] {
+                        label(
+                            snap.fans
+                                .get(header)
+                                .map_or_else(|| "--".into(), u16::to_string),
+                            "RPM",
+                            header.clone(),
+                        );
+                    } else {
+                        label("120".into(), "mm", "厚度  25 mm".into());
+                    }
+                }
                 Part::Psu => {
                     self.text(
                         (x, y + 29, 132, 26),
@@ -332,6 +377,17 @@ impl Canvas {
                 }
                 Part::Fan => {
                     let rpm = snap.fans.get(&s.fan);
+                    self.fan_icon(
+                        x + 112,
+                        y + 13,
+                        11,
+                        a.view.fan_phase(false),
+                        if rpm.is_some_and(|n| *n > 0) {
+                            TEAL
+                        } else {
+                            DIM
+                        },
+                    );
                     label(
                         rpm.map_or("--".into(), u16::to_string),
                         "RPM",
@@ -345,12 +401,21 @@ impl Canvas {
                         snap.gpu
                     };
                     let temp = m
-                        .map(|v| (s.unit.convert(v.temp_c).max(0.) as u16).to_string())
+                        .map(|v| s.unit.display(v.temp_c).to_string())
                         .unwrap_or("--".into());
                     let caption = m
                         .map(|v| format!("{} W   /   {}%", v.watts, v.usage))
                         .unwrap_or("暂无读数".into());
                     label(temp, s.unit.label(), caption);
+                    if s.dynamics.thermal
+                        && let Some(v) = m
+                    {
+                        let tint = twin::thermal_color(v.temp_c);
+                        let len = (((v.temp_c - 30.) / 60.).clamp(0., 1.) * 114.).round() as i32;
+                        self.block(x, y + 85, 118, 3, 1, RULE);
+                        self.block(x, y + 85, len + 4, 3, 1, tint);
+                        self.block(x + len - 1, y + 83, 7, 7, 3, tint);
+                    }
                 }
             }
         }
@@ -403,14 +468,20 @@ impl Canvas {
                     } else {
                         v.mhz.to_string()
                     };
-                    format!(
+                    let mut line = format!(
                         "{} {}     /     {} W     /     {}%     /     {} MHz",
-                        s.unit.convert(v.temp_c).max(0.) as u16,
+                        s.unit.display(v.temp_c),
                         s.unit.label(),
                         v.watts,
                         v.usage,
                         mhz
-                    )
+                    );
+                    if p == Part::Gpu
+                        && let Some(rpm) = snap.gpu_rpm
+                    {
+                        line.push_str(&format!("     /     {rpm} RPM"));
+                    }
+                    line
                 })
                 .unwrap_or("当前采集来源没有完整读数".into())
             }
@@ -419,8 +490,25 @@ impl Canvas {
                 None => format!("所选接口  {} 暂无转速读数", s.fan),
             },
             Part::Psu => "模型 PQ650P    /    150 × 140 × 86 mm    /    暂无电源读数".into(),
-            Part::Top | Part::Side => "2 × 120 mm    /    未绑定到主板接口".into(),
-            Part::Bottom => "120 mm    /    未绑定到主板接口".into(),
+            Part::Top | Part::Side | Part::Bottom => {
+                let range = match p {
+                    Part::Top => 0..2,
+                    Part::Side => 2..4,
+                    _ => 4..5,
+                };
+                let mut values = vec![];
+                for i in range {
+                    let rpm = match &s.dynamics.headers[i] {
+                        Some(name) => snap
+                            .fans
+                            .get(name)
+                            .map_or("暂无读数".into(), |n| format!("{n} RPM")),
+                        None => "未绑定".into(),
+                    };
+                    values.push(format!("{}  {rpm}", ["左", "右", "上", "下", "底部"][i]));
+                }
+                format!("{}    /    F3 绑定接口", values.join("    /    "))
+            }
             Part::Memory => "两条内存位置示意，未采集内存数据".into(),
             Part::Board => format!("已识别 {} 个风扇接口", snap.fans.len()),
         };
@@ -557,7 +645,7 @@ impl Canvas {
         }
     }
 
-    fn settings(&self, a: &App) {
+    fn sheet(&self) {
         let (x, y) = (PANEL.left, PANEL.top);
         let (w, h) = (PANEL.right - x, PANEL.bottom - y);
         // Soft edge on the floating white sheet.
@@ -578,6 +666,9 @@ impl Canvas {
             );
         }
         self.block(x, y, w, h, 18, BACK);
+    }
+
+    fn settings(&self, a: &App) {
         self.text((500, 36, 106, 44), "底座设置", 20, true, INK, DT_LEFT);
         let mode = if a.settings.enabled {
             a.settings.mode.label()
@@ -659,6 +750,151 @@ impl Canvas {
         self.block(500, 635, 408, 1, 0, RULE);
     }
 
+    fn dynamics(&self, a: &App) {
+        let s = &a.settings;
+        let snap = &a.status.snapshot;
+        self.text((500, 36, 106, 44), "动态机箱", 20, true, INK, DT_LEFT);
+        let source = a.status.active.map_or("等待采样", Source::label);
+        self.block(605, 46, 92, 24, 6, TINT);
+        self.text((605, 46, 92, 24), source, 13, true, TEAL, DT_CENTER);
+        self.text(
+            (713, 38, 140, 40),
+            if a.preview {
+                "只读预览"
+            } else {
+                "仅影响 3D 模型"
+            },
+            13,
+            false,
+            SOFT,
+            DT_RIGHT,
+        );
+        for y in [84, 244, 650] {
+            self.block(500, y, 408, 1, 0, RULE);
+        }
+        self.text((500, 93, 100, 34), "温度着色", 16, true, INK, DT_LEFT);
+        self.text(
+            (610, 93, 225, 34),
+            "按实测温度为散热器和显卡着色",
+            13,
+            false,
+            SOFT,
+            DT_RIGHT,
+        );
+        let thermal = s.dynamics.thermal;
+        let temp = |c| format!("{} {}", s.unit.display(c), s.unit.label());
+        for (x, name, m) in [(500, "CPU", snap.cpu), (709, "GPU", snap.gpu)] {
+            let col = m.map(|m| twin::thermal_color(m.temp_c)).filter(|_| thermal);
+            self.block(x, 135, 199, 47, 9, FILL);
+            self.block(x + 13, 153, 10, 10, 5, col.unwrap_or(0xb9c7c8));
+            self.text((x + 31, 135, 58, 47), name, 14, true, SOFT, DT_LEFT);
+            let t = m.map_or_else(|| "--".to_owned(), |v| temp(v.temp_c));
+            self.text((x + 82, 135, 102, 47), &t, 20, true, INK, DT_RIGHT);
+        }
+        for i in 0..102 {
+            let col = if thermal {
+                twin::thermal_color(30. + 60. * i as f32 / 101.)
+            } else {
+                RULE
+            };
+            self.block(500 + i * 4, 196, 4, 5, 0, col);
+        }
+        for (x, c, align) in [
+            (500, 30., DT_LEFT),
+            (596, 50., DT_CENTER),
+            (732, 70., DT_CENTER),
+            (828, 90., DT_RIGHT),
+        ] {
+            self.text((x, 206, 80, 25), &temp(c), 12, false, SOFT, align);
+        }
+        self.text((500, 252, 100, 34), "风扇动画", 16, true, INK, DT_LEFT);
+        let note = if !a.view.motion_allowed() {
+            "Windows 动画效果已关闭"
+        } else if s.dynamics.spin {
+            "叶片慢放，读数为实际转速"
+        } else {
+            "动画已暂停，读数继续更新"
+        };
+        self.text((610, 252, 225, 34), note, 13, false, SOFT, DT_RIGHT);
+        for (x, name, rpm, gpu) in [
+            (
+                500,
+                if s.fan == "CPU" {
+                    "CPU 风扇".into()
+                } else {
+                    format!("散热器  ·  {}", s.fan)
+                },
+                snap.fans.get(&s.fan).copied(),
+                false,
+            ),
+            (709, "显卡风扇".into(), snap.gpu_rpm, true),
+        ] {
+            self.block(x, 294, 199, 69, 9, FILL);
+            self.text((x + 13, 299, 138, 24), &name, 13, false, SOFT, DT_LEFT);
+            self.fan_icon(
+                x + 167,
+                329,
+                16,
+                a.view.fan_phase(gpu),
+                if rpm.is_some_and(|n| n > 0) {
+                    TEAL
+                } else {
+                    0xb4c5c5
+                },
+            );
+            let text = match rpm {
+                Some(0) => "0 RPM  ·  已停转".into(),
+                Some(n) => format!("{n} RPM"),
+                None => "暂无转速读数".into(),
+            };
+            self.text(
+                (x + 13, 322, 137, 34),
+                &text,
+                if rpm.is_some() { 17 } else { 14 },
+                true,
+                if rpm.is_some() { INK } else { DIM },
+                DT_LEFT,
+            );
+        }
+        for (i, name) in [
+            "顶部  ·  左",
+            "顶部  ·  右",
+            "侧面  ·  上",
+            "侧面  ·  下",
+            "底部",
+        ]
+        .iter()
+        .enumerate()
+        {
+            self.text(
+                (500, 378 + 46 * i as i32, 110, 36),
+                name,
+                14,
+                true,
+                INK,
+                DT_LEFT,
+            );
+        }
+        let help = if snap.fans.is_empty() {
+            "未读到主板风扇。请在底座设置中检查传感器来源和权限。"
+        } else {
+            "按实际接线选择接口。共用分线器的风扇可绑定同一接口。"
+        };
+        self.wrap(500, 611, 408, 37, help, SOFT);
+        self.text(
+            (500, 662, 315, 38),
+            if a.preview {
+                "仅在本次预览中生效"
+            } else {
+                "自动保存，不改变实际风扇转速"
+            },
+            13,
+            false,
+            SOFT,
+            DT_LEFT,
+        );
+    }
+
     fn wrap(&self, x: i32, y: i32, w: i32, h: i32, text: &str, tint: u32) {
         let mut rect = self.rect(x, y, w, h);
         unsafe {
@@ -696,7 +932,7 @@ impl Canvas {
         let selected = app.selected(b.id);
         let dim = state & ODS_DISABLED != 0 || !app.enabled(b.id);
         let pressed = state & ODS_SELECTED != 0;
-        let tool = !b.in_panel();
+        let tool = b.visible(Panel::Closed);
         self.block(0, 0, b.w + 2, b.h + 2, 0, BACK);
         let (fill, text) = if dim {
             if selected {
@@ -706,6 +942,8 @@ impl Canvas {
             }
         } else if pressed {
             (0x9deedc, INK)
+        } else if b.id == OPEN_DYNAMICS {
+            (0x103e3a, BACK)
         } else if b.id == DONE {
             (ACCENT, 0x062f2a)
         } else if selected {
@@ -736,7 +974,7 @@ impl Canvas {
                     self.line((x, 22), (x + 13, 9), SOFT);
                 }
             }
-            POWER => {
+            POWER | THERMAL | SPIN => {
                 self.block(3, 5, 46, 24, 12, if selected { ACCENT } else { 0xa4b3b5 });
                 self.block(if selected { 28 } else { 6 }, 8, 18, 18, 9, BACK);
             }
@@ -766,17 +1004,37 @@ impl Canvas {
                     DT_LEFT,
                 );
             }
-            FAN => {
+            FAN | HEADER_FIRST..=HEADER_LAST => {
                 self.block(0, 0, b.w, b.h, 7, fill);
-                let s = &app.settings.fan;
-                self.text((14, 0, b.w - 156, b.h), s, 14, true, text, DT_LEFT);
-                if let Some(rpm) = app.status.snapshot.fans.get(s) {
+                let name = if b.id == FAN {
+                    Some(&app.settings.fan)
+                } else {
+                    app.settings.dynamics.headers[b.id - HEADER_FIRST].as_ref()
+                };
+                let label = name.map_or("未绑定", String::as_str);
+                self.text(
+                    (14, 0, b.w - 156, b.h),
+                    label,
+                    14,
+                    name.is_some(),
+                    if name.is_some() { text } else { SOFT },
+                    DT_LEFT,
+                );
+                if let Some(header) = name {
+                    let rpm = app.status.snapshot.fans.get(header);
+                    let speed = rpm.map_or_else(|| "暂无读数".into(), |n| format!("{n} RPM"));
                     self.text(
                         (b.w - 142, 0, 100, b.h),
-                        &format!("{rpm} RPM"),
+                        &speed,
                         13,
                         false,
-                        if pressed || dim { text } else { SOFT },
+                        if pressed || dim {
+                            text
+                        } else if rpm.is_some_and(|n| *n > 0) {
+                            TEAL
+                        } else {
+                            SOFT
+                        },
                         DT_RIGHT,
                     );
                 }

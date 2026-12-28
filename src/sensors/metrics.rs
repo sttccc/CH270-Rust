@@ -176,6 +176,13 @@ pub(super) fn snapshot(devices: &[Device]) -> Snapshot {
                     && let Some(m) = d.metrics(false)
                 {
                     out.gpu = Some(m);
+                    // Only a proper tachometer from this same GPU can drive its fan group.
+                    // Do not use fan control percentages, board fans or a different adapter.
+                    out.gpu_rpm = d
+                        .readings
+                        .iter()
+                        .find(|(kind, _, _)| kind == "Fan")
+                        .and_then(|(_, _, rpm)| four_digits(*rpm));
                     discrete = d.discrete();
                 }
             }
@@ -243,6 +250,7 @@ mod tests {
         assert_eq!(s.fans["CPU"], 1097);
         assert_eq!(s.fans["System 1"], 968);
         assert!(!s.fans.contains_key("GPU Fan 1"));
+        assert_eq!(s.gpu_rpm, Some(0));
         let frame = Frame::encode(Page::CpuFan, &Settings::default(), &s);
         assert_eq!(
             &frame.bytes()[6..19],
@@ -254,13 +262,14 @@ mod tests {
     fn rejects_privilege_zeros_and_selects_complete_discrete_card() {
         let data = r#"[
           {"kind":"Cpu","name":"AMD Ryzen","readings":[["Load","CPU Total",3],["Power","Package",0],["Clock","Cores (Average)",0],["Temperature","Core (Tctl/Tdie)",0]]},
-          {"kind":"GpuAmd","name":"Radeon Graphics","readings":[["Load","GPU Core",0],["Clock","GPU Core",600],["Power","GPU Package",4],["Temperature","GPU Core",42]]},
+          {"kind":"GpuAmd","name":"Radeon Graphics","readings":[["Fan","GPU Fan",789],["Load","GPU Core",0],["Clock","GPU Core",600],["Power","GPU Package",4],["Temperature","GPU Core",42]]},
           {"kind":"GpuNvidia","name":"RTX","readings":[["Load","GPU Power",16],["Load","GPU Core",3],["Clock","GPU Core",2670],["Power","GPU Package",28.2],["Temperature","GPU Core",50.5]]},
           {"kind":"SuperIO","name":"Nuvoton","readings":[["Fan","CPU Fan",1105],["Fan","System Fan #1",0],["Fan","CPU Fan",800]]}
         ]"#;
         let devices = serde_json::from_str::<Vec<Device>>(data).unwrap();
         let s = snapshot(&devices);
         assert!(s.cpu.is_none());
+        assert_eq!(s.gpu_rpm, None);
         assert_eq!(
             s.gpu,
             Some(Metrics {

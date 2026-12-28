@@ -1,10 +1,10 @@
 //! Software triangle rasterizer. A depth buffer resolves opaque geometry and
 //! an ID buffer supports mouse picking. The panes are composited afterwards.
-//! Only the projected LED samples change on a telemetry tick.
+//! Rotor motion and thermal tint share the same state as the GPU path.
 pub(super) mod gpu;
 
 use super::{
-    Angle, Camera, HEIGHT, Part, WIDTH,
+    Angle, Camera, HEIGHT, Part, WIDTH, live,
     mesh::{Face, Mesh, V},
     segments,
 };
@@ -197,7 +197,7 @@ impl Projection {
         let z = depth - 1.;
         (self.right * u + self.up * v + self.eye * (z * DIST)) * (1. / (1. + self.perspective * z))
     }
-    fn light(&self, face: &Face, focus: Part) -> u32 {
+    fn light(&self, face: &Face, focus: Part, tints: [Option<u32>; 2]) -> u32 {
         let mut normal = face.normal;
         let to_eye =
             self.eye * DIST - (face.vertices[0] + self.offset(face.part)) * self.perspective;
@@ -215,6 +215,27 @@ impl Projection {
             col = (component(16, a + 0.028, 22.) << 16)
                 | (component(8, a + 0.046, 28.) << 8)
                 | component(0, a + 0.052, 31.);
+        }
+        let tint = match face.part {
+            Part::Cpu => tints[0],
+            Part::Gpu => tints[1],
+            _ => None,
+        };
+        if let Some(tint) = tint
+            && face.color >> 24 == 0
+        {
+            // Preserve the shadow detail of the fins. Tint pale surfaces more.
+            let amount = 22 + ((col >> 8) & 255) * 68 / 255;
+            return mix(
+                col,
+                tint,
+                amount
+                    + if face.part == focus {
+                        (35. * self.emphasis) as u32
+                    } else {
+                        0
+                    },
+            );
         }
         if face.part == focus {
             mix(col, 0x00d4b4, (100. * self.emphasis) as u32)
@@ -252,6 +273,7 @@ fn mix(a: u32, b: u32, t: u32) -> u32 {
     (rb & 0xff00ff) | (g & 0x00ff00)
 }
 
+#[derive(Clone)]
 struct Buffer {
     w: usize,
     h: usize,
@@ -459,65 +481,159 @@ fn samples(width: usize, height: usize, quick: bool) -> usize {
     }
 }
 
-pub(super) fn render(
+// In the CPU fallback a stationary camera may have live rotors for hours.
+// Cache the opaque depth/color/ID buffers without blades. Reapply blades,
+// contact shadows and glass in that order so no previous angle leaves trails.
+#[derive(Default)]
+pub(super) struct Software {
+    layer: Option<Layer>,
+}
+
+struct Layer {
+    key: super::RenderKey,
+    base: Buffer,
+    blades: Vec<Face>,
+    glass: Vec<([V; 3], u32, u32)>,
+}
+
+impl Layer {
+    fn bake(scene: &Mesh, proj: &Projection, key: super::RenderKey, ss: usize) -> Self {
+        let (w, h) = (key.width * ss, key.height * ss);
+        let mut base = Buffer::new(w, h);
+        let mut glass = vec![];
+        let mut blades = vec![];
+        for face in &scene.faces {
+            if proj.spread > 0.01 && face.part == Part::Case {
+                continue;
+            }
+            if face.rotor.is_some() {
+                blades.push(*face);
+                continue;
+            }
+            let delta = proj.offset(face.part);
+            let tri = face.vertices.map(|v| proj.point(v + delta));
+            let rgb = proj.light(face, key.selected, key.frame.tints);
+            let alpha = face.color >> 24;
+            if alpha == 0 || alpha == 255 {
+                base.triangle(tri, face.part, rgb, 0);
+            } else {
+                glass.push((tri, rgb, alpha));
+            }
+        }
+        let sx = WIDTH as f32 / w as f32;
+        let sy = HEIGHT as f32 / h as f32;
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                if base.id[i] == Part::Empty {
+                    base.color[i] = background(x as f32 * sx, y as f32 * sy, key.camera);
+                }
+            }
+        }
+        glass.sort_unstable_by(|a, b| {
+            let depth = |t: [V; 3]| t[0].2 + t[1].2 + t[2].2;
+            depth(a.0).total_cmp(&depth(b.0))
+        });
+        Self {
+            key,
+            base,
+            blades,
+            glass,
+        }
+    }
+}
+
+impl Software {
+    pub fn render(&mut self, scene: &Mesh, key: super::RenderKey) -> Image {
+        let super::RenderKey {
+            camera: cam,
+            selected: focus,
+            width,
+            height,
+            quick,
+            spinning,
+            frame,
+        } = key;
+        // Keep full shading at native resolution during continuous motion.
+        // Restore supersampling once there are no animated inputs.
+        let reuse = spinning && !quick;
+        let ss = samples(width, height, quick || reuse);
+        let (w, h) = (width * ss, height * ss);
+        let proj = Projection::new(cam, w, h);
+        let mut fixed = key;
+        fixed.frame.phases.fill(0.);
+        let (mut fb, blades, glass);
+        let layer;
+        if reuse {
+            if self.layer.as_ref().is_none_or(|l| l.key != fixed) {
+                self.layer = Some(Layer::bake(scene, &proj, fixed, ss));
+            }
+            let cached = self.layer.as_ref().unwrap();
+            fb = cached.base.clone();
+            blades = &cached.blades;
+            glass = &cached.glass;
+        } else {
+            self.layer = None;
+            layer = Layer::bake(scene, &proj, fixed, ss);
+            fb = layer.base;
+            blades = &layer.blades;
+            glass = &layer.glass;
+        }
+        let spins = frame.spins(&scene.rotors);
+        for face in blades {
+            let spin = spins[face.rotor.unwrap() as usize];
+            let rotated = Face {
+                vertices: face.vertices.map(|p| spin.point(p)),
+                normal: spin.vector(face.normal),
+                ..*face
+            };
+            let delta = proj.offset(face.part);
+            let tri = rotated.vertices.map(|v| proj.point(v + delta));
+            let rgb = proj.light(&rotated, focus, frame.tints);
+            fb.triangle(tri, face.part, rgb, 0);
+        }
+        if !quick {
+            fb.shade(ss, focus, &proj);
+        }
+        for &(tri, rgb, alpha) in glass {
+            fb.triangle(tri, Part::Case, rgb, alpha);
+        }
+        finish(cam, width, height, quick, ss, &proj, |x, y| {
+            let i = y * ss * w + x * ss;
+            let c = if ss == 1 {
+                fb.color[i]
+            } else {
+                let p = mix(fb.color[i], fb.color[i + 1], 128);
+                let q = mix(fb.color[i + w], fb.color[i + w + 1], 128);
+                mix(p, q, 128)
+            };
+            (c, fb.id[i], fb.depth[i])
+        })
+    }
+}
+
+#[cfg(test)]
+fn render(
     scene: &Mesh,
-    cam: Camera,
-    focus: Part,
+    camera: Camera,
+    selected: Part,
     width: usize,
     height: usize,
     quick: bool,
+    frame: live::Frame,
 ) -> Image {
-    let ss = samples(width, height, quick);
-    let (w, h) = (width * ss, height * ss);
-    let proj = Projection::new(cam, w, h);
-    let mut fb = Buffer::new(w, h);
-    let mut transparent = vec![];
-    for face in &scene.faces {
-        if proj.spread > 0.01 && face.part == Part::Case {
-            continue;
-        }
-        let delta = proj.offset(face.part);
-        let tri = face.vertices.map(|v| proj.point(v + delta));
-        let rgb = proj.light(face, focus);
-        let alpha = face.color >> 24;
-        if alpha == 0 || alpha == 255 {
-            fb.triangle(tri, face.part, rgb, 0);
-        } else {
-            transparent.push((tri, rgb, alpha));
-        }
-    }
-    if !quick {
-        fb.shade(ss, focus, &proj);
-    }
-    let sx = WIDTH as f32 / w as f32;
-    let sy = HEIGHT as f32 / h as f32;
-    let sky = |x: usize, y: usize| background(x as f32 * sx, y as f32 * sy, cam);
-    for y in 0..h {
-        for x in 0..w {
-            let i = y * w + x;
-            if fb.id[i] == Part::Empty {
-                fb.color[i] = sky(x, y);
-            }
-        }
-    }
-    transparent.sort_unstable_by(|a, b| {
-        let depth = |t: [V; 3]| t[0].2 + t[1].2 + t[2].2;
-        depth(a.0).total_cmp(&depth(b.0))
-    });
-    for (tri, rgb, alpha) in transparent {
-        fb.triangle(tri, Part::Case, rgb, alpha);
-    }
-    finish(cam, width, height, quick, &proj, |x, y| {
-        let i = y * ss * w + x * ss;
-        let c = if ss == 1 {
-            fb.color[i]
-        } else {
-            let p = mix(fb.color[i], fb.color[i + 1], 128);
-            let q = mix(fb.color[i + w], fb.color[i + w + 1], 128);
-            mix(p, q, 128)
-        };
-        (c, fb.id[i], fb.depth[i])
-    })
+    Software::default().render(
+        scene,
+        super::RenderKey {
+            camera,
+            selected,
+            width,
+            height,
+            quick,
+            spinning: false,
+            frame,
+        },
+    )
 }
 
 // Both paths resolve RGB, part and depth at the same sample locations.
@@ -527,10 +643,10 @@ fn finish(
     width: usize,
     height: usize,
     quick: bool,
+    ss: usize,
     proj: &Projection,
     sample: impl Fn(usize, usize) -> (u32, Part, f32),
 ) -> Image {
-    let ss = samples(width, height, quick);
     let sx = WIDTH as f32 / (width * ss) as f32;
     let sy = HEIGHT as f32 / (height * ss) as f32;
     let mut out = Image {

@@ -1,4 +1,8 @@
-// The axes and per-part translations come from the same camera as picking.
+// Rust computes each rotor's sin and cos once per frame.
+struct Spin {
+    float4 centerSin;
+    float4 axisDelta;
+};
 cbuffer Camera : register(b0) {
     float4 horizontal, vertical, eye;
     float4 projection; // centre in pixels, scale, eye distance
@@ -6,6 +10,8 @@ cbuffer Camera : register(b0) {
     float4 mode;       // perspective, part separation, ground opacity, dragging
     float4 viewport;   // logical size, zoom, highlight strength
     float4 delta[12];
+    Spin spins[9];
+    float4 tints[2];
 };
 
 struct Vertex {
@@ -13,6 +19,7 @@ struct Vertex {
     float3 normal : NORMAL;
     uint color : COLOR;
     uint part : PART;
+    uint rotor : ROTOR;
 };
 struct Fragment {
     float4 position : SV_Position;
@@ -20,8 +27,18 @@ struct Fragment {
     nointerpolation float4 color : COLOR;
 };
 
+float3 rotateBlade(float3 v, Spin s) {
+    float3 axis = s.axisDelta.xyz;
+    return v + cross(axis, v) * s.centerSin.w + (v - axis * dot(axis, v)) * s.axisDelta.w;
+}
+
 Fragment geometry(Vertex v) {
     Fragment f;
+    if (v.rotor) {
+        Spin s = spins[v.rotor - 1];
+        v.position = s.centerSin.xyz + rotateBlade(v.position - s.centerSin.xyz, s);
+        v.normal = rotateBlade(v.normal, s);
+    }
     float3 p = v.position + delta[v.part].xyz;
     float z = dot(p, eye.xyz) / projection.w;
     float w = 1 - mode.x * z;
@@ -43,7 +60,12 @@ Fragment geometry(Vertex v) {
         rgb = min(255, rgb * (0.48 + 0.87 * key + 0.17 * side + float3(0.028, 0.046, 0.052))
                     + rim * rim * rim * float3(22, 28, 31));
     }
-    if (v.part == (uint)canvas.w) rgb = lerp(rgb, float3(0, 212, 180), viewport.w * 100.0 / 256);
+    float4 tint = v.part == 4 ? tints[0] : (v.part == 5 ? tints[1] : 0.0);
+    if (tint.w && !a) {
+        float amount = 22 + rgb.g * (68.0 / 255) + (v.part == (uint)canvas.w ? 35 * viewport.w : 0);
+        rgb = lerp(rgb, tint.rgb, amount / 256);
+    }
+    else if (v.part == (uint)canvas.w) rgb = lerp(rgb, float3(0, 212, 180), viewport.w * 100.0 / 256);
     else if (canvas.w && !a) rgb = lerp(rgb, float3(193, 207, 214), viewport.w * 67.0 / 256);
     // Opaque pixels store a part ID in alpha. Glass only writes RGB.
     f.color = float4(rgb, (a == 0 || a == 255) ? v.part : a) / 255;

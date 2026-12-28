@@ -95,6 +95,7 @@ impl View {
         self.animations = enabled;
         if !enabled {
             self.flight = None;
+            self.live.pause();
         }
     }
     pub fn animating(&self) -> bool {
@@ -105,6 +106,7 @@ impl View {
     }
 
     pub fn advance(&mut self, now: Instant) {
+        self.live.step(now);
         if let Some(f) = &mut self.flight {
             let t = now.saturating_duration_since(f.start).as_secs_f32() / f.duration.as_secs_f32();
             if t >= 1. {
@@ -177,7 +179,7 @@ impl View {
         let (mut pin, yaw, pitch, zoom) = match part {
             Part::Cpu => (V(-26., -50., 70.), 0.17, 0.08, 1.55),
             Part::Gpu => (V(100., -4., 0.), 1.14, 0.10, 1.35),
-            Part::Fan => (V(-26., -100., 23.), 0.25, -0.36, 1.56),
+            Part::Fan => (V(-26., -100., 23.), 0.12, -0.52, 1.90),
             Part::Board => (V(-5., -60., -81.), -0.47, 0.22, 1.36),
             Part::Memory => (V(-18., 12., -27.), 0.05, 0.045, 1.68),
             Part::Psu => (mesh::PSU_CENTER, 0.14, 0.09, 1.42),

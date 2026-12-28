@@ -38,6 +38,10 @@ impl Unit {
             Self::F => c * 1.8 + 32.0,
         }
     }
+    /// All on-screen readouts follow the base's integer display convention.
+    pub fn display(self, c: f32) -> u16 {
+        self.convert(c).max(0.) as u16
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +78,26 @@ impl Source {
     }
 }
 
+/// Presentation only. Physical header numbers have no inherent spatial meaning.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Dynamics {
+    pub spin: bool,
+    pub thermal: bool,
+    /// Top left/right, side upper/lower, bottom. A splitter may feed multiple rotors.
+    pub headers: [Option<String>; 5],
+}
+
+impl Default for Dynamics {
+    fn default() -> Self {
+        Self {
+            spin: true,
+            thermal: true,
+            headers: Default::default(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -84,6 +108,7 @@ pub struct Settings {
     pub psu_field: PsuField,
     pub fan: String,
     pub source: Source,
+    pub dynamics: Dynamics,
 }
 
 impl Default for Settings {
@@ -96,6 +121,7 @@ impl Default for Settings {
             psu_field: PsuField::Fan,
             fan: "CPU".into(),
             source: Source::Auto,
+            dynamics: Dynamics::default(),
         }
     }
 }
@@ -109,7 +135,14 @@ impl Settings {
         // Serde ignores v0.1's obsolete interval. An empty fan in that
         // version meant the user had explicitly selected frequency only.
         let mut s: Self = serde_json::from_slice(bytes)?;
-        if s.fan.chars().count() > 100 || s.fan.chars().any(char::is_control) {
+        let invalid = |name: &str| name.chars().count() > 100 || name.chars().any(char::is_control);
+        if invalid(&s.fan)
+            || s.dynamics
+                .headers
+                .iter()
+                .flatten()
+                .any(|name| name.trim().is_empty() || invalid(name))
+        {
             return Err(io::Error::other("配置中的风扇名称无效"));
         }
         if s.fan.is_empty() {
@@ -203,6 +236,8 @@ impl Metrics {
 pub struct Snapshot {
     pub cpu: Option<Metrics>,
     pub gpu: Option<Metrics>,
+    /// First tachometer of the selected GPU. Never include this in the CPU fan picker.
+    pub gpu_rpm: Option<u16>,
     pub fans: BTreeMap<String, u16>,
 }
 
@@ -242,6 +277,11 @@ impl Page {
 mod tests {
     use super::*;
     #[test]
+    fn temperature_conversion_precedes_display_truncation() {
+        assert_eq!(Unit::C.display(50.86), 50);
+        assert_eq!(Unit::F.display(50.86), 123);
+    }
+    #[test]
     fn fixed_field_survives_sensor_changes_and_mode_switches() {
         let mut s = Settings::default();
         let mut snap = Snapshot::default();
@@ -279,9 +319,25 @@ mod tests {
         .unwrap();
         assert_eq!(s.page(), Page::CpuFan);
         assert_eq!(s.source, Source::Auto);
+        assert_eq!(s.dynamics, Dynamics::default());
         assert!(!serde_json::to_string(&s).unwrap().contains("interval"));
         let no_fan = Settings::decode(br#"{"interval":7,"fan":""}"#).unwrap();
         assert_eq!(no_fan.page(), Page::CpuClock);
+    }
+
+    #[test]
+    fn case_fans_are_opt_in_and_independent_of_the_display() {
+        let mut s = Settings::decode(br#"{"fan":"CPU","enabled":true}"#).unwrap();
+        assert!(s.dynamics.headers.iter().all(Option::is_none));
+        s.dynamics.headers[0] = Some("System 4".into());
+        s.dynamics.headers[1] = Some("System 4".into());
+        s.dynamics.thermal = false;
+        let back = Settings::decode(&serde_json::to_vec(&s).unwrap()).unwrap();
+        assert_eq!(s, back);
+        assert_eq!(back.fan, "CPU");
+        assert_eq!(back.page(), Page::CpuFan);
+        s.dynamics.headers[2] = Some("\n".into());
+        assert!(Settings::decode(&serde_json::to_vec(&s).unwrap()).is_err());
     }
 
     #[test]

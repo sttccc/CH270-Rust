@@ -96,6 +96,7 @@ pub(super) fn context(hwnd: HWND) -> Option<usize> {
     let menu = Menu::new();
     menu.add(SHOW, "显示 3D 机箱", false);
     menu.add(OPEN_SETTINGS, "底座设置\tF2", false);
+    menu.add(OPEN_DYNAMICS, "动态机箱\tF3", false);
     menu.separate();
     with_app(|a| {
         menu.add(POWER, "开启底座显示", a.settings.enabled);
@@ -134,23 +135,32 @@ pub(super) fn context(hwnd: HWND) -> Option<usize> {
     menu.pick(hwnd, pos.x, pos.y)
 }
 
-pub(super) fn choose_fan(hwnd: HWND) -> Option<String> {
+pub(super) fn choose_fan(hwnd: HWND, button: usize) -> Option<String> {
     let menu = Menu::new();
     let names = with_app(|a| {
         let mut names = Vec::new();
+        let selected = if button == FAN {
+            Some(&a.settings.fan)
+        } else {
+            let header = a.settings.dynamics.headers[button - HEADER_FIRST].as_ref();
+            names.push(String::new());
+            menu.add(1, "未绑定", header.is_none());
+            menu.separate();
+            header
+        };
         for (name, rpm) in &a.status.snapshot.fans {
             names.push(name.clone());
             menu.add(
                 names.len(),
                 &format!("{name}     {rpm} RPM"),
-                name == &a.settings.fan,
+                Some(name) == selected,
             );
         }
         names
     });
     let mut rect = RECT::default();
     unsafe {
-        GetWindowRect(GetDlgItem(hwnd, FAN as i32), &mut rect);
+        GetWindowRect(GetDlgItem(hwnd, button as i32), &mut rect);
     }
     let id = menu.pick(hwnd, rect.left, rect.bottom)?;
     names.get(id - 1).cloned()

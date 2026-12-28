@@ -16,6 +16,7 @@ fn fixture() -> Snapshot {
             mhz: 2700,
         }),
         fans: [("CPU".into(), 1105), ("Pump".into(), 2100)].into(),
+        gpu_rpm: None,
     }
 }
 
@@ -53,6 +54,59 @@ fn unavailable_gpu_keeps_leds_and_picking_working_until_the_next_resume() {
     assert!(v.cache.borrow().gpu_failed);
     v.suspend();
     assert!(!v.cache.borrow().gpu_failed);
+}
+
+#[test]
+fn changing_temperature_and_fan_motion_do_not_retain_stale_pixels() {
+    let mesh = mesh::case();
+    let mut software = raster::Software::default();
+    let mut key = RenderKey {
+        camera: Camera {
+            pitch: 0.7,
+            ..Default::default()
+        },
+        width: 480,
+        height: 316,
+        quick: false,
+        selected: Part::Empty,
+        spinning: true,
+        frame: live::Frame::default(),
+    };
+    let mut draw = |key| software.render(&mesh, key).pixels;
+    let base = draw(key);
+    key.frame.phases[2] = 0.2;
+    let spun = draw(key);
+    assert_ne!(base, spun);
+    assert_eq!(spun, raster::Software::default().render(&mesh, key).pixels);
+    key.frame.phases[2] = 0.;
+    assert_eq!(base, draw(key));
+    key.frame.tints[0] = Some(thermal_color(85.));
+    let hot = draw(key);
+    assert_ne!(base, hot);
+    key.frame.tints[0] = None;
+    assert_eq!(base, draw(key));
+}
+
+#[test]
+fn model_preferences_do_not_change_the_base_or_wake_an_inactive_view() {
+    let mut view = View::default();
+    let snap = fixture();
+    let mut settings = Settings::default();
+    let led = display(&settings, &snap);
+    settings.dynamics.headers[2] = Some("CPU".into());
+    view.enable_motion(true);
+    view.synchronize(&settings, &snap, false);
+    assert!(!view.spinning());
+    view.synchronize(&settings, &snap, true);
+    assert!(view.spinning());
+    view.suspend();
+    assert!(!view.spinning());
+    view.enable_motion(false);
+    view.synchronize(&settings, &snap, true);
+    assert!(!view.spinning());
+    settings.dynamics.spin = false;
+    settings.dynamics.thermal = false;
+    assert_eq!(led, display(&settings, &snap));
 }
 
 #[test]

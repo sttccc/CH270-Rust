@@ -280,6 +280,8 @@ mod tests {
             (3, 6, "GPU Clock", "MHz", 2670.),
             (3, 5, "GPU Power", "W", 28.),
             (3, 7, "GPU Core Load", "%", 3.),
+            (3, 3, "GPU Fan duty", "%", 42.),
+            (3, 3, "GPU Fan", "RPM", 1275.),
         ];
         let start = 48 + 392 * groups.len();
         let mut b = vec![0u8; start + 460 * rows.len()];
@@ -328,6 +330,7 @@ mod tests {
         let recovered = decode(&b, 1002).unwrap();
         assert_eq!(recovered.cpu.unwrap().watts, 36);
         assert!(recovered.gpu.is_none());
+        assert_eq!(recovered.gpu_rpm, None);
     }
     #[test]
     fn decodes_extended_records_and_combines_cpu_groups() {
@@ -339,6 +342,8 @@ mod tests {
         );
         assert_eq!(s.fans["CPU"], 1105);
         assert_eq!(s.gpu.unwrap().mhz, 2670);
+        assert_eq!(s.gpu_rpm, Some(1275));
+        assert!(!s.fans.contains_key("GPU Fan"));
     }
     #[test]
     fn reads_private_windows_mapping_then_releases_all_handles() {

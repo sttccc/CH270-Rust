@@ -1,6 +1,8 @@
 //! The view is an observer. It cannot change settings, open the HID or start a collector.
 use ch270::chassis as mesh;
 pub(super) use ch270::chassis::Part;
+mod live;
+pub(super) use live::thermal_color;
 mod motion;
 mod raster;
 #[cfg(test)]
@@ -61,6 +63,7 @@ pub(super) struct View {
     pan: bool,
     prefer_gpu: bool,
     animations: bool,
+    live: live::State,
     flight: Option<motion::Flight>,
     overview: Option<Camera>,
     last_move: Option<(Instant, i32, i32)>,
@@ -72,9 +75,21 @@ struct Cache {
     device: Option<raster::gpu::Device>,
     mesh: Option<Mesh>,
     renderer: Option<raster::gpu::Renderer>,
+    software: raster::Software,
     gpu_failed: bool,
-    last: Option<(Camera, Part, usize, usize, bool)>,
+    last: Option<RenderKey>,
     image: Image,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct RenderKey {
+    camera: Camera,
+    selected: Part,
+    width: usize,
+    height: usize,
+    quick: bool,
+    spinning: bool,
+    frame: live::Frame,
 }
 impl View {
     pub fn new(prefer_gpu: bool) -> Self {
@@ -86,11 +101,24 @@ impl View {
     pub fn using_gpu(&self) -> bool {
         self.cache.borrow().renderer.is_some()
     }
+    pub fn synchronize(&mut self, settings: &Settings, snap: &Snapshot, visible: bool) {
+        self.live.sync(settings, snap, self.animations && visible);
+    }
+    pub fn spinning(&self) -> bool {
+        self.live.moving()
+    }
+    pub fn motion_allowed(&self) -> bool {
+        self.animations
+    }
+    pub fn fan_phase(&self, gpu: bool) -> f32 {
+        self.live.frame.phases[usize::from(gpu)]
+    }
     /// Release all scene resources before trimming the device. Lost devices
     /// are discarded; a healthy one can be reused on the next visible paint.
     pub fn suspend(&mut self) {
         self.cancel();
         self.flight = None;
+        self.live.pause();
         let cache = self.cache.get_mut();
         let device = cache.device.take();
         *cache = Cache::default();
@@ -260,12 +288,22 @@ impl View {
             (self.camera, self.selected)
         };
         let quick = (self.dragging() && self.moved) || (self.animating() && !self.using_gpu());
-        let key = (camera, selected, width, height, quick);
+        let frame = self.live.frame;
+        let key = RenderKey {
+            camera,
+            selected,
+            width,
+            height,
+            quick,
+            spinning: self.spinning(),
+            frame,
+        };
         let mut cache = self.cache.borrow_mut();
         let Cache {
             mesh,
             device,
             renderer,
+            software,
             gpu_failed,
             last,
             image,
@@ -283,7 +321,7 @@ impl View {
                 }
                 renderer
                     .as_mut()
-                    .and_then(|r| r.render(camera, selected, width, height, quick).ok())
+                    .and_then(|r| r.render(camera, selected, width, height, quick, frame).ok())
             } else {
                 None
             };
@@ -293,7 +331,7 @@ impl View {
                 *renderer = None;
                 *device = None;
                 *gpu_failed = self.prefer_gpu;
-                raster::render(scene, camera, selected, width, height, quick)
+                software.render(scene, key)
             });
             *last = Some(key);
         }
@@ -318,6 +356,7 @@ pub(super) fn check_renderer() -> std::io::Result<()> {
             WIDTH as usize,
             HEIGHT as usize,
             false,
+            live::Frame::default(),
         )
         .map_err(graphics_error)?;
     if !(0..HEIGHT).any(|y| image.pick(WIDTH / 2, y, false) == Part::Display) {
@@ -336,7 +375,7 @@ pub(super) fn readings(s: &Settings, snap: &Snapshot) -> [Option<u16>; 4] {
         Mode::Psu => None,
     };
     [
-        m.map(|v| s.unit.convert(v.temp_c).max(0.) as u16),
+        m.map(|v| s.unit.display(v.temp_c)),
         m.map(|v| v.watts),
         m.map(|v| v.usage.min(100) as u16),
         match s.page() {

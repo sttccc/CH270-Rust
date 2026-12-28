@@ -105,15 +105,36 @@ const X: V = V(1., 0., 0.);
 const Y: V = V(0., 1., 0.);
 const Z: V = V(0., 0., 1.);
 
+/// Each binding is a reading, not a physical fan controller. The GPU bank
+/// shares its first tachometer, but its three rotors have distinct pivots.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum Drive {
+    Cpu,
+    Gpu,
+    Header(usize),
+}
+
+#[derive(Debug, Copy, Clone)]
+pub struct Rotor {
+    pub center: V,
+    pub axis: V,
+    pub drive: Drive,
+}
+
+pub const ROTORS: usize = 9;
+
+#[derive(Debug, Copy, Clone)]
 pub struct Face {
     pub vertices: [V; 3],
     pub normal: V,
     pub color: u32,
     pub part: Part,
+    pub rotor: Option<u8>,
 }
 #[derive(Default)]
 pub struct Mesh {
     pub faces: Vec<Face>,
+    pub rotors: Vec<Rotor>,
     part: Part,
 }
 
@@ -139,6 +160,7 @@ impl Mesh {
                     normal: n.unit(),
                     color: c,
                     part: self.part,
+                    rotor: None,
                 })
             }
         }
@@ -194,7 +216,15 @@ impl Mesh {
         self.plane(SILVER, p + Z * 0.6, X * 1.25, Y * 0.32);
     }
 
-    fn fan(&mut self, center: V, u: V, v: V, (size, thickness): (f32, f32), seed: f32) {
+    fn fan(
+        &mut self,
+        center: V,
+        u: V,
+        v: V,
+        (size, thickness): (f32, f32),
+        seed: f32,
+        drive: Option<Drive>,
+    ) {
         let r = size * 0.5;
         let rim = (thickness * 0.5 - 0.4) / r;
         let n = u.cross(v);
@@ -250,6 +280,7 @@ impl Mesh {
                 );
             }
         }
+        let start = self.faces.len();
         for i in 0..9 {
             let phase = seed + TAU * i as f32 / 9.;
             // Curved, pitched vanes with a swept leading edge and tapered tips.
@@ -273,6 +304,18 @@ impl Mesh {
                         blade(j, b),
                     );
                 }
+            }
+        }
+        // Only the pitched blades move. The frame, screws and struts remain fixed.
+        if let Some(drive) = drive {
+            let id = self.rotors.len() as u8;
+            self.rotors.push(Rotor {
+                center,
+                axis: n,
+                drive,
+            });
+            for face in &mut self.faces[start..] {
+                face.rotor = Some(id);
             }
         }
         for x in [-0.87, 0.87] {
@@ -486,7 +529,7 @@ impl Mesh {
             2.,
         );
         self.plane(BLACK, face(0., 0., recess - 0.1), X * 60., Y * 60.);
-        self.fan(face(0., 0., 15.), X, Y, FAN_120, 0.47);
+        self.fan(face(0., 0., 15.), X, Y, FAN_120, 0.47, None);
         let side = (w - aperture) * 0.5;
         let end = (h - aperture) * 0.5;
         for sign in [-1., 1.] {
@@ -560,7 +603,14 @@ impl Mesh {
             self.plane(0x007973, V(x, y, 91.), X * (sx * 0.5), Y * (sy * 0.5));
         }
         self.part = Part::Fan;
-        self.fan(V(-26., -100., 23.), X, Z, (122., 24.), 0.25);
+        self.fan(
+            V(-26., -100., 23.),
+            X,
+            Z,
+            (122., 24.),
+            0.25,
+            Some(Drive::Cpu),
+        );
     }
     fn gpu(&mut self) {
         self.part = Part::Gpu;
@@ -577,7 +627,14 @@ impl Mesh {
             self.block(WHITE, V(88., y, 0.), V(55., 12., 148.));
         }
         for y in [-103., -4., 95.] {
-            self.fan(V(106., y, -1.), Y, Z, (98., 19.), y * 0.01);
+            self.fan(
+                V(106., y, -1.),
+                Y,
+                Z,
+                (98., 19.),
+                y * 0.01,
+                Some(Drive::Gpu),
+            );
         }
         for z in [-72., 72.] {
             self.block(SILVER, V(108., -4., z), V(13., 303., 7.));
@@ -598,14 +655,22 @@ pub fn case() -> Mesh {
     m.cooler();
     m.gpu();
     m.part = Part::Top;
-    for p in TOP_FANS {
-        m.fan(p, X, Z, FAN_120, p.0 * 0.02);
+    for (i, p) in TOP_FANS.into_iter().enumerate() {
+        m.fan(p, X, Z, FAN_120, p.0 * 0.02, Some(Drive::Header(i)));
     }
     m.part = Part::Side;
-    for p in SIDE_FANS {
-        m.fan(p, Y, Z, FAN_120, p.1 * 0.02);
+    for (i, p) in SIDE_FANS.into_iter().enumerate() {
+        m.fan(p, Y, Z, FAN_120, p.1 * 0.02, Some(Drive::Header(i + 2)));
     }
     m.part = Part::Bottom;
-    m.fan(V(-19., -162., 8.), X, Z, FAN_120, 0.7);
+    m.fan(
+        V(-19., -162., 8.),
+        X,
+        Z,
+        FAN_120,
+        0.7,
+        Some(Drive::Header(4)),
+    );
+    debug_assert_eq!(m.rotors.len(), ROTORS);
     m
 }

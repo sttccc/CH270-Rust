@@ -1,6 +1,7 @@
 //! Hardware Direct3D 11 scene. The native window composites GDI labels over a
-//! cached DIB, so only camera/selection changes incur a resolve and readback.
-use super::{Camera, DIST, HEIGHT, Image, Mesh, Part, Projection, V, WIDTH, finish, samples};
+//! cached DIB. Blade angles and temperature colors update the constant buffer.
+use super::{Camera, DIST, HEIGHT, Image, Mesh, Part, Projection, V, WIDTH, finish, live, samples};
+use ch270::chassis::{ROTORS, Rotor};
 use windows::{
     Win32::{
         Foundation::{E_FAIL, HMODULE},
@@ -36,6 +37,7 @@ struct Vertex {
     normal: [f32; 3],
     color: u32,
     part: u32,
+    rotor: u32,
 }
 
 // Matches the float4 registers of Camera in scene.hlsl.
@@ -47,6 +49,8 @@ struct Uniforms {
     mode: [f32; 4],
     viewport: [f32; 4],
     shifts: [[f32; 4]; PARTS.len()],
+    spins: [live::Spin; ROTORS],
+    tints: [[f32; 4]; 2],
 }
 
 struct Targets {
@@ -183,6 +187,7 @@ pub(in crate::ui::twin) struct Renderer {
     vertices: ID3D11Buffer,
     indices: ID3D11Buffer,
     opaque: u32,
+    rotors: Vec<Rotor>,
     glass: Vec<(u32, [V; 3], Part)>,
     uniforms: ID3D11Buffer,
     geometry: ID3D11VertexShader,
@@ -244,6 +249,7 @@ impl Renderer {
                         normal: [a, b, c],
                         color: face.color,
                         part: face.part as u32,
+                        rotor: face.rotor.map_or(0, |i| u32::from(i) + 1),
                     });
                 }
             }
@@ -289,6 +295,7 @@ impl Renderer {
             attr(s!("NORMAL"), DXGI_FORMAT_R32G32B32_FLOAT, 12),
             attr(s!("COLOR"), DXGI_FORMAT_R32_UINT, 24),
             attr(s!("PART"), DXGI_FORMAT_R32_UINT, 28),
+            attr(s!("ROTOR"), DXGI_FORMAT_R32_UINT, 32),
         ];
         let geometry_code = include_bytes!(concat!(env!("OUT_DIR"), "/geometry.cso"));
         let vertex =
@@ -340,6 +347,7 @@ impl Renderer {
                 vertices,
                 indices,
                 opaque,
+                rotors: scene.rotors.clone(),
                 glass,
                 uniforms,
                 device,
@@ -370,6 +378,7 @@ impl Renderer {
         width: usize,
         height: usize,
         quick: bool,
+        frame: live::Frame,
     ) -> Result<Image> {
         let ss = samples(width, height, quick);
         let (w, h) = (width * ss, height * ss);
@@ -387,6 +396,17 @@ impl Renderer {
             ],
             viewport: [WIDTH as f32, HEIGHT as f32, cam.zoom, cam.emphasis],
             shifts: PARTS.map(|p| axis(proj.offset(p))),
+            spins: frame.spins(&self.rotors),
+            tints: frame.tints.map(|t| {
+                t.map_or([0.; 4], |rgb| {
+                    [
+                        (rgb >> 16) as f32,
+                        ((rgb >> 8) & 255) as f32,
+                        (rgb & 255) as f32,
+                        1.,
+                    ]
+                })
+            }),
         };
         let viewport = |w, h| D3D11_VIEWPORT {
             Width: w as f32,
@@ -467,7 +487,7 @@ impl Renderer {
                 ctx.Unmap(&t.staging, 0);
                 return Err(Error::from_hresult(E_FAIL));
             }
-            let image = finish(cam, width, height, quick, &proj, |x, y| {
+            let image = finish(cam, width, height, quick, ss, &proj, |x, y| {
                 let pixel = mapped.pData.byte_add(y * stride + x * 8).cast::<[u32; 2]>();
                 let [packed, z] = pixel.read_unaligned();
                 let part = PARTS
@@ -491,8 +511,9 @@ mod tests {
 
     #[test]
     fn vertex_and_shader_layout_match() {
-        assert_eq!(size_of::<Vertex>(), 32);
-        assert_eq!(size_of::<Uniforms>(), 19 * 16);
+        assert_eq!(size_of::<Vertex>(), 36);
+        assert_eq!(ROTORS, 9);
+        assert_eq!(size_of::<Uniforms>(), (19 + 9 * 2 + 2) * 16);
         for (i, part) in PARTS.iter().enumerate() {
             assert_eq!(*part as usize, i);
         }
@@ -529,8 +550,16 @@ mod tests {
                     floor: 0.65,
                 });
             }
-            let mut gpu = renderer.render(camera, part, w, h, quick)?;
-            let cpu = super::super::render(&mesh, camera, part, w, h, quick);
+            let frame = if angle == Angle::Orbit && part == Part::Empty && !quick {
+                live::Frame::default()
+            } else {
+                live::Frame {
+                    phases: [0.28, 1.45, 2.8, 0.52, 2., 0.1, 3.1],
+                    tints: [Some(0xf34b40), Some(0x00c9a7)],
+                }
+            };
+            let mut gpu = renderer.render(camera, part, w, h, quick, frame)?;
+            let cpu = super::super::render(&mesh, camera, part, w, h, quick, frame);
             let hits = gpu.ids.iter().zip(&cpu.ids).filter(|(a, b)| a == b).count();
             let error: u64 = gpu
                 .pixels
@@ -568,9 +597,9 @@ mod tests {
                     ..Default::default()
                 };
                 let img = if gpu {
-                    renderer.render(cam, Part::Empty, w, h, true)?
+                    renderer.render(cam, Part::Empty, w, h, true, Default::default())?
                 } else {
-                    super::super::render(&mesh, cam, Part::Empty, w, h, true)
+                    super::super::render(&mesh, cam, Part::Empty, w, h, true, Default::default())
                 };
                 std::hint::black_box(img);
             }
@@ -581,7 +610,14 @@ mod tests {
             );
         }
         for (w, h) in [(1200, 790), (1440, 948), (1920, 1264), (697, 459)] {
-            let img = renderer.render(Camera::default(), Part::Empty, w, h, false)?;
+            let img = renderer.render(
+                Camera::default(),
+                Part::Empty,
+                w,
+                h,
+                false,
+                Default::default(),
+            )?;
             assert_eq!(img.ids.len(), w * h);
             assert!(!img.spots.is_empty());
             assert!(!img.base_edge.is_empty());

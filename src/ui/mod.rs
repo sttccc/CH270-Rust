@@ -74,6 +74,18 @@ const LEFT_VIEW: usize = 123;
 const OPEN_SETTINGS: usize = 124;
 const CLOSE_SETTINGS: usize = 125;
 const DONE: usize = 126;
+const OPEN_DYNAMICS: usize = 127;
+const SPIN: usize = 128;
+const THERMAL: usize = 129;
+const HEADER_FIRST: usize = 130;
+const HEADER_LAST: usize = 134;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    Closed,
+    Base,
+    Dynamics,
+}
 
 #[derive(Clone, Copy)]
 struct Button {
@@ -96,22 +108,27 @@ const fn button(id: usize, text: &'static str, x: i32, y: i32, w: i32, h: i32) -
     }
 }
 impl Button {
-    fn in_panel(self) -> bool {
-        !matches!(
-            self.id,
-            TOP_VIEW | LEFT_VIEW | LABELS | EXPLODE | RESET | OPEN_SETTINGS
-        )
+    fn visible(self, panel: Panel) -> bool {
+        match self.id {
+            TOP_VIEW | LEFT_VIEW | LABELS | EXPLODE | RESET | OPEN_SETTINGS | OPEN_DYNAMICS => {
+                panel == Panel::Closed
+            }
+            CLOSE_SETTINGS | DONE => panel != Panel::Closed,
+            SPIN | THERMAL | HEADER_FIRST..=HEADER_LAST => panel == Panel::Dynamics,
+            _ => panel == Panel::Base,
+        }
     }
 }
 
-const BUTTONS: [Button; 25] = [
-    button(TOP_VIEW, "俯视", 484, 17, 56, 34),
-    button(LEFT_VIEW, "左视", 550, 17, 56, 34),
-    button(LABELS, "硬件标注", 616, 17, 98, 34),
-    button(EXPLODE, "拆解视图", 724, 17, 98, 34),
-    button(RESET, "重置视角", 832, 17, 100, 34),
+const BUTTONS: [Button; 33] = [
+    button(TOP_VIEW, "俯视", 470, 17, 50, 34),
+    button(LEFT_VIEW, "左视", 527, 17, 50, 34),
+    button(LABELS, "硬件标注", 584, 17, 80, 34),
+    button(EXPLODE, "拆解视图", 671, 17, 80, 34),
+    button(RESET, "重置视角", 758, 17, 80, 34),
+    button(OPEN_DYNAMICS, "动态机箱", 845, 17, 87, 34),
     button(OPEN_SETTINGS, "点击底座打开设置", 762, HEIGHT - 44, 170, 36),
-    button(CLOSE_SETTINGS, "关闭底座设置", 876, 42, 32, 32),
+    button(CLOSE_SETTINGS, "关闭面板", 876, 42, 32, 32),
     button(POWER, "数显开关", 803, 41, 52, 34),
     button(CPU, "CPU", 500, 228, 130, 36),
     button(GPU, "GPU", 639, 228, 130, 36),
@@ -129,12 +146,19 @@ const BUTTONS: [Button; 25] = [
     button(SETUP, "安装选项", 500, 662, 84, 38),
     button(ADMIN, "以管理员身份重启", 592, 662, 138, 38),
     button(QUIT, "退出程序", 738, 662, 80, 38),
+    button(THERMAL, "温度着色", 856, 93, 52, 34),
+    button(SPIN, "风扇动画", 856, 252, 52, 34),
+    button(HEADER_FIRST, "顶部左侧风扇接口", 616, 378, 292, 36),
+    button(131, "顶部右侧风扇接口", 616, 424, 292, 36),
+    button(132, "侧面上方风扇接口", 616, 470, 292, 36),
+    button(133, "侧面下方风扇接口", 616, 516, 292, 36),
+    button(HEADER_LAST, "底部风扇接口", 616, 562, 292, 36),
     button(DONE, "完成", 830, 662, 78, 38),
 ];
 
 struct App {
     view: twin::View,
-    settings_open: bool,
+    panel: Panel,
     settings: Settings,
     status: Status,
     worker: Worker,
@@ -149,6 +173,10 @@ struct App {
 impl App {
     fn enabled(&self, id: usize) -> bool {
         match id {
+            HEADER_FIRST..=HEADER_LAST => {
+                !self.status.snapshot.fans.is_empty()
+                    || self.settings.dynamics.headers[id - HEADER_FIRST].is_some()
+            }
             FAN => self.settings.page() == Page::CpuFan && !self.status.snapshot.fans.is_empty(),
             RPM | CLOCK_OR_POWER => self.settings.mode != Mode::Gpu,
             AUTO => !self.preview,
@@ -164,6 +192,8 @@ impl App {
             LABELS => !self.view.hide_labels,
             EXPLODE => self.view.exploded(),
             POWER => s.enabled,
+            SPIN => s.dynamics.spin,
+            THERMAL => s.dynamics.thermal,
             AUTO => self.startup.enabled(),
             CPU => s.mode == Mode::Cpu,
             GPU => s.mode == Mode::Gpu,
@@ -183,6 +213,13 @@ impl App {
         }
         let mut s = self.settings.clone();
         match id {
+            SPIN => s.dynamics.spin = !s.dynamics.spin,
+            THERMAL => s.dynamics.thermal = !s.dynamics.thermal,
+            HEADER_FIRST..=HEADER_LAST => {
+                if let Some(name) = fan {
+                    s.dynamics.headers[id - HEADER_FIRST] = (!name.is_empty()).then_some(name);
+                }
+            }
             POWER => s.enabled = !s.enabled,
             CPU => s.mode = Mode::Cpu,
             GPU => s.mode = Mode::Gpu,
@@ -205,12 +242,15 @@ impl App {
             if !self.preview {
                 s.save()?;
             }
-            if self.settings.source != s.source {
-                self.status = Status::default();
-            } else {
-                self.status.page = Page::select(&s, &self.status.snapshot);
+            // A scene-only preference must not trigger an extra device write.
+            if self.settings.dynamics == s.dynamics {
+                if self.settings.source != s.source {
+                    self.status = Status::default();
+                } else {
+                    self.status.page = Page::select(&s, &self.status.snapshot);
+                }
+                self.worker.update(&s);
             }
-            self.worker.update(&s);
             self.settings = s;
         }
         Ok(())
@@ -383,7 +423,11 @@ fn layout(hwnd: HWND, create: bool) -> io::Result<()> {
                     WS_CHILD
                         | WS_TABSTOP
                         | BS_OWNERDRAW as u32
-                        | if b.in_panel() { 0 } else { WS_VISIBLE },
+                        | if b.visible(Panel::Closed) {
+                            WS_VISIBLE
+                        } else {
+                            0
+                        },
                     x,
                     y,
                     w,
@@ -427,8 +471,8 @@ fn refresh(hwnd: HWND) {
 }
 // Only one group is visible and participates in dialog navigation. Hide the
 // children too, so clicks and Tab cannot reach a control behind the sheet.
-fn settings_panel(hwnd: HWND, open: bool) {
-    if with_app(|a| a.settings_open == open) {
+fn show_panel(hwnd: HWND, next: Panel) {
+    if with_app(|a| a.panel == next) {
         return;
     }
     unsafe {
@@ -437,19 +481,17 @@ fn settings_panel(hwnd: HWND, open: bool) {
         }
         change_app(|a| {
             a.view.cancel();
-            a.view.panel(open, PANEL.left / 2);
-            a.settings_open = open;
+            if a.panel == Panel::Closed || next == Panel::Closed {
+                a.view.panel(next != Panel::Closed, PANEL.left / 2);
+            }
+            a.panel = next;
         });
         for b in BUTTONS {
-            let mode = if b.in_panel() == open {
-                SW_SHOWNA
-            } else {
-                SW_HIDE
-            };
+            let mode = if b.visible(next) { SW_SHOWNA } else { SW_HIDE };
             ShowWindow(GetDlgItem(hwnd, b.id as i32), mode);
         }
         if IsWindowVisible(hwnd) != 0 && GetActiveWindow() == hwnd {
-            SetFocus(if open {
+            SetFocus(if next != Panel::Closed {
                 GetDlgItem(hwnd, CLOSE_SETTINGS as i32)
             } else {
                 hwnd
@@ -544,16 +586,23 @@ fn command(hwnd: HWND, id: usize) {
             refresh(hwnd);
         }
         SHOW => {
-            settings_panel(hwnd, false);
+            show_panel(hwnd, Panel::Closed);
             show(hwnd);
         }
-        OPEN_SETTINGS => {
+        OPEN_SETTINGS | OPEN_DYNAMICS => {
             if unsafe { IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 } {
                 show(hwnd);
             }
-            settings_panel(hwnd, true);
+            show_panel(
+                hwnd,
+                if id == OPEN_DYNAMICS {
+                    Panel::Dynamics
+                } else {
+                    Panel::Base
+                },
+            );
         }
-        CLOSE_SETTINGS | DONE => settings_panel(hwnd, false),
+        CLOSE_SETTINGS | DONE => show_panel(hwnd, Panel::Closed),
         AUTO => apply_startup(hwnd, true),
         SETUP if with_app(|a| a.enabled(SETUP)) => setup::choose(hwnd),
         ADMIN if with_app(|a| a.enabled(ADMIN)) => {
@@ -570,8 +619,8 @@ fn command(hwnd: HWND, id: usize) {
             DestroyWindow(hwnd);
         },
         _ => {
-            let fan = if id == FAN {
-                tray::choose_fan(hwnd)
+            let fan = if id == FAN || (HEADER_FIRST..=HEADER_LAST).contains(&id) {
+                tray::choose_fan(hwnd, id)
             } else {
                 None
             };
@@ -580,31 +629,49 @@ fn command(hwnd: HWND, id: usize) {
             } else if (SOURCE_AUTO..=SOURCE_DEEPCOOL).contains(&id) {
                 apply_startup(hwnd, false);
             }
+            sync_scene(hwnd);
             refresh(hwnd);
         }
     }
 }
 
+fn sync_scene(hwnd: HWND) {
+    let visible = unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 };
+    let changed = change_app(|a| {
+        let was_moving = a.view.spinning();
+        a.view.synchronize(&a.settings, &a.status.snapshot, visible);
+        was_moving != a.view.spinning()
+    });
+    if changed {
+        schedule_motion(hwnd);
+    }
+}
+
 fn poll(hwnd: HWND) {
-    let (redraw, fan_changed, fan_enabled) = change_app(|a| {
+    let (redraw, fan_changed) = change_app(|a| {
         let current = a.worker.status();
-        let fan_changed = current.snapshot.fans.get(&a.settings.fan)
-            != a.status.snapshot.fans.get(&a.settings.fan)
-            || current.snapshot.fans.is_empty() != a.status.snapshot.fans.is_empty();
+        let fan_changed = current.snapshot.fans != a.status.snapshot.fans;
         let redraw = current != a.status;
         a.status = current;
-        (redraw, fan_changed, a.enabled(FAN))
+        (redraw, fan_changed)
     });
+    sync_scene(hwnd);
     tray::update(hwnd, false);
     unsafe {
         if fan_changed {
-            EnableWindow(GetDlgItem(hwnd, FAN as i32), fan_enabled as i32);
+            for id in std::iter::once(FAN).chain(HEADER_FIRST..=HEADER_LAST) {
+                let btn = GetDlgItem(hwnd, id as i32);
+                let enabled = with_app(|a| a.enabled(id));
+                if (IsWindowEnabled(btn) != 0) != enabled {
+                    EnableWindow(btn, enabled as i32);
+                }
+                if IsWindowVisible(btn) != 0 {
+                    InvalidateRect(btn, null(), 0);
+                }
+            }
         }
         if redraw && IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
             InvalidateRect(hwnd, null(), 0);
-            if fan_changed {
-                InvalidateRect(GetDlgItem(hwnd, FAN as i32), null(), 0);
-            }
         }
     }
 }
@@ -622,17 +689,20 @@ fn motion_enabled() -> bool {
     enabled != 0
 }
 
-// Telemetry keeps its existing timer. This one exists only during a move.
+// Telemetry keeps its existing timer. Throttle idle blade motion separately
+// from interactive camera moves, and stop drawing entirely in the tray.
 fn schedule_motion(hwnd: HWND) {
     unsafe {
-        if !with_app(|a| a.view.animating()) {
+        let (camera, fans, gpu) =
+            with_app(|a| (a.view.animating(), a.view.spinning(), a.view.using_gpu()));
+        if !camera && !fans {
             KillTimer(hwnd, ANIMATION);
             return;
         }
-        let interval = if with_app(|a| a.view.using_gpu()) {
-            16
-        } else {
-            32
+        let interval = match (camera, gpu) {
+            (true, true) => 16,
+            (true, false) | (false, true) => 32,
+            (false, false) => 84,
         };
         if IsWindowVisible(hwnd) == 0
             || IsIconic(hwnd) != 0
@@ -657,11 +727,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             WM_ERASEBKGND => return 1,
             WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
                 let (x, y) = pointer(hwnd, lp, false);
-                if with_app(|a| a.settings_open) {
+                if with_app(|a| a.panel != Panel::Closed) {
                     let inside = (PANEL.left..PANEL.right).contains(&x)
                         && (PANEL.top..PANEL.bottom).contains(&(y + twin::TOP));
                     if msg == WM_LBUTTONDOWN && !inside {
-                        settings_panel(hwnd, false);
+                        show_panel(hwnd, Panel::Closed);
                     }
                     return 0;
                 }
@@ -670,7 +740,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     change_app(|a| a.view.down(x, y, msg == WM_RBUTTONDOWN));
                 }
             }
-            WM_MOUSEMOVE if !with_app(|a| a.settings_open) => {
+            WM_MOUSEMOVE if with_app(|a| a.panel == Panel::Closed) => {
                 let (x, y) = pointer(hwnd, lp, false);
                 if with_app(|a| a.view.dragging()) {
                     if change_app(|a| a.view.motion(x, y)) {
@@ -701,7 +771,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let base = change_app(|a| a.view.up(x, y));
                 ReleaseCapture();
                 if base && msg == WM_LBUTTONUP {
-                    settings_panel(hwnd, true);
+                    show_panel(hwnd, Panel::Base);
                 } else {
                     schedule_motion(hwnd);
                     InvalidateRect(hwnd, null(), 0);
@@ -716,7 +786,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             WM_MOUSEWHEEL => {
                 let (x, y) = pointer(hwnd, lp, true);
-                if on_model(x, y) && !with_app(|a| a.settings_open) {
+                if on_model(x, y) && with_app(|a| a.panel == Panel::Closed) {
                     change_app(|a| a.view.zoom((wp >> 16) as i16 as i32, x, y));
                     schedule_motion(hwnd);
                     InvalidateRect(hwnd, null(), 0);
@@ -728,7 +798,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 ScreenToClient(hwnd, &mut p);
                 let (x, y) = model_position(p, scale(hwnd));
                 let cursor = with_app(|a| {
-                    if a.settings_open || !on_model(x, y) {
+                    if a.panel != Panel::Closed || !on_model(x, y) {
                         IDC_ARROW
                     } else if a.view.pick(x, y) == twin::Part::Empty {
                         IDC_SIZEALL
@@ -743,7 +813,14 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let mut ps = PAINTSTRUCT::default();
                 let dc = BeginPaint(hwnd, &mut ps);
                 if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 && !dc.is_null() {
-                    with_app(|app| paint::window(hwnd, dc, app));
+                    let renderer_changed = with_app(|app| {
+                        let accelerated = app.view.using_gpu();
+                        paint::window(hwnd, dc, app);
+                        app.view.spinning() && accelerated != app.view.using_gpu()
+                    });
+                    if renderer_changed {
+                        schedule_motion(hwnd);
+                    }
                 }
                 EndPaint(hwnd, &ps);
                 return 0;
@@ -753,6 +830,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             WM_SHOWWINDOW if wp == 0 => suspend_view(hwnd),
             WM_SIZE if wp as u32 == SIZE_MINIMIZED => suspend_view(hwnd),
+            WM_SHOWWINDOW | WM_SIZE if with_app(|a| !a.view.spinning()) => {
+                PostMessageW(hwnd, WM_TIMER, 1, 0);
+            }
             WM_DISPLAYCHANGE => {
                 suspend_view(hwnd);
                 InvalidateRect(hwnd, null(), 0);
@@ -760,6 +840,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             WM_SETTINGCHANGE if wp as u32 == SPI_SETCLIENTAREAANIMATION => {
                 let enabled = motion_enabled();
                 change_app(|a| a.view.enable_motion(enabled));
+                sync_scene(hwnd);
                 schedule_motion(hwnd);
                 InvalidateRect(hwnd, null(), 0);
             }
@@ -776,12 +857,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 }
             }
             WM_TIMER if wp == ANIMATION => {
-                let more = change_app(|a| {
+                let reschedule = change_app(|a| {
+                    let camera = a.view.animating();
                     a.view.advance(std::time::Instant::now());
-                    a.view.animating()
+                    camera != a.view.animating() || (!a.view.animating() && !a.view.spinning())
                 });
-                if !more {
-                    KillTimer(hwnd, ANIMATION);
+                if reschedule {
+                    schedule_motion(hwnd);
                 }
                 InvalidateRect(hwnd, null(), 0);
             }
@@ -833,7 +915,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             WM_CLOSE => {
                 if with_app(|a| a.tray_ok) {
                     ShowWindow(hwnd, SW_HIDE);
-                    settings_panel(hwnd, false);
+                    show_panel(hwnd, Panel::Closed);
                 } else {
                     DestroyWindow(hwnd);
                 }
@@ -928,7 +1010,7 @@ pub fn run() -> io::Result<()> {
         view.enable_motion(motion_enabled());
         let app = App {
             view,
-            settings_open: false,
+            panel: Panel::Closed,
             worker: Worker::start(settings.clone(), preview),
             settings,
             status: Status::default(),
@@ -983,10 +1065,15 @@ pub fn run() -> io::Result<()> {
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             if msg.message == WM_KEYDOWN && msg.wParam == VK_F2 as usize {
-                settings_panel(hwnd, true);
+                show_panel(hwnd, Panel::Base);
+            } else if msg.message == WM_KEYDOWN && msg.wParam == VK_F3 as usize {
+                if msg.lParam & (1 << 30) == 0 {
+                    let open = with_app(|a| a.panel == Panel::Dynamics);
+                    show_panel(hwnd, if open { Panel::Closed } else { Panel::Dynamics });
+                }
             } else if msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE as usize {
-                if with_app(|a| a.settings_open) {
-                    settings_panel(hwnd, false);
+                if with_app(|a| a.panel != Panel::Closed) {
+                    show_panel(hwnd, Panel::Closed);
                 } else if msg.lParam & (1 << 30) == 0 {
                     if change_app(|a| a.view.dismiss()) {
                         schedule_motion(hwnd);

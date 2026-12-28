@@ -86,7 +86,12 @@ fn parse(body: &Value) -> io::Result<Snapshot> {
             Some((k.clone(), n))
         })
         .collect();
-    Ok(Snapshot { cpu, gpu, fans })
+    Ok(Snapshot {
+        cpu,
+        gpu,
+        fans,
+        gpu_rpm: None,
+    })
 }
 
 pub struct Bridge {

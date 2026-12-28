@@ -52,7 +52,7 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'ch270-package'
           Expand-Archive -LiteralPath "$name.zip" -DestinationPath $out
           $root = Join-Path $out $name
-          $files = @('ch270.exe', 'ch270.exe.sha256', 'docs/CH270.glb', 'docs/CH270.png', 'docs/CH270-settings.png', '使用说明.txt', 'LICENSE', 'licenses/Sources.txt')
+          $files = @('ch270.exe', 'ch270.exe.sha256', 'docs/CH270.glb', 'docs/CH270.png', 'docs/CH270-settings.png', 'docs/CH270-dynamics.png', '使用说明.txt', 'LICENSE', 'licenses/Sources.txt')
           foreach ($file in $files) {
             if (!(Test-Path -LiteralPath (Join-Path $root $file) -PathType Leaf)) { throw "Missing $file" }
           }
