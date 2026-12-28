@@ -78,6 +78,9 @@ impl Source {
     }
 }
 
+mod fans;
+pub use fans::{FanLayout, FanSlot, FanSpec, SideSize};
+
 /// Presentation only. Physical header numbers have no inherent spatial meaning.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -86,6 +89,9 @@ pub struct Dynamics {
     pub thermal: bool,
     /// Top left/right, side upper/lower, bottom. A splitter may feed multiple rotors.
     pub headers: [Option<String>; 5],
+    /// Keep the five-element array readable by older releases too.
+    pub middle_header: Option<String>,
+    pub fans: FanLayout,
     /// Physical M2_1..4 positions chosen by the owner. Never use an OS disk index.
     pub slots: Box<[Option<DiskKey>; 4]>,
 }
@@ -96,6 +102,8 @@ impl Default for Dynamics {
             spin: true,
             thermal: true,
             headers: Default::default(),
+            middle_header: None,
+            fans: FanLayout::default(),
             slots: Default::default(),
         }
     }
@@ -143,6 +151,7 @@ impl Settings {
             || s.dynamics
                 .headers
                 .iter()
+                .chain([&s.dynamics.middle_header])
                 .flatten()
                 .any(|name| name.trim().is_empty() || invalid(name))
         {
@@ -319,6 +328,21 @@ impl DiskKey {
 }
 
 impl Dynamics {
+    pub fn header(&self, slot: FanSlot) -> Option<&String> {
+        if slot == FanSlot::SideMiddle {
+            self.middle_header.as_ref()
+        } else {
+            self.headers[slot as usize].as_ref()
+        }
+    }
+    pub fn set_header(&mut self, slot: FanSlot, name: Option<String>) {
+        if slot == FanSlot::SideMiddle {
+            self.middle_header = name;
+        } else {
+            self.headers[slot as usize] = name;
+        }
+    }
+
     pub fn slot_for(&self, key: &DiskKey) -> Option<usize> {
         self.slots
             .iter()
@@ -477,6 +501,43 @@ mod tests {
         assert_eq!(back.page(), Page::CpuFan);
         s.dynamics.headers[2] = Some("\n".into());
         assert!(Settings::decode(&serde_json::to_vec(&s).unwrap()).is_err());
+    }
+
+    #[test]
+    fn layouts_round_trip_without_reassigning_legacy_tachometers() {
+        let mut s = Settings::decode(br#"{"dynamics":{"headers":["A","B","C","D","E"]}}"#).unwrap();
+        let d = &mut s.dynamics;
+        assert_eq!(d.fans.count(), 5);
+        for (slot, expected) in FanSlot::ORDER.into_iter().zip([
+            Some("A"),
+            Some("B"),
+            Some("C"),
+            None,
+            Some("D"),
+            Some("E"),
+        ]) {
+            assert_eq!(d.header(slot).map(String::as_str), expected);
+        }
+        let mid = FanSlot::SideMiddle;
+        d.set_header(mid, Some("System 4".into()));
+        d.fans.positions[mid as usize] = FanSpec {
+            installed: true,
+            reverse_blade: false,
+            flipped: true,
+        };
+        assert_eq!(d.fans.count(), 6);
+        d.fans.side = SideSize::Mm140;
+        assert!(!d.fans.installed(mid));
+        assert_eq!(d.fans.count(), 5);
+        let mut back = Settings::decode(&serde_json::to_vec(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
+        back.dynamics.fans.side = SideSize::Mm120;
+        assert!(back.dynamics.fans.installed(mid));
+        assert!(back.dynamics.fans.positions[mid as usize].flipped);
+        assert_eq!(back.dynamics.header(mid).unwrap(), "System 4");
+        assert_eq!(back.dynamics.header(FanSlot::Bottom).unwrap(), "E");
+        back.dynamics.set_header(mid, Some("\n".into()));
+        assert!(Settings::decode(&serde_json::to_vec(&back).unwrap()).is_err());
     }
 
     #[test]

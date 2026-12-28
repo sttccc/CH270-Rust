@@ -1,6 +1,6 @@
 //! Sensor-driven scene state. No controls, hardware calls, or independent sampling.
 use super::mesh::{Drive, M2_ZONES, ROTORS, Rotor, V, ZONES, Zone};
-use ch270::model::{Settings, Snapshot};
+use ch270::model::{FanSlot, Settings, Snapshot};
 use std::{f32::consts::TAU, time::Instant};
 
 /// A continuous visual scale in Celsius, independent of display units.
@@ -76,14 +76,32 @@ impl State {
             for (i, rpm) in snap.gpu_detail.rpm.into_iter().enumerate() {
                 self.turns_per_sec[Drive::Gpu(i).channel()] = tach(snap.gpu.and(rpm));
             }
-            for (i, header) in opts.headers.iter().enumerate() {
-                self.turns_per_sec[Drive::Header(i).channel()] =
-                    tach(header.as_ref().and_then(|key| snap.fans.get(key)).copied());
+            for slot in FanSlot::ORDER {
+                if opts.fans.installed(slot) {
+                    self.turns_per_sec[Drive::Header(slot as usize).channel()] = tach(
+                        opts.header(slot)
+                            .and_then(|key| snap.fans.get(key))
+                            .copied(),
+                    );
+                }
             }
         }
         if self.moving() {
             self.last.get_or_insert_with(Instant::now);
         } else {
+            self.last = None;
+        }
+    }
+
+    pub fn isolate(&mut self, slot: FanSlot) {
+        // The preview contains a single unlit fan. Other channels must not
+        // dirty the render cache or keep the animation timer running.
+        let channel = Drive::Header(slot as usize).channel();
+        let speed = self.turns_per_sec[channel];
+        self.turns_per_sec.fill(0.);
+        self.turns_per_sec[channel] = speed;
+        self.frame.tints.fill(None);
+        if speed == 0. {
             self.last = None;
         }
     }
@@ -321,9 +339,38 @@ mod tests {
     }
 
     #[test]
+    fn hidden_middle_rotor_never_borrows_the_bottom_channel() {
+        use ch270::model::SideSize;
+        let mut s = Settings::default();
+        let mut state = State::default();
+        let snap = Snapshot {
+            fans: [("A".into(), 1200), ("B".into(), 600)].into(),
+            ..Default::default()
+        };
+        let mid = FanSlot::SideMiddle;
+        let channel = Drive::Header(mid as usize).channel();
+        let bottom = Drive::Header(FanSlot::Bottom as usize).channel();
+        s.dynamics.set_header(mid, Some("A".into()));
+        s.dynamics.set_header(FanSlot::Bottom, Some("B".into()));
+        for (size, installed, rate) in [
+            (SideSize::Mm120, false, 0.),
+            (SideSize::Mm120, true, 0.5),
+            (SideSize::Mm140, true, 0.),
+            (SideSize::Mm120, true, 0.5),
+        ] {
+            s.dynamics.fans.side = size;
+            s.dynamics.fans.positions[mid as usize].installed = installed;
+            state.sync(&s, &snap, true);
+            assert_eq!(state.turns_per_sec[channel], rate);
+            assert_eq!(state.turns_per_sec[bottom], 0.25);
+            assert_eq!(state.turns_per_sec[Drive::Psu.channel()], 0.30);
+        }
+    }
+
+    #[test]
     fn rotate_only_vanes_around_their_real_hub() {
         let m = super::super::mesh::case();
-        assert_eq!(m.rotors.len(), ROTORS);
+        assert_eq!(m.rotors.len(), 5 + m.layout.count());
         let spins = Frame {
             phases: [1.3; ROTORS],
             ..Default::default()
@@ -336,7 +383,7 @@ mod tests {
                 .iter()
                 .filter(|f| f.rotor == Some(i as u8))
                 .collect();
-            assert_eq!(blade.len(), 9 * 7 * 3 * 2);
+            assert!(blade.len() >= 9 * 9 * 4 * 2);
             assert!(
                 blade
                     .iter()

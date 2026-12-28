@@ -12,6 +12,7 @@ use super::{
 #[derive(Default)]
 pub(in crate::ui) struct Image {
     pub(in crate::ui) angle: Angle,
+    pub(in crate::ui) labels: Vec<super::Label>,
     pub width: usize,
     pub height: usize,
     pub pixels: Vec<u32>,
@@ -35,7 +36,7 @@ struct Spot {
 impl Image {
     pub(super) fn pick(&self, x: i32, y: i32, labels: bool) -> Part {
         if labels {
-            for label in self.angle.labels() {
+            for label in &self.labels {
                 let (l, t) = label.pos;
                 if (l..l + 132).contains(&x) && (t..t + 81).contains(&y) {
                     return label.part;
@@ -371,7 +372,9 @@ impl Buffer {
         }
     }
     // Interpolate reciprocal distance in perspective, linear depth in orthographic views.
-    fn triangle(&mut self, [a, b, c]: [V; 3], part: Part, color: u32, alpha: u32) {
+    fn triangle(&mut self, [a, b, c]: [V; 3], part: Part, colors: [u32; 3], alpha: u32) {
+        let [color, second, third] = colors;
+        let smooth = color != second || color != third;
         let V(x, y, z) = a;
         let V(dx, dy, dz) = b - a;
         let V(ex, ey, ez) = c - a;
@@ -399,7 +402,18 @@ impl Buffer {
                         if alpha == 0 {
                             self.depth[i] = w;
                             self.id[i] = part;
-                            self.color[i] = color;
+                            self.color[i] = if smooth {
+                                let channel = |shift: u32| {
+                                    let f = |c: u32| ((c >> shift) & 255) as f32;
+                                    let a = f(color);
+                                    (a + u * (f(second) - a) + v * (f(third) - a))
+                                        .round()
+                                        .clamp(0., 255.) as u32
+                                };
+                                channel(16) << 16 | channel(8) << 8 | channel(0)
+                            } else {
+                                color
+                            };
                         } else {
                             self.color[i] = mix(self.color[i], color, alpha);
                         }
@@ -594,7 +608,7 @@ impl Layer {
             let rgb = proj.light(face, key.selected, key.frame.tints);
             let alpha = face.color >> 24;
             if alpha == 0 || alpha == 255 {
-                base.triangle(tri, face.part, rgb, 0);
+                base.triangle(tri, face.part, [rgb; 3], 0);
             } else {
                 glass.push((tri, rgb, alpha));
             }
@@ -661,33 +675,43 @@ impl Software {
         let spins = frame.spins(&scene.rotors);
         for face in blades {
             let spin = spins[face.rotor.unwrap() as usize];
-            let rotated = Face {
-                vertices: face.vertices.map(|p| spin.point(p)),
-                normal: spin.vector(face.normal),
-                ..*face
-            };
             let delta = proj.offset(face.part);
-            let tri = rotated.vertices.map(|v| proj.point(v + delta));
-            let rgb = proj.light(&rotated, focus, frame.tints);
+            let vertices = face.vertices.map(|p| spin.point(p));
+            let tri = vertices.map(|v| proj.point(v + delta));
+            let normals = scene.normals(face);
+            let rgb = std::array::from_fn(|i| {
+                let mut rotated = *face;
+                rotated.vertices[0] = vertices[i];
+                rotated.normal = spin.vector(normals[i]);
+                proj.light(&rotated, focus, frame.tints)
+            });
             fb.triangle(tri, face.part, rgb, 0);
         }
         if !quick {
             fb.shade(ss, focus, &proj);
         }
         for &(tri, rgb, alpha) in glass {
-            fb.triangle(tri, Part::Case, rgb, alpha);
+            fb.triangle(tri, Part::Case, [rgb; 3], alpha);
         }
-        finish(cam, width, height, quick, ss, &proj, |x, y| {
-            let i = y * ss * w + x * ss;
-            let c = if ss == 1 {
-                fb.color[i]
-            } else {
-                let p = mix(fb.color[i], fb.color[i + 1], 128);
-                let q = mix(fb.color[i + w], fb.color[i + w + 1], 128);
-                mix(p, q, 128)
-            };
-            (c, fb.id[i], fb.depth[i])
-        })
+        finish(
+            cam,
+            (width, height),
+            scene.layout,
+            quick,
+            ss,
+            &proj,
+            |x, y| {
+                let i = y * ss * w + x * ss;
+                let c = if ss == 1 {
+                    fb.color[i]
+                } else {
+                    let p = mix(fb.color[i], fb.color[i + 1], 128);
+                    let q = mix(fb.color[i + w], fb.color[i + w + 1], 128);
+                    mix(p, q, 128)
+                };
+                (c, fb.id[i], fb.depth[i])
+            },
+        )
     }
 }
 
@@ -719,8 +743,8 @@ fn render(
 // Build only the small dynamic overlays here. A tick reuses the projected image.
 fn finish(
     cam: Camera,
-    width: usize,
-    height: usize,
+    (width, height): (usize, usize),
+    layout: ch270::model::FanLayout,
     quick: bool,
     ss: usize,
     proj: &Projection,
@@ -730,6 +754,7 @@ fn finish(
     let sy = HEIGHT as f32 / (height * ss) as f32;
     let mut out = Image {
         angle: cam.angle,
+        labels: cam.angle.labels(layout),
         width,
         height,
         pixels: Vec::with_capacity(width * height),
@@ -740,9 +765,8 @@ fn finish(
     // Cache the visible outline while the ID buffer is
     // available. Hovering shouldn't trigger another 3D render.
     let edge = (2 * width / WIDTH as usize).max(1);
-    let targets: Vec<_> = cam
-        .angle
-        .labels()
+    let targets: Vec<_> = out
+        .labels
         .iter()
         .map(|tag| (tag.part, proj.point(tag.pin + proj.offset(tag.part))))
         .collect();

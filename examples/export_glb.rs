@@ -66,11 +66,8 @@ fn scene() -> (Value, Vec<u8>) {
         for (color, faces) in colors {
             let start = bin.len();
             for f in &faces {
-                for p in f.vertices {
-                    for val in meters(p - center)
-                        .into_iter()
-                        .chain([f.normal.0, f.normal.1, f.normal.2])
-                    {
+                for (p, V(nx, ny, nz)) in f.vertices.into_iter().zip(geometry.normals(f)) {
+                    for val in meters(p - center).into_iter().chain([nx, ny, nz]) {
                         bin.extend_from_slice(&val.to_le_bytes());
                     }
                 }

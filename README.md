@@ -4,7 +4,7 @@
 
 CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显底座控制软件。你可以让实体底座一直显示 CPU 温度和风扇转速，同时在电脑上转动 3D 机箱，点开显卡看功耗，或翻到主板背面查看硬盘温度。
 
-**本地版新增[底部进风视图](docs/CH270-intake.png)。** 点机箱底部的风扇，镜头会转到机箱下方。透过防尘网能看到扇叶，四角支脚之间留出进风空间。再点一次风扇或按 `Esc` 返回。下方下载链接仍指向公开版 v0.5.3。
+**v0.5.4 把[风扇布局](#风扇布局)和[底部进风视图](docs/CH270-intake.png)放在同一版。** 从主界面添加或移除机箱风扇，切换正叶、反叶和安装方向。点底扇可以透过防尘网查看扇叶。下方下载链接仍指向公开版 v0.5.3。
 
 **[下载单文件版 ch270.exe](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.3/ch270.exe)**　·　[下载完整 ZIP](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.3/CH270-Rust-v0.5.3-Windows-x64.zip)　·　[版本说明和校验文件](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.3)
 
@@ -13,7 +13,7 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 ## 软件特色
 
 - **在机箱上找读数。** 拖动旋转、滚轮缩放，点“拆解视图”分开部件。点 CPU 看开盖后的分区温度，点显卡看核心与显存，点主板看供电和芯片组。[查看硬件详情](#硬件详情)
-- **看温度和风扇一起变化。** 有读数的区域随温度变色，风扇按实际转速慢放。按 `F3` 可以把五把机箱风扇分别绑定到主板接口。在硬盘页指定 M.2 插槽后，盘温会显示在对应位置。[查看动态机箱](#动态机箱)
+- **看温度和风扇一起变化。** 有读数的区域随温度变色，风扇按实际转速慢放。按 `F3` 可以为每把机箱风扇绑定主板接口。在硬盘页指定 M.2 插槽后，盘温会显示在对应位置。[查看动态机箱](#动态机箱)
 - **直接点底座换屏。** 点击模型底座或按 `F2`，预览实体屏的四项读数，切换 CPU / GPU、温度单位或熄屏。CPU 的第四栏可固定为转速或主频，不轮播。[查看底座设置](docs/CH270-settings.png)
 - **关闭窗口后继续刷新。** 程序收进托盘后释放 3D 场景，继续每秒更新底座。支持登录启动、唤醒后重新采样和设备重连。[查看显示与启动](#显示与启动)
 
@@ -76,21 +76,38 @@ PawnIO 在硬盘页可见时按需读取硬盘。已绑定插槽时，主板页�
 | ![主板正面的芯片组、下置 I/O 和三个 M.2 位](docs/CH270-board.png) | ![主板背板和 M2_4 插槽](docs/CH270-board-rear.png) |
 | 芯片组在右上方。竖向 PCIe 插槽右侧从左到右为 M2_1、M2_2、M2_3。 | M2_4 位于背面。灰色槽位尚未手动绑定。 |
 
+## 风扇布局
+
+点击顶部的 **风扇布局**，选择一行，再点 **添加风扇** 或 **移除风扇**。顶部有两个 120 mm 位置，底部有一个 120 mm 位置。侧面可选 [3 × 120 mm](docs/CH270-side-120.png) 或 [2 × 140 mm](docs/CH270-side-140.png)。切换规格只改变可用位置和尺寸，空位由你决定是否安装。
+
+![风扇布局，左侧可从机箱内外查看扇叶，右侧设置安装位置、尺寸和风向](docs/CH270-fans.png)
+
+选 **整机** 检查布局，选 **从机箱内看** 或 **从机箱外看** 观察单把风扇。模型把开放侧称为正面，另一面有电机支撑。正装时正面朝机箱内，反装时正面朝机箱外。风向由两个选项共同决定。
+
+| 扇叶 | 正装 | 反装 |
+| --- | --- | --- |
+| 正叶 | 排风 | 进风 |
+| 反叶 | 进风 | 排风 |
+
+默认顶部两把正叶正装排风，侧面上、下两把反叶正装进风，底部一把正叶反装进风。侧面中间位初始为空。切换到 140 mm 后中间位停用，切回 120 mm 恢复之前的选择。移除风扇时保留该位置的设置和接口绑定，模型停止显示对应的风扇与读数。机箱已去除固定风扇的横条，底部防尘网独立保留。
+
+点击 **转速绑定** 进入动态机箱。正常运行时布局自动保存，只读预览的改动只在本次有效。界面显示所选安装方式对应的风向，不模拟风量或调整真实风扇。压缩包中的 GLB 展示默认布局。
+
 ## 动态机箱
 
 点击右上角 **动态机箱** 或按 `F3`，可以分别开关风扇动画和温度着色。用 `F2` 可切换到底座设置。点击“完成”、面板外空白处或按 `Esc` 返回。正常运行时会记住选择，`ch270.exe --preview` 只在本次预览内生效。
 
-![动态机箱面板，五个机箱风扇接口默认未绑定](docs/CH270-dynamics.png)
+![动态机箱面板按位置绑定机箱风扇，未安装的位置停用](docs/CH270-dynamics.png)
 
 | 模型位置 | 动画来源 |
 | --- | --- |
 | CPU 散热器 | 跟随底座设置里选定的风扇接口。点击主界面的 FAN 标注可查看叶片特写 |
 | 显卡 | 当前显卡的 1、2、3 号转速按从上到下的顺序分别驱动模型叶片。编号与实物位置可能不同。只有一路时只动对应的一把，缺失的通道不借用其他转速。DeepCool 服务当前未提供此读数 |
 | 顶部左、右 | 以俯视图为准，在动态面板逐个选择主板风扇接口 |
-| 侧面上、下和底部 | 侧面以左视图为准。使用分线器时，多把风扇可以绑定到同一接口 |
+| 侧面上、中、下和底部 | 侧面以左视图为准。使用分线器时，多把风扇可以绑定到同一接口 |
 | 电源 | 电源风扇默认以固定速度做示意动画。关闭风扇动画可暂停。软件没有电源转速读数 |
 
-五把机箱风扇默认未绑定。主板上的 System 编号无法确定实际接线位置。绑定前请核对接线，不确定时保留“未绑定”。换机或改线后请重新核对。选择接口只改变模型，不会调节风扇。CPU 风扇和显卡转速在有读数时会显示在动态面板中。0 RPM 表示已停转。这些由传感器驱动的风扇在未绑定或读数缺失时保持静止。
+机箱风扇默认未绑定。主板上的 System 编号无法确定实际接线位置。绑定前请核对接线，不确定时保留“未绑定”。换机或改线后请重新核对。选择接口只改变模型，不会调节风扇。CPU 风扇和显卡转速在有读数时会显示在动态面板中。0 RPM 表示已停转。这些由传感器驱动的风扇在未绑定或读数缺失时保持静止。
 
 为便于看清叶片，有读数的风扇按实际转速约 1/40 慢放，帧率较低或转速较高时会限制每帧转角。数字始终为传感器读数。系统关闭动画效果时停止旋转，温度和转速继续刷新。
 
@@ -111,9 +128,9 @@ CPU 散热器、顶盖、两块 CCD、I/O 芯片、CPU 插座、GPU、显存、�
 | 操作 | 效果 |
 | --- | --- |
 | 按住左键拖动、按住右键拖动、滚轮 | 左键快速转动、松手后短暂减速。右键平移，滚轮以鼠标位置为中心缩放 |
-| [俯视](docs/CH270-top.png)、[左视](docs/CH270-left.png) | 正投影显示电源和两把 120 mm 风扇的位置与尺寸。拖动左键返回自由旋转，右键平移仍保留正投影 |
+| [俯视](docs/CH270-top.png)、[左视](docs/CH270-left.png) | 正投影显示电源及当前安装的顶部、侧面风扇。拖动左键返回自由旋转，右键平移仍保留正投影 |
 | 单击 CPU、显卡等部件或标注 | 镜头转向部件，右侧或底栏显示详情，实体屏保持当前模式 |
-| 单击[底部风扇](docs/CH270-intake.png) | 从下方查看 120 mm 进风扇和镂空滤网。按 `F3` 在“底部 · 进风”一行绑定实际接口 |
+| 单击[底部风扇](docs/CH270-intake.png) | 从下方查看 120 mm 底扇和镂空滤网。按 `F3` 在“底部”一行绑定实际接口 |
 | 硬件标注、拆解视图、重置视角 | 隐藏或显示读数，分开查看内部件，恢复初始视图 |
 | 单击数显底座或按 `F2` | 机箱转到正面，右侧弹出设置。可切换页面、单位和传感器来源。模型底座与面板中的预览同步更新 |
 | 点“完成”、面板右上角的 ×、面板外空白处或按 `Esc` | 关闭设置，恢复原来的视角和部件选择。正常运行时更改即时生效，关闭面板不会撤销更改 |
@@ -162,7 +179,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 | v0.5.1 · 本地测试版 | 显卡三路转速独立联动，六个温度区域独立着色。新增五个硬件详情页、按需磁盘采集、I/O 朝下的主板和翻面查看 M.2 的功能。电源风扇默认做示意动画。 |
 | v0.5.2 · 本地测试版 | 手动绑定四个 M.2 槽位，支持翻面定位和盘温着色。新增显卡 PCB 视图，可查看核心、显存、整卡功耗和 PCIe 总线负载。 |
 | [v0.5.3 · 公开测试版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.3) | 汇总 v0.5 系列的改进。主板正面显示分区温度，点 CPU 可查看双 CCD 开盖模型，支持旋转、缩放和合盖。 |
-| v0.5.4 · 本地测试版 | 数显底座改为中空框架，底扇下方的滤网带有实际网孔。单击底扇可从下方查看进风结构。 |
+| v0.5.4 · 本地测试版 | 中空底座、进风网和仰视视角。新增风扇布局，支持逐把增删、正反叶与正反装、侧面三把 120 mm 或两把 140 mm，以及独立转速绑定。 |
 
 后续先完善 v0.5.x 的硬件兼容性和交互，再规划 v0.6.0。
 
@@ -263,7 +280,9 @@ Click the GPU or press `F4` to reveal an illustrative graphics card PCB. The die
 
 Under **硬盘**, use the arrow keys to pick a drive and assign M2_1 through M2_4 by hand. M2_4 is on the back of the motherboard model. **未绑定** clears the assignment. Assignments persist in normal mode only. PawnIO queries storage while viewing drives or a board with assigned drives. Anonymous or ambiguous readings cannot be assigned. Inspecting parts leaves the selected base page unchanged.
 
-Open **动态机箱** (`F3`) to control fan animation and thermal colors. The CPU fan follows the selected motherboard header. GPU channels 1–3 drive the three modeled rotors individually from top to bottom. Sensor-driven blades stop if the reading is missing or zero. Only a reported zero signifies a stopped fan. The five case fans start unassigned. A splitter can share one reading across several positions. Animation runs in slow motion while the numbers show measured RPM. The PSU fan spins by default as a visual effect without reporting RPM. Thermal colors use a shared visual scale. No physical fan controls are changed.
+In v0.5.4, select **风扇布局** to [edit case fans](docs/CH270-fans.png). Add or remove individual fans, switch between three 120 mm or two 140 mm side positions and inspect each fan from either side. The open face points into the case in the normal mounting position. Reversing the blade pitch or flipping the mount reverses the indicated airflow. These settings affect only the model.
+
+Open **动态机箱** (`F3`) to control fan animation and thermal colors. The CPU fan follows the selected motherboard header. GPU channels 1–3 drive the three modeled rotors individually from top to bottom. Sensor-driven blades stop if the reading is missing or zero. Only a reported zero signifies a stopped fan. Case fan positions start unassigned. A splitter can share one reading across several positions. Animation runs in slow motion while the numbers show measured RPM. The PSU fan spins by default as a visual effect without reporting RPM. Thermal colors use a shared visual scale. No physical fan controls are changed.
 
 The app renders the case on a Direct3D 11 GPU. Click a component to move the camera closer and reveal live details. Press Esc or click empty space to return to your earlier view. You can interrupt a transition by dragging. The app follows the Windows animation setting. Run `ch270.exe --check-renderer` for a standalone hardware test, or `ch270.exe --preview --software` to compare the CPU fallback. Minimizing the window releases the scene while monitoring continues.
 

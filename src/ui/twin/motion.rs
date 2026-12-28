@@ -321,7 +321,7 @@ impl View {
             // Frame the whole underside, including the feet around the intake.
             Part::Bottom => (V(0., -207., 0.), 0.20, -1.09, 1.57),
             Part::Top => (V(2., 218.5, 41.), 0.19, 1.02, 1.32),
-            Part::Side => (V(-124., 19., 41.), -1.08, 0.15, 1.32),
+            Part::Side => (V(-131., 15., 36.), -1.08, 0.15, 1.32),
             Part::Case => (V::default(), 0.60, 0.27, 1.03),
             _ => return,
         };
@@ -337,7 +337,7 @@ impl View {
                 ..Default::default()
             }
         } else {
-            if let Some(label) = origin.angle.labels().iter().find(|l| {
+            if let Some(label) = origin.angle.labels(self.layout).iter().find(|l| {
                 l.part == part
                     && (l.pos.0..l.pos.0 + 132).contains(&x)
                     && (l.pos.1..l.pos.1 + 81).contains(&y)

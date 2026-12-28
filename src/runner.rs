@@ -134,7 +134,7 @@ fn interrupted(previous: SystemTime, now: SystemTime) -> bool {
 }
 
 enum Command {
-    Settings(Settings),
+    Settings(Box<Settings>),
     Resume,
     Stop,
 }
@@ -197,7 +197,7 @@ impl Worker {
                 let mut reset = false;
                 for cmd in pending.take().into_iter().chain(commands.try_iter()) {
                     match cmd {
-                        Command::Settings(updated) => settings = updated,
+                        Command::Settings(updated) => settings = *updated,
                         Command::Resume => reset = true,
                         Command::Stop => {
                             controller.shutdown();
@@ -268,7 +268,9 @@ impl Worker {
     pub fn update(&self, settings: &Settings) {
         let mut published = self.status.lock().unwrap();
         published.change(settings);
-        let _ = self.changes.send(Command::Settings(settings.clone()));
+        let _ = self
+            .changes
+            .send(Command::Settings(Box::new(settings.clone())));
     }
     pub fn resume(&self) {
         let mut published = self.status.lock().unwrap();

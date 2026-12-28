@@ -409,7 +409,8 @@ fn unknown_telemetry_does_not_become_a_measurement() {
 #[test]
 fn labels_and_gestures_only_change_the_view() {
     let mut v = View::default();
-    for tag in Angle::Orbit.labels() {
+    v.draw(480, 316, None, None, |_| {});
+    for tag in Angle::Orbit.labels(v.layout) {
         v.dismiss();
         let (x, y) = tag.pos;
         v.down(x + 8, y + 8, false);
@@ -444,6 +445,9 @@ fn geometry_is_finite_and_case_dimensions_are_in_millimetres() {
     let mut extent = V::default();
     for f in &scene.faces {
         assert!((f.normal.dot(f.normal) - 1.).abs() < 0.001);
+        for n in scene.normals(f) {
+            assert!((n.dot(n) - 1.).abs() < 0.001);
+        }
         for v in f.vertices {
             assert!(v.dot(v).is_finite());
             if matches!(f.part, Part::Case | Part::Display) {
@@ -551,7 +555,7 @@ fn installed_atx_envelope_and_fan_rows_match_both_views() {
     let (side, s) = bounds(Part::Side);
     for (v, expected) in [
         (t - top, V(240., 25., 120.)),
-        (s - side, V(25., 330., 120.)),
+        (s - side, V(25., 360., 120.)),
     ] {
         assert!((v - expected).dot(v - expected) < 0.00001);
     }
@@ -578,12 +582,143 @@ fn installed_atx_envelope_and_fan_rows_match_both_views() {
 }
 
 #[test]
+fn layout_changes_rebuild_geometry_and_remove_stale_pins() {
+    let mut v = View::default();
+    let mut s = Settings::default();
+    let snap = fixture();
+    let led = display(&s, &snap);
+    v.align(Angle::Left);
+    let mid = FanSlot::SideMiddle;
+    s.dynamics.fans.positions[mid as usize].installed = true;
+    for size in [ch270::model::SideSize::Mm120, ch270::model::SideSize::Mm140] {
+        s.dynamics.fans.side = size;
+        v.synchronize(&s, &snap, true);
+        let n = if size == ch270::model::SideSize::Mm120 {
+            3
+        } else {
+            2
+        };
+        v.draw(480, 316, None, led, |img| {
+            assert_eq!(img.labels.len(), n + 1);
+            let mut last_y = 0;
+            for (i, label) in img.labels.iter().enumerate().skip(1) {
+                let (x, y) = img.anchors[i].unwrap();
+                assert!(y > last_y);
+                assert_eq!(img.pick(x, y, false), Part::Side);
+                assert!(s.dynamics.fans.installed(label.slot.unwrap()));
+                last_y = y;
+            }
+        });
+        assert_eq!(v.cache.borrow().mesh.as_ref().unwrap().rotors.len(), 8 + n);
+    }
+    v.inspect(Part::Side, 0, 0);
+    for spec in &mut s.dynamics.fans.positions {
+        spec.installed = false;
+    }
+    v.synchronize(&s, &snap, true);
+    assert_eq!(v.selected, Part::Empty);
+    v.draw(480, 316, None, led, |img| {
+        assert_eq!(img.labels.len(), 1);
+        assert_ne!(img.pick(795, 135, true), Part::Side);
+    });
+    let cache = v.cache.borrow();
+    let mesh = cache.mesh.as_ref().unwrap();
+    assert!(
+        mesh.faces
+            .iter()
+            .all(|f| !matches!(f.part, Part::Side | Part::Bottom | Part::Top))
+    );
+    assert_eq!(mesh.rotors.len(), 5);
+    assert_eq!(display(&s, &snap), led);
+}
+
+#[test]
+fn close_up_ignores_non_visible_rotors_and_does_not_reuse_deleted_geometry() {
+    let mut v = View::default();
+    let mut settings = Settings::default();
+    let snap = Snapshot {
+        fans: [("Fan A".into(), 900)].into(),
+        ..Default::default()
+    };
+    let slot = FanSlot::SideUpper;
+    v.enable_motion(true);
+    v.fan_editor(Some((slot, FanView::Outside)));
+    v.synchronize(&settings, &snap, true);
+    assert!(!v.spinning());
+    v.draw(480, 316, Some(236), None, |_| {});
+    assert_eq!(v.cache.borrow().mesh.as_ref().unwrap().rotors.len(), 1);
+    settings.dynamics.set_header(slot, Some("Fan A".into()));
+    v.synchronize(&settings, &snap, true);
+    assert!(v.spinning());
+    v.advance(Instant::now() + std::time::Duration::from_millis(30));
+    assert!(v.fan_phase(mesh::Drive::Header(slot as usize)) > 0.);
+    assert_eq!(v.fan_phase(mesh::Drive::Psu), 0.);
+    settings.dynamics.fans.positions[slot as usize].installed = false;
+    v.synchronize(&settings, &snap, true);
+    v.draw(480, 316, Some(236), None, |_| {});
+    let cache = v.cache.borrow();
+    let scene = cache.mesh.as_ref().unwrap();
+    assert!(scene.rotors.iter().any(|r| r.drive == mesh::Drive::Psu));
+    assert!(
+        !scene
+            .rotors
+            .iter()
+            .any(|r| r.drive == mesh::Drive::Header(slot as usize))
+    );
+}
+
+#[test]
+fn fan_editor_shows_four_distinct_combinations_and_returns_to_the_case() {
+    let mut v = View::default();
+    let mut s = Settings::default();
+    let slot = FanSlot::SideUpper;
+    let mut variants = Vec::new();
+    for (reverse, flipped, intake) in [
+        (false, false, false),
+        (false, true, true),
+        (true, false, true),
+        (true, true, false),
+    ] {
+        let spec = &mut s.dynamics.fans.positions[slot as usize];
+        spec.reverse_blade = reverse;
+        spec.flipped = flipped;
+        assert_eq!(spec.intake(), intake);
+        v.fan_editor(Some((slot, FanView::Inside)));
+        v.synchronize(&s, &Snapshot::default(), true);
+        v.draw(384, 253, Some(236), None, |img| {
+            for old in &variants {
+                assert!(&img.pixels != old);
+            }
+            variants.push(img.pixels.clone());
+        });
+        let cache = v.cache.borrow();
+        let mesh = cache.mesh.as_ref().unwrap();
+        assert_eq!(mesh.rotors.len(), 1);
+        let axis = mesh.rotors[0].axis;
+        assert_eq!(axis.2, if flipped { -1. } else { 1. });
+        // The leading edge changes axial side with the blade pitch.
+        let edge = mesh
+            .faces
+            .iter()
+            .find(|f| f.rotor.is_some())
+            .unwrap()
+            .vertices[0];
+        assert_eq!(axis.dot(edge) < 0., reverse);
+    }
+    v.fan_editor(None);
+    v.draw(384, 253, None, None, |img| {
+        assert!(img.anchors[0].is_some())
+    });
+    assert_eq!(v.cache.borrow().mesh.as_ref().unwrap().rotors.len(), 10);
+}
+
+#[test]
 fn plan_and_left_pins_land_on_their_parts_and_keep_the_drawing_orientation() {
     let mut v = View::default();
     for angle in [Angle::Top, Angle::Left] {
         v.align(angle);
         v.draw(WIDTH as usize, HEIGHT as usize, None, None, |img| {
-            for (tag, pos) in angle.labels().iter().zip(img.anchors) {
+            for (tag, pos) in img.labels.iter().zip(img.anchors) {
                 let (x, y) = pos.expect("visible part in orthographic view");
                 assert_eq!(img.pick(x, y, false), tag.part);
                 assert_eq!(img.pick(tag.pos.0 + 5, tag.pos.1 + 10, true), tag.part);
@@ -614,7 +749,7 @@ fn visible_parts_can_be_picked_and_leds_reuse_the_camera() {
     let mut dark = vec![];
     v.draw(w, h, None, None, |img| {
         assert_eq!(img.pixels.len(), w * h);
-        for (tag, pos) in Angle::Orbit.labels().iter().zip(img.anchors) {
+        for (tag, pos) in img.labels.iter().zip(img.anchors) {
             let (x, y) = pos.expect("expected visible part");
             assert_eq!(img.pick(x, y, false), tag.part);
         }

@@ -4,6 +4,7 @@ use windows_sys::Win32::UI::Controls::{ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT,
 
 use ch270::chassis::Drive;
 use twin::Part;
+mod fans;
 pub(super) mod inspector;
 const BACK: u32 = 0xffffff;
 const INK: u32 = 0x12292d;
@@ -241,7 +242,9 @@ impl Canvas {
                 DT_CENTER,
             );
             self.sheet();
-            if a.panel == Panel::Dynamics {
+            if a.panel == Panel::Fans {
+                self.fan_layout(a);
+            } else if a.panel == Panel::Dynamics {
                 self.dynamics(a);
             } else {
                 self.settings(a);
@@ -406,16 +409,13 @@ impl Canvas {
         let snap = &a.status.snapshot;
         let s = &a.settings;
         let angle = image.angle;
-        for (i, tag) in angle.labels().iter().enumerate() {
+        for (i, tag) in image.labels.iter().enumerate() {
             let (x, top) = tag.pos;
             let part = tag.part;
             let name = match part {
                 Part::Cpu => "CPU   处理器",
                 Part::Gpu => "GPU   显卡",
-                Part::Top if i == 1 => "顶部风扇   01",
-                Part::Top => "顶部风扇   02",
-                Part::Side if i == 1 => "侧面风扇   01",
-                Part::Side => "侧面风扇   02",
+                Part::Side | Part::Top => tag.slot.unwrap().name(),
                 Part::Psu if angle != twin::Angle::Orbit => "ATX   电源",
                 Part::Psu => "PSU   电源",
                 _ => "FAN   风扇",
@@ -482,17 +482,23 @@ impl Canvas {
                     self.text((x, y + 59, 132, 21), &dims, 14, false, SOFT, DT_LEFT);
                 }
                 Part::Side | Part::Top => {
-                    let index = if part == Part::Top { i - 1 } else { i + 1 };
-                    if let Some(header) = &s.dynamics.headers[index] {
+                    let slot = tag.slot.unwrap();
+                    let spec = s.dynamics.fans.positions[slot as usize];
+                    let size = s.dynamics.fans.diameter(slot);
+                    if let Some(header) = s.dynamics.header(slot) {
                         label(
                             snap.fans
                                 .get(header)
                                 .map_or_else(|| "--".into(), u16::to_string),
                             "RPM",
-                            header.clone(),
+                            format!("{size} mm  ·  {}", spec.flow()),
                         );
                     } else {
-                        label("120".into(), "mm", "厚度  25 mm".into());
+                        label(
+                            size.to_string(),
+                            "mm",
+                            format!("{}  {}  ·  {}", spec.blade(), spec.mount(), spec.flow()),
+                        );
                     }
                 }
                 Part::Psu => {
@@ -626,26 +632,35 @@ impl Canvas {
             },
             Part::Psu => "PQ650P    /    150 × 140 × 86 mm    /    风扇动画仅作示意".into(),
             Part::Top | Part::Side | Part::Bottom => {
-                let range = match p {
-                    Part::Top => 0..2,
-                    Part::Side => 2..4,
-                    _ => 4..5,
+                let slots: &[FanSlot] = match p {
+                    Part::Top => &FanSlot::TOP,
+                    Part::Side => &FanSlot::SIDE,
+                    _ => &[FanSlot::Bottom],
                 };
                 let mut values = vec![];
-                for i in range {
-                    let rpm = match &s.dynamics.headers[i] {
+                let d = &s.dynamics;
+                for &slot in slots {
+                    if !d.fans.installed(slot) {
+                        continue;
+                    }
+                    let spec = d.fans.positions[slot as usize];
+                    let rpm = match d.header(slot) {
                         Some(name) => snap
                             .fans
                             .get(name)
                             .map_or("暂无读数".into(), |n| format!("{n} RPM")),
                         None => "未绑定".into(),
                     };
-                    values.push(format!(
-                        "{}  {rpm}",
-                        ["左", "右", "上", "下", "120 mm 进风"][i]
-                    ));
+                    let pos = match slot {
+                        FanSlot::Bottom => "120 mm".to_string(),
+                        _ => slot.name().chars().last().unwrap().to_string(),
+                    };
+                    values.push(format!("{pos} {}  {rpm}", spec.flow()));
                 }
-                format!("{}    /    F3 绑定接口", values.join("    /    "))
+                if values.len() < 3 {
+                    values.push("F3 绑定接口".into())
+                }
+                values.join("   /   ")
             }
             Part::Memory => "系统物理内存    /    双条布局为模型示意".into(),
             Part::Storage => "M2_1、M2_2 直连 CPU    /    M2_3、M2_4 连接 B850 芯片组".into(),
@@ -896,18 +911,6 @@ impl Canvas {
         let source = a.status.active.map_or("等待采样", Source::label);
         self.block(605, 46, 92, 24, 6, TINT);
         self.text((605, 46, 92, 24), source, 13, true, TEAL, DT_CENTER);
-        self.text(
-            (713, 38, 140, 40),
-            if a.preview {
-                "只读预览"
-            } else {
-                "仅影响 3D 模型"
-            },
-            13,
-            false,
-            SOFT,
-            DT_RIGHT,
-        );
         for y in [84, 244, 650] {
             self.block(500, y, 408, 1, 0, RULE);
         }
@@ -1004,24 +1007,28 @@ impl Canvas {
                 DT_CENTER,
             );
         }
-        for (i, name) in [
-            "顶部  ·  左",
-            "顶部  ·  右",
-            "侧面  ·  上",
-            "侧面  ·  下",
-            "底部  ·  进风",
-        ]
-        .iter()
-        .enumerate()
-        {
+        for (i, slot) in FanSlot::ORDER.into_iter().enumerate() {
+            let y = 370 + 40 * i as i32;
+            let active = s.dynamics.fans.installed(slot);
             self.text(
-                (500, 378 + 46 * i as i32, 110, 36),
-                name,
+                (500, y, 60, 35),
+                slot.name(),
                 14,
                 true,
-                INK,
+                if active { INK } else { DIM },
                 DT_LEFT,
             );
+            if active {
+                let fan = s.dynamics.fans.positions[slot as usize];
+                self.text(
+                    (562, y, 50, 35),
+                    fan.flow(),
+                    12,
+                    true,
+                    if fan.intake() { TEAL } else { SOFT },
+                    DT_LEFT,
+                );
+            }
         }
         let help = if snap.fans.is_empty() {
             "未读到主板风扇。请在底座设置中检查传感器来源和权限。"
@@ -1152,12 +1159,69 @@ impl Canvas {
                     DT_LEFT,
                 );
             }
+            SLOT_FIRST..=SLOT_LAST => self.fan_row(b, app, fill, text, selected),
+            INSTALL => {
+                let installed = app.settings.dynamics.fans.installed(app.fan_slot);
+                self.block(
+                    0,
+                    0,
+                    b.w,
+                    b.h,
+                    7,
+                    if pressed {
+                        fill
+                    } else if installed {
+                        0xfff2ed
+                    } else {
+                        TEAL
+                    },
+                );
+                self.text(
+                    (0, 0, b.w, b.h),
+                    if installed {
+                        "移除风扇"
+                    } else {
+                        "+ 添加风扇"
+                    },
+                    14,
+                    true,
+                    if pressed {
+                        text
+                    } else if installed {
+                        0xb45134
+                    } else {
+                        BACK
+                    },
+                    DT_CENTER,
+                );
+            }
             FAN | HEADER_FIRST..=HEADER_LAST => {
                 self.block(0, 0, b.w, b.h, 7, fill);
+                if b.id != FAN {
+                    let slot = FanSlot::ORDER[b.id - HEADER_FIRST];
+                    let layout = &app.settings.dynamics.fans;
+                    if !layout.installed(slot) {
+                        self.text(
+                            (14, 0, b.w - 28, b.h),
+                            if layout.fits(slot) {
+                                "未安装"
+                            } else {
+                                "140 mm 布局无中间位"
+                            },
+                            13,
+                            false,
+                            DIM,
+                            DT_LEFT,
+                        );
+                        return;
+                    }
+                }
                 let name = if b.id == FAN {
                     Some(&app.settings.fan)
                 } else {
-                    app.settings.dynamics.headers[b.id - HEADER_FIRST].as_ref()
+                    app.settings
+                        .dynamics
+                        .header(FanSlot::ORDER[b.id - HEADER_FIRST])
                 };
                 let label = name.map_or("未绑定", String::as_str);
                 self.text(

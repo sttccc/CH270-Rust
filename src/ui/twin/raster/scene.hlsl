@@ -10,7 +10,7 @@ cbuffer Camera : register(b0) {
     float4 mode;       // perspective, part separation, ground opacity, dragging
     float4 viewport;   // logical size, zoom, highlight strength
     float4 delta[16]; // translation and hidden flag, shared with the CPU renderer
-    Spin spins[10];
+    Spin spins[11];
     float4 tints[14];
 };
 
@@ -25,7 +25,7 @@ struct Vertex {
 struct Fragment {
     float4 position : SV_Position;
     float3 local : TEXCOORD;
-    nointerpolation float4 color : COLOR;
+    noperspective float4 color : COLOR;
 };
 
 float3 rotateBlade(float3 v, Spin s) {

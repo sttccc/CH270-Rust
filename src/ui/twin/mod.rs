@@ -8,7 +8,7 @@ mod raster;
 #[cfg(test)]
 mod tests;
 
-use ch270::model::{Mode, Page, Settings, Snapshot};
+use ch270::model::{FanLayout, FanSlot, Mode, Page, Settings, Snapshot};
 use mesh::{Mesh, V};
 pub(super) use raster::Image;
 use std::cell::RefCell;
@@ -67,9 +67,19 @@ impl Default for Camera {
     }
 }
 
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FanView {
+    Assembly,
+    #[default]
+    Inside,
+    Outside,
+}
+
 #[derive(Default)]
 pub(super) struct View {
     camera: Camera,
+    layout: FanLayout,
+    editor: Option<(FanSlot, FanView)>,
     pub selected: Part,
     pub hide_labels: bool,
     over_base: bool,
@@ -116,8 +126,52 @@ impl View {
     pub fn using_gpu(&self) -> bool {
         self.cache.borrow().renderer.is_some()
     }
+    fn invalidate_geometry(&mut self) {
+        // Discard the GPU vertex buffer, software layers and picking data
+        // together. Reuse the D3D device and the live sensor frame.
+        let cache = self.cache.get_mut();
+        *cache = Cache {
+            device: cache.device.take(),
+            gpu_failed: cache.gpu_failed,
+            ..Default::default()
+        };
+        self.over_base = false;
+    }
+    fn sample_slot(&self) -> Option<FanSlot> {
+        self.editor.and_then(|(slot, mode)| {
+            (mode != FanView::Assembly && self.layout.installed(slot)).then_some(slot)
+        })
+    }
+    pub fn fan_editor(&mut self, editor: Option<(FanSlot, FanView)>) {
+        if self.editor != editor {
+            let old = self.sample_slot();
+            self.editor = editor;
+            if old != self.sample_slot() {
+                self.invalidate_geometry();
+            }
+            self.finish_motion();
+        }
+    }
     pub fn synchronize(&mut self, settings: &Settings, snap: &Snapshot, visible: bool) {
+        let layout = settings.dynamics.fans;
+        if self.layout != layout {
+            self.layout = layout;
+            self.invalidate_geometry();
+            let removed = match self.selected {
+                Part::Top => !FanSlot::TOP.iter().any(|s| layout.installed(*s)),
+                Part::Side => !FanSlot::SIDE.iter().any(|s| layout.installed(*s)),
+                Part::Bottom => !layout.installed(FanSlot::Bottom),
+                _ => false,
+            };
+            if removed {
+                self.dismiss();
+                self.finish_motion();
+            }
+        }
         self.live.sync(settings, snap, self.animations && visible);
+        if let Some(slot) = self.sample_slot() {
+            self.live.isolate(slot);
+        }
     }
     pub fn spinning(&self) -> bool {
         self.live.moving()
@@ -349,7 +403,28 @@ impl View {
         let (camera, selected) = if let Some(f) = &self.flight {
             f.frame()
         } else if let Some(x) = preview_center {
-            (Camera::panel(x), Part::Empty)
+            let mut camera = Camera::panel(x);
+            if let Some((slot, view)) = self.editor {
+                if self.sample_slot().is_some() {
+                    camera.yaw = if view == FanView::Inside {
+                        0.34
+                    } else {
+                        std::f32::consts::PI - 0.34
+                    };
+                    camera.pitch = 0.22;
+                    camera.zoom = 325. / self.layout.diameter(slot) as f32;
+                    camera.offset.1 = -4.;
+                } else {
+                    camera.zoom = 0.84;
+                    camera.offset.1 = -26.;
+                    (camera.yaw, camera.pitch) = match slot {
+                        FanSlot::TopLeft | FanSlot::TopRight => (0.22, 1.03),
+                        FanSlot::Bottom => (0.18, -1.05),
+                        _ => (-1.23, 0.10),
+                    };
+                }
+            }
+            (camera, Part::Empty)
         } else {
             (self.camera, self.selected)
         };
@@ -375,7 +450,10 @@ impl View {
             image,
         } = &mut *cache;
         if *last != Some(key) {
-            let scene = mesh.get_or_insert_with(mesh::case);
+            let scene = mesh.get_or_insert_with(|| match self.sample_slot() {
+                Some(slot) => Mesh::fan_preview(self.layout, slot),
+                None => mesh::case_with(self.layout),
+            });
             let accelerated = if self.prefer_gpu && !*gpu_failed {
                 if renderer.is_none() {
                     if device.is_none() {
@@ -467,37 +545,44 @@ pub(super) struct Label {
     pub part: Part,
     pub pos: (i32, i32),
     pub pin: V,
+    pub slot: Option<FanSlot>,
 }
 const fn tag(part: Part, x: i32, y: i32, pin: V) -> Label {
     Label {
         part,
         pos: (x, y),
         pin,
+        slot: None,
     }
 }
 impl Angle {
-    pub fn labels(self) -> &'static [Label] {
-        const ORBIT: &[Label] = &[
-            tag(Part::Psu, 56, 114, V(-83., mesh::PSU_CENTER.1, -21.)),
-            tag(Part::Cpu, 56, 340, V(-64., -44., 91.)),
-            tag(Part::Gpu, 772, 191, V(mesh::board::PCIE_X + 48., 68., 40.)),
-            tag(Part::Fan, 772, 448, V(15., -100., 80.)),
-        ];
-        const PLAN: &[Label] = &[
-            tag(Part::Psu, 56, 145, mesh::PSU_CENTER),
-            tag(Part::Top, 56, 380, mesh::TOP_FANS[0]),
-            tag(Part::Top, 772, 380, mesh::TOP_FANS[1]),
-        ];
-        const LEFT: &[Label] = &[
-            tag(Part::Psu, 56, 140, mesh::PSU_CENTER),
-            tag(Part::Side, 772, 140, mesh::SIDE_FANS[0]),
-            tag(Part::Side, 772, 400, mesh::SIDE_FANS[1]),
-        ];
-        match self {
-            Self::Orbit => ORBIT,
-            Self::Top => PLAN,
-            Self::Left => LEFT,
+    pub fn labels(self, layout: FanLayout) -> Vec<Label> {
+        if self == Self::Orbit {
+            return vec![
+                tag(Part::Psu, 56, 114, V(-83., mesh::PSU_CENTER.1, -21.)),
+                tag(Part::Cpu, 56, 340, V(-64., -44., 91.)),
+                tag(Part::Gpu, 772, 191, V(mesh::board::PCIE_X + 48., 68., 40.)),
+                tag(Part::Fan, 772, 448, V(15., -100., 80.)),
+            ];
         }
+        let mut labels = vec![tag(Part::Psu, 56, 143, mesh::PSU_CENTER)];
+        let mut fan = |slot, part, x, y| {
+            if layout.installed(slot) {
+                labels.push(Label {
+                    slot: Some(slot),
+                    ..tag(part, x, y, mesh::fan_center(layout, slot))
+                });
+            }
+        };
+        if self == Self::Top {
+            fan(FanSlot::TopLeft, Part::Top, 56, 380);
+            fan(FanSlot::TopRight, Part::Top, 772, 380);
+        } else {
+            for (slot, y) in FanSlot::SIDE.into_iter().zip([120, 258, 396]) {
+                fan(slot, Part::Side, 772, y);
+            }
+        }
+        labels
     }
 }
 pub(super) fn segments(digit: u8) -> u8 {

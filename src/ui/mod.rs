@@ -8,7 +8,7 @@ mod twin;
 use paint::inspector::{self, Action};
 
 use ch270::{
-    model::{CpuField, DiskKey, Mode, Page, PsuField, Settings, Source, Unit},
+    model::{CpuField, DiskKey, FanSlot, Mode, Page, PsuField, Settings, SideSize, Source, Unit},
     runner::{Output, Status, Worker},
     startup::{self, Login},
     win::{elevated, instance_lock, wide},
@@ -79,13 +79,29 @@ const OPEN_DYNAMICS: usize = 127;
 const SPIN: usize = 128;
 const THERMAL: usize = 129;
 const HEADER_FIRST: usize = 130;
-const HEADER_LAST: usize = 134;
+const HEADER_LAST: usize = 135;
+const OPEN_FANS: usize = 136;
+const EDIT_LAYOUT: usize = 137;
+const BIND_FANS: usize = 138;
+const SIDE_120: usize = 139;
+const SIDE_140: usize = 140;
+const SLOT_FIRST: usize = 141;
+const SLOT_LAST: usize = 146;
+const INSTALL: usize = 147;
+const BLADE_NORMAL: usize = 148;
+const BLADE_REVERSE: usize = 149;
+const MOUNT_NORMAL: usize = 150;
+const MOUNT_FLIPPED: usize = 151;
+const FAN_ASSEMBLY: usize = 152;
+const FAN_INSIDE: usize = 153;
+const FAN_OUTSIDE: usize = 154;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Panel {
     Closed,
     Base,
     Dynamics,
+    Fans,
 }
 
 #[derive(Clone, Copy)]
@@ -115,19 +131,22 @@ impl Button {
                 panel == Panel::Closed
             }
             CLOSE_SETTINGS | DONE => panel != Panel::Closed,
-            SPIN | THERMAL | HEADER_FIRST..=HEADER_LAST => panel == Panel::Dynamics,
+            OPEN_FANS => panel == Panel::Closed,
+            SPIN | THERMAL | HEADER_FIRST..=HEADER_LAST | EDIT_LAYOUT => panel == Panel::Dynamics,
+            BIND_FANS..=FAN_OUTSIDE => panel == Panel::Fans,
             _ => panel == Panel::Base,
         }
     }
 }
 
-const BUTTONS: [Button; 33] = [
-    button(TOP_VIEW, "俯视", 470, 17, 50, 34),
-    button(LEFT_VIEW, "左视", 527, 17, 50, 34),
-    button(LABELS, "硬件标注", 584, 17, 80, 34),
-    button(EXPLODE, "拆解视图", 671, 17, 80, 34),
-    button(RESET, "重置视角", 758, 17, 80, 34),
-    button(OPEN_DYNAMICS, "动态机箱", 845, 17, 87, 34),
+const BUTTONS: &[Button] = &[
+    button(TOP_VIEW, "俯视", 462, 17, 43, 34),
+    button(LEFT_VIEW, "左视", 510, 17, 43, 34),
+    button(LABELS, "硬件标注", 558, 17, 68, 34),
+    button(EXPLODE, "拆解视图", 631, 17, 68, 34),
+    button(RESET, "重置视角", 704, 17, 68, 34),
+    button(OPEN_FANS, "风扇布局", 777, 17, 74, 34),
+    button(OPEN_DYNAMICS, "动态机箱", 856, 17, 76, 34),
     button(OPEN_SETTINGS, "点击底座打开设置", 762, HEIGHT - 44, 170, 36),
     button(CLOSE_SETTINGS, "关闭面板", 876, 42, 32, 32),
     button(POWER, "数显开关", 803, 41, 52, 34),
@@ -149,11 +168,30 @@ const BUTTONS: [Button; 33] = [
     button(QUIT, "退出程序", 738, 662, 80, 38),
     button(THERMAL, "温度着色", 856, 93, 52, 34),
     button(SPIN, "风扇动画", 856, 252, 52, 34),
-    button(HEADER_FIRST, "顶部左侧风扇接口", 616, 378, 292, 36),
-    button(131, "顶部右侧风扇接口", 616, 424, 292, 36),
-    button(132, "侧面上方风扇接口", 616, 470, 292, 36),
-    button(133, "侧面下方风扇接口", 616, 516, 292, 36),
-    button(HEADER_LAST, "底部风扇接口", 616, 562, 292, 36),
+    button(EDIT_LAYOUT, "风扇布局", 758, 41, 102, 34),
+    button(HEADER_FIRST, "顶部左侧风扇接口", 616, 370, 292, 35),
+    button(131, "顶部右侧风扇接口", 616, 410, 292, 35),
+    button(132, "侧面上方风扇接口", 616, 450, 292, 35),
+    button(133, "侧面中间风扇接口", 616, 490, 292, 35),
+    button(134, "侧面下方风扇接口", 616, 530, 292, 35),
+    button(HEADER_LAST, "底部风扇接口", 616, 570, 292, 35),
+    button(BIND_FANS, "转速绑定", 758, 41, 102, 34),
+    button(SIDE_120, "3 × 120 mm", 600, 96, 150, 38),
+    button(SIDE_140, "2 × 140 mm", 758, 96, 150, 38),
+    button(SLOT_FIRST, "顶部左", 500, 175, 408, 36),
+    button(142, "顶部右", 500, 216, 408, 36),
+    button(143, "侧面上", 500, 257, 408, 36),
+    button(144, "侧面中", 500, 298, 408, 36),
+    button(145, "侧面下", 500, 339, 408, 36),
+    button(SLOT_LAST, "底部", 500, 380, 408, 36),
+    button(INSTALL, "添加风扇", 794, 435, 114, 36),
+    button(BLADE_NORMAL, "正叶", 575, 484, 162, 38),
+    button(BLADE_REVERSE, "反叶", 745, 484, 163, 38),
+    button(MOUNT_NORMAL, "正装 · 正面朝内", 575, 533, 162, 38),
+    button(MOUNT_FLIPPED, "反装 · 正面朝外", 745, 533, 163, 38),
+    button(FAN_ASSEMBLY, "整机", 59, 607, 94, 38),
+    button(FAN_INSIDE, "从机箱内看", 160, 607, 123, 38),
+    button(FAN_OUTSIDE, "从机箱外看", 290, 607, 123, 38),
     button(DONE, "完成", 830, 662, 78, 38),
 ];
 
@@ -162,6 +200,8 @@ struct App {
     disk_index: usize,
     last_disk: Option<DiskKey>,
     panel: Panel,
+    fan_slot: FanSlot,
+    fan_view: twin::FanView,
     settings: Settings,
     status: Status,
     worker: Worker,
@@ -175,10 +215,17 @@ struct App {
 
 impl App {
     fn enabled(&self, id: usize) -> bool {
+        let d = &self.settings.dynamics;
         match id {
             HEADER_FIRST..=HEADER_LAST => {
-                !self.status.snapshot.fans.is_empty()
-                    || self.settings.dynamics.headers[id - HEADER_FIRST].is_some()
+                let slot = FanSlot::ORDER[id - HEADER_FIRST];
+                d.fans.installed(slot)
+                    && (!self.status.snapshot.fans.is_empty() || d.header(slot).is_some())
+            }
+            SLOT_FIRST..=SLOT_LAST => d.fans.fits(FanSlot::ORDER[id - SLOT_FIRST]),
+            INSTALL => d.fans.fits(self.fan_slot),
+            BLADE_NORMAL..=MOUNT_FLIPPED | FAN_INSIDE | FAN_OUTSIDE => {
+                d.fans.installed(self.fan_slot)
             }
             FAN => self.settings.page() == Page::CpuFan && !self.status.snapshot.fans.is_empty(),
             RPM | CLOCK_OR_POWER => self.settings.mode != Mode::Gpu,
@@ -189,7 +236,20 @@ impl App {
     }
     fn selected(&self, id: usize) -> bool {
         let s = &self.settings;
+        let layout = &s.dynamics.fans;
+        let spec = layout.positions[self.fan_slot as usize];
+        let installed = layout.installed(self.fan_slot);
         match id {
+            SIDE_120 => layout.side == SideSize::Mm120,
+            SIDE_140 => layout.side == SideSize::Mm140,
+            SLOT_FIRST..=SLOT_LAST => FanSlot::ORDER[id - SLOT_FIRST] == self.fan_slot,
+            BLADE_NORMAL => installed && !spec.reverse_blade,
+            BLADE_REVERSE => installed && spec.reverse_blade,
+            MOUNT_NORMAL => installed && !spec.flipped,
+            MOUNT_FLIPPED => installed && spec.flipped,
+            FAN_ASSEMBLY => !installed || self.fan_view == twin::FanView::Assembly,
+            FAN_INSIDE => installed && self.fan_view == twin::FanView::Inside,
+            FAN_OUTSIDE => installed && self.fan_view == twin::FanView::Outside,
             TOP_VIEW => self.view.angle() == twin::Angle::Top,
             LEFT_VIEW => self.view.angle() == twin::Angle::Left,
             LABELS => self.view.labels_visible(),
@@ -215,12 +275,25 @@ impl App {
             return Ok(());
         }
         let mut s = self.settings.clone();
+        let spec = &mut s.dynamics.fans.positions[self.fan_slot as usize];
         match id {
+            SLOT_FIRST..=SLOT_LAST => self.fan_slot = FanSlot::ORDER[id - SLOT_FIRST],
+            FAN_ASSEMBLY => self.fan_view = twin::FanView::Assembly,
+            FAN_INSIDE => self.fan_view = twin::FanView::Inside,
+            FAN_OUTSIDE => self.fan_view = twin::FanView::Outside,
+            SIDE_120 => s.dynamics.fans.side = SideSize::Mm120,
+            SIDE_140 => s.dynamics.fans.side = SideSize::Mm140,
+            INSTALL => spec.installed = !spec.installed,
+            BLADE_NORMAL | BLADE_REVERSE => spec.reverse_blade = id == BLADE_REVERSE,
+            MOUNT_NORMAL | MOUNT_FLIPPED => spec.flipped = id == MOUNT_FLIPPED,
             SPIN => s.dynamics.spin = !s.dynamics.spin,
             THERMAL => s.dynamics.thermal = !s.dynamics.thermal,
             HEADER_FIRST..=HEADER_LAST => {
                 if let Some(name) = fan {
-                    s.dynamics.headers[id - HEADER_FIRST] = (!name.is_empty()).then_some(name);
+                    s.dynamics.set_header(
+                        FanSlot::ORDER[id - HEADER_FIRST],
+                        (!name.is_empty()).then_some(name),
+                    );
                 }
             }
             POWER => s.enabled = !s.enabled,
@@ -241,7 +314,11 @@ impl App {
             }
             _ => return Ok(()),
         }
-        self.apply_settings(s)
+        self.apply_settings(s)?;
+        if !self.settings.dynamics.fans.fits(self.fan_slot) {
+            self.fan_slot = FanSlot::SideUpper;
+        }
+        Ok(())
     }
 
     fn follow_disk(&mut self) {
@@ -471,6 +548,18 @@ fn refresh(hwnd: HWND) {
         for b in BUTTONS {
             let btn = GetDlgItem(hwnd, b.id as i32);
             let enabled = with_app(|a| a.enabled(b.id));
+            if b.id == INSTALL {
+                let installed = with_app(|a| a.settings.dynamics.fans.installed(a.fan_slot));
+                SetWindowTextW(
+                    btn,
+                    wide(if installed {
+                        "移除风扇"
+                    } else {
+                        "添加风扇"
+                    })
+                    .as_ptr(),
+                );
+            }
             if b.id == CLOCK_OR_POWER {
                 let label = with_app(|a| {
                     if a.settings.mode == Mode::Psu {
@@ -612,6 +701,8 @@ fn command(hwnd: HWND, id: usize) {
             show_panel(hwnd, Panel::Closed);
             show(hwnd);
         }
+        OPEN_FANS | EDIT_LAYOUT => show_panel(hwnd, Panel::Fans),
+        BIND_FANS => show_panel(hwnd, Panel::Dynamics),
         OPEN_SETTINGS | OPEN_DYNAMICS => {
             if unsafe { IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 } {
                 show(hwnd);
@@ -662,6 +753,8 @@ fn sync_scene(hwnd: HWND) {
     let visible = unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 };
     let changed = change_app(|a| {
         let was_moving = a.view.spinning();
+        a.view
+            .fan_editor((a.panel == Panel::Fans).then_some((a.fan_slot, a.fan_view)));
         // Isolated boards and the CPU package have no visible rotors.
         let fans_visible = a.panel != Panel::Closed
             || !(matches!(
@@ -1182,6 +1275,8 @@ pub fn run() -> io::Result<()> {
             disk_index: 0,
             last_disk: None,
             panel: Panel::Closed,
+            fan_slot: FanSlot::SideUpper,
+            fan_view: twin::FanView::Inside,
             worker: Worker::start(settings.clone(), preview),
             settings,
             status: Status::default(),

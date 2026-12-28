@@ -193,6 +193,7 @@ pub(in crate::ui::twin) struct Renderer {
     indices: ID3D11Buffer,
     opaque: u32,
     rotors: Vec<Rotor>,
+    fan_layout: ch270::model::FanLayout,
     glass: Vec<(u32, [V; 3], Part)>,
     uniforms: ID3D11Buffer,
     geometry: ID3D11VertexShader,
@@ -247,8 +248,7 @@ impl Renderer {
                 } else {
                     opaque += 3;
                 }
-                let V(a, b, c) = face.normal;
-                for V(x, y, z) in face.vertices {
+                for (V(x, y, z), V(a, b, c)) in face.vertices.into_iter().zip(scene.normals(face)) {
                     data.push(Vertex {
                         position: [x, y, z],
                         normal: [a, b, c],
@@ -355,6 +355,7 @@ impl Renderer {
                 indices,
                 opaque,
                 rotors: scene.rotors.clone(),
+                fan_layout: scene.layout,
                 glass,
                 uniforms,
                 device,
@@ -506,15 +507,23 @@ impl Renderer {
                 ctx.Unmap(&t.staging, 0);
                 return Err(Error::from_hresult(E_FAIL));
             }
-            let image = finish(cam, width, height, quick, ss, &proj, |x, y| {
-                let pixel = mapped.pData.byte_add(y * stride + x * 8).cast::<[u32; 2]>();
-                let [packed, z] = pixel.read_unaligned();
-                let part = PARTS
-                    .get((packed >> 24) as usize)
-                    .copied()
-                    .unwrap_or_default();
-                (packed & 0xffffff, part, f32::from_bits(z))
-            });
+            let image = finish(
+                cam,
+                (width, height),
+                self.fan_layout,
+                quick,
+                ss,
+                &proj,
+                |x, y| {
+                    let pixel = mapped.pData.byte_add(y * stride + x * 8).cast::<[u32; 2]>();
+                    let [packed, z] = pixel.read_unaligned();
+                    let part = PARTS
+                        .get((packed >> 24) as usize)
+                        .copied()
+                        .unwrap_or_default();
+                    (packed & 0xffffff, part, f32::from_bits(z))
+                },
+            );
             ctx.Unmap(&t.staging, 0);
             self.device.GetDeviceRemovedReason()?;
             Ok(image)
@@ -531,9 +540,9 @@ mod tests {
     #[test]
     fn vertex_and_shader_layout_match() {
         assert_eq!(size_of::<Vertex>(), 40);
-        assert_eq!(ROTORS, 10);
+        assert_eq!(ROTORS, 11);
         assert_eq!(ZONES, 14);
-        assert_eq!(size_of::<Uniforms>(), (23 + 10 * 2 + 14) * 16);
+        assert_eq!(size_of::<Uniforms>(), (23 + ROTORS * 2 + 14) * 16);
         for (i, part) in PARTS.iter().enumerate() {
             assert_eq!(*part as usize, i);
         }
@@ -542,7 +551,12 @@ mod tests {
     #[test]
     #[ignore = "requires a real D3D11 adapter, no sensors or HID"]
     fn hardware_matches_software() -> Result<()> {
-        let mesh = ch270::chassis::case();
+        // Exercise the full constant buffer, including the last case-fan
+        // channel and the independent PSU illustration.
+        let mut layout = ch270::model::FanLayout::default();
+        layout.positions[ch270::model::FanSlot::SideMiddle as usize].installed = true;
+        let mesh = ch270::chassis::case_with(layout);
+        assert_eq!(mesh.rotors.len(), ROTORS);
         let adapter = Device::new()?;
         let mut renderer = Renderer::new(&adapter, &mesh)?;
         println!("D3D11: {}", renderer.adapter_name()?);
@@ -600,7 +614,7 @@ mod tests {
                 live::Frame::default()
             } else {
                 live::Frame {
-                    phases: [0.28, 1.45, 0., 0.76, 2.8, 0.52, 2., 0.1, 3.1, 0.33],
+                    phases: [0.28, 1.45, 0., 0.76, 2.8, 0.52, 2., 0.1, 3.1, 1.38, 0.33],
                     tints: [
                         0xf34b40, 0x00c9a7, 0xffb02e, 0x269cea, 0x00c9a7, 0xffb02e, 0x269cea,
                         0x00c9a7, 0xffb02e, 0xf34b40, 0xf34b40, 0xffb02e, 0x269cea, 0x00c9a7,

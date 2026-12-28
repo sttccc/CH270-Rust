@@ -142,7 +142,10 @@ pub(super) fn choose_fan(hwnd: HWND, button: usize) -> Option<String> {
         let selected = if button == FAN {
             Some(&a.settings.fan)
         } else {
-            let header = a.settings.dynamics.headers[button - HEADER_FIRST].as_ref();
+            let header = a
+                .settings
+                .dynamics
+                .header(FanSlot::ORDER[button - HEADER_FIRST]);
             names.push(String::new());
             menu.add(1, "未绑定", header.is_none());
             menu.separate();

@@ -1,6 +1,8 @@
 //! Millimetres. +Y up, +Z towards the glass, origin at the centre of
 //! the 296 x 486 x 225 enclosure. Internal dimensions are visual estimates.
+use crate::model::{FanLayout, FanSlot, SideSize};
 pub mod board;
+mod fans;
 pub mod graphics;
 pub mod processor;
 
@@ -119,14 +121,33 @@ pub const PSU_SIZE: V = V(150., 140., 86.);
 const FAN_120: (f32, f32) = (120., 25.);
 const FAN_Z: f32 = 41.;
 pub const TOP_FANS: [V; 2] = [V(-58., 218.5, FAN_Z), V(62., 218.5, FAN_Z)];
-pub const SIDE_FANS: [V; 2] = [V(-124., 124., FAN_Z), V(-124., -86., FAN_Z)];
+// Both sizes clear the ATX supply and stay behind the left panel.
+pub fn fan_center(layout: FanLayout, slot: FanSlot) -> V {
+    match slot {
+        FanSlot::TopLeft => TOP_FANS[0],
+        FanSlot::TopRight => TOP_FANS[1],
+        FanSlot::Bottom => BOTTOM_FAN,
+        _ => {
+            let (pitch, z) = match layout.side {
+                SideSize::Mm120 => (120., FAN_Z),
+                SideSize::Mm140 => (70., 33.),
+            };
+            let row = match slot {
+                FanSlot::SideUpper => 1.,
+                FanSlot::SideLower => -1.,
+                _ => 0.,
+            };
+            V(-131., 15. + row * pitch, z)
+        }
+    }
+}
 pub const BOTTOM_FAN: V = V(-19., -162., 8.);
 
 const X: V = V(1., 0., 0.);
 const Y: V = V(0., 1., 0.);
 const Z: V = V(0., 0., 1.);
 
-/// Channels 0, 1..3 and 4..8 are sensor-driven. The PSU has a visual-only channel.
+/// CPU, three GPU fans and up to six case fans have independent channels.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Drive {
     Cpu,
@@ -141,7 +162,7 @@ impl Drive {
             Self::Cpu => 0,
             Self::Gpu(i) => 1 + i,
             Self::Header(i) => 4 + i,
-            Self::Psu => 9,
+            Self::Psu => 4 + FanSlot::ORDER.len(),
         }
     }
 }
@@ -182,6 +203,7 @@ pub const ROTORS: usize = Drive::Psu.channel() + 1;
 pub struct Face {
     pub vertices: [V; 3],
     pub normal: V,
+    smooth: Option<usize>,
     pub color: u32,
     pub part: Part,
     pub zone: Option<Zone>,
@@ -189,7 +211,9 @@ pub struct Face {
 }
 #[derive(Default)]
 pub struct Mesh {
+    pub layout: FanLayout,
     pub faces: Vec<Face>,
+    vertex_normals: Vec<[V; 3]>,
     pub rotors: Vec<Rotor>,
     part: Part,
     zone: Option<Zone>,
@@ -206,6 +230,10 @@ const MINT: u32 = 0xff36ffdd;
 const LILAC: u32 = 0xffbeb2ff;
 
 impl Mesh {
+    pub fn normals(&self, face: &Face) -> [V; 3] {
+        face.smooth
+            .map_or([face.normal; 3], |i| self.vertex_normals[i])
+    }
     fn quad(&mut self, c: u32, a: V, b: V, d: V, e: V) {
         for vertices in [[a, b, d], [d, e, a]] {
             let [p, q, r] = vertices;
@@ -214,6 +242,7 @@ impl Mesh {
                 self.faces.push(Face {
                     vertices,
                     normal: n.unit(),
+                    smooth: None,
                     color: c,
                     part: self.part,
                     zone: self.zone.or(match self.part {
@@ -278,117 +307,6 @@ impl Mesh {
         self.plane(SILVER, p + Z * 0.6, X * 1.25, Y * 0.32);
     }
 
-    fn fan(
-        &mut self,
-        center: V,
-        u: V,
-        v: V,
-        (size, thickness): (f32, f32),
-        seed: f32,
-        drive: Drive,
-    ) {
-        let r = size * 0.5;
-        let rim = (thickness * 0.5 - 0.4) / r;
-        let n = u.cross(v);
-        let at = |x: f32, y: f32, z: f32| center + (u * x + v * y + n * z) * r;
-        let ray = |t: f32| u * t.cos() + v * t.sin();
-        // Square outer frame, circular throat, glint on both rims.
-        for i in 0..64 {
-            let (a, b) = (ray(TAU * i as f32 / 64.), ray(TAU * (i + 1) as f32 / 64.));
-            let edge = |q: V| q * (1. / q.dot(u).abs().max(q.dot(v).abs()));
-            let (s, t) = (edge(a), edge(b));
-            for (d, e, c) in [(a * 0.918, b * 0.918, EDGE), (s, t, SILVER)] {
-                let at_z = |o: V, z| center + (o + n * z) * r;
-                self.quad(c, at_z(d, -rim), at_z(e, -rim), at_z(e, rim), at_z(d, rim));
-            }
-            for side in [-1., 1.] {
-                let cap = |o: V| center + (o + n * (side * rim)) * r;
-                self.quad(WHITE, cap(a * 0.936), cap(b * 0.936), cap(t), cap(s));
-                self.quad(
-                    0xff89d7ef,
-                    cap(a * 0.918),
-                    cap(b * 0.918),
-                    cap(b * 0.936),
-                    cap(a * 0.936),
-                );
-                let hub = |o: V, z| center + (o + n * (side * z)) * r;
-                self.quad(
-                    DARK,
-                    center,
-                    hub(a * 0.293, 0.16),
-                    hub(b * 0.293, 0.16),
-                    center,
-                );
-                self.quad(
-                    SILVER,
-                    hub(a * 0.294, 0.16),
-                    hub(b * 0.294, 0.16),
-                    hub(b * 0.23, 0.18),
-                    hub(a * 0.23, 0.18),
-                );
-                self.quad(
-                    WHITE,
-                    hub(V::default(), 0.18),
-                    hub(a * 0.23, 0.18),
-                    hub(b * 0.23, 0.18),
-                    hub(V::default(), 0.18),
-                );
-                self.quad(
-                    EDGE,
-                    hub(a * 0.294, 0.),
-                    hub(b * 0.294, 0.),
-                    hub(b * 0.294, 0.16),
-                    hub(a * 0.294, 0.16),
-                );
-            }
-        }
-        let start = self.faces.len();
-        for i in 0..9 {
-            let phase = seed + TAU * i as f32 / 9.;
-            // Curved, pitched vanes with a swept leading edge and tapered tips.
-            let blade = |j: usize, k: f32| {
-                let t = j as f32 / 7.;
-                let d = 0.25 + 0.645 * t - 0.055 * k * t.powi(5);
-                let theta = phase + t * t * 0.55 - k * (0.26 + 0.31 * t);
-                center + (ray(theta) * d + n * ((k - 0.5) * (0.21 - 0.09 * t) + 0.04 * t)) * r
-            };
-            for j in 0..7 {
-                for (a, b, c) in [
-                    (0., 0.12, 0xd6efff),
-                    (0.12, 0.66, 0xaabed8),
-                    (0.66, 1., 0x849bbf),
-                ] {
-                    self.quad(
-                        c,
-                        blade(j, a),
-                        blade(j + 1, a),
-                        blade(j + 1, b),
-                        blade(j, b),
-                    );
-                }
-            }
-        }
-        // Only the pitched blades move. The frame, screws and struts remain fixed.
-        let id = self.rotors.len() as u8;
-        self.rotors.push(Rotor {
-            center,
-            axis: n,
-            drive,
-        });
-        for face in &mut self.faces[start..] {
-            face.rotor = Some(id);
-        }
-        for x in [-0.87, 0.87] {
-            for y in [-0.87, 0.87] {
-                for side in [-1., 1.] {
-                    let head = at(x, y, 0.) + n * (side * thickness * 0.5);
-                    self.plane(DARK, head - n * (side * 0.18), u * 3., v * 3.);
-                    self.plane(WHITE, head, u * 1.6, v * 0.5);
-                }
-                self.rod(EDGE, at(x, y, -0.14), at(0., 0., -0.14), 1.35);
-            }
-        }
-    }
     fn enclosure(&mut self) {
         self.part = Part::Case;
         for x in [-144., 144.] {
@@ -405,28 +323,7 @@ impl Mesh {
                 self.block(WHITE, V(0., y, z), V(296., 8., 8.));
             }
         }
-        // Top and side fans share the glass-side 120 mm strip. Their screw
-        // centres sit on the same 105 mm rail spacing.
-        for dz in [-52.5, 52.5] {
-            let z = FAN_Z + dz;
-            self.block(EDGE, V(-139., 2., z), V(5., 348., 6.));
-            self.block(SILVER, V(0., 233., z), V(280., 4., 6.));
-            self.block(EDGE, V(0., -176.5, BOTTOM_FAN.2 + dz), V(280., 4., 7.));
-        }
-        // Slotted supports flank the filter. The downward-facing motherboard
-        // and expansion card connectors each need a separate opening.
-        for (start, end) in [(-140., BOTTOM_FAN.0 - FAN_120.0 / 2.), (84., 140.)] {
-            let width = end - start;
-            let mid = (start + end) / 2.;
-            for dz in [-55., 55.] {
-                self.block(SILVER, V(mid, -180., BOTTOM_FAN.2 + dz), V(width, 3., 10.));
-            }
-            self.block(EDGE, V(mid, -180., BOTTOM_FAN.2), V(width, 2.5, 4.));
-            for i in 0..=8 {
-                let x = start + 1.5 + (width - 3.) * i as f32 / 8.;
-                self.block(WHITE, V(x, -180., BOTTOM_FAN.2), V(3., 3., 100.));
-            }
-        }
+        // Keep the perimeter and the dust filter. There are no permanent fan rails.
         // Support the supply from the back, leaving its intake unobstructed.
         for dx in [-70., 70.] {
             self.block(EDGE, PSU_CENTER + V(dx, 0., -45.), V(6., 146., 4.));
@@ -546,12 +443,6 @@ impl Mesh {
                 p + Z * (sign * (half - 2.5)),
                 V(2. * opening, 3., 5.),
             );
-            for other in [-1., 1.] {
-                let mount = p + V(52.5 * sign, 0., 52.5 * other);
-                self.block(EDGE, mount + Y * 0.5, V(8., 4., 8.));
-                self.block(DARK, mount - Y * 1.8, V(4.8, 0.6, 4.8));
-                self.plane(SILVER, mount - Y * 2.11, X * 1.6, Z * 0.36);
-            }
         }
         for i in -12..=12 {
             let offset = i as f32 * opening / 13.;
@@ -658,7 +549,13 @@ impl Mesh {
     }
 }
 pub fn case() -> Mesh {
-    let mut m = Mesh::default();
+    case_with(FanLayout::default())
+}
+pub fn case_with(layout: FanLayout) -> Mesh {
+    let mut m = Mesh {
+        layout,
+        ..Default::default()
+    };
     m.enclosure();
     m.base();
     m.board();
@@ -666,17 +563,22 @@ pub fn case() -> Mesh {
     m.psu();
     m.cooler();
     m.gpu();
-    m.part = Part::Top;
-    for (i, p) in TOP_FANS.into_iter().enumerate() {
-        m.fan(p, X, Z, FAN_120, p.0 * 0.02, Drive::Header(i));
-    }
-    m.part = Part::Side;
-    for (i, p) in SIDE_FANS.into_iter().enumerate() {
-        m.fan(p, Y, Z, FAN_120, p.1 * 0.02, Drive::Header(i + 2));
-    }
-    m.part = Part::Bottom;
+    m.part = if layout.installed(FanSlot::Bottom) {
+        Part::Bottom
+    } else {
+        Part::Case
+    };
     m.bottom_filter();
-    m.fan(BOTTOM_FAN, X, Z, FAN_120, 0.7, Drive::Header(4));
-    debug_assert_eq!(m.rotors.len(), ROTORS);
+    for slot in FanSlot::ORDER {
+        if layout.installed(slot) {
+            let (u, v) = match slot {
+                FanSlot::TopLeft | FanSlot::TopRight => (X, Z),
+                FanSlot::Bottom => (X, Z * -1.),
+                _ => (Y, Z),
+            };
+            m.case_fan(slot, fan_center(layout, slot), u, v);
+        }
+    }
+    debug_assert_eq!(m.rotors.len(), 5 + layout.count());
     m
 }
