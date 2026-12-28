@@ -45,6 +45,8 @@ struct Camera {
     emphasis: f32,
     clearance: f32,
     pcb: f32,
+    package: f32,
+    lid_lift: f32,
 }
 impl Default for Camera {
     fn default() -> Self {
@@ -59,6 +61,8 @@ impl Default for Camera {
             emphasis: 1.,
             clearance: 0.,
             pcb: 0.,
+            package: 0.,
+            lid_lift: 0.,
         }
     }
 }
@@ -180,6 +184,8 @@ impl View {
             offset: (0., 0.),
             clearance: 0.,
             pcb: 0.,
+            package: 0.,
+            lid_lift: 0.,
             ..self.camera
         };
         self.overview = None;
@@ -247,7 +253,12 @@ impl View {
         self.over_base = false;
         let mut target = self.camera;
         let c = &mut target;
-        let zoom = (c.zoom * 1.12f32.powf(delta as f32 / 120.)).clamp(0.64, 2.25 + c.pcb * 1.3);
+        let (min, max) = if c.package == 1. {
+            (4., 15.)
+        } else {
+            (0.64, 2.25 + c.pcb * 1.3)
+        };
+        let zoom = (c.zoom * 1.12f32.powf(delta as f32 / 120.)).clamp(min, max);
         let k = zoom / c.zoom;
         let center = (WIDTH as f32 * 0.5, HEIGHT as f32 * CENTER_Y);
         c.offset = if zoom <= 1.001 {
@@ -271,6 +282,15 @@ impl View {
     }
     pub fn pick(&self, x: i32, y: i32) -> Part {
         self.cache.borrow().image.pick(x, y, self.labels_visible())
+    }
+    pub fn board_target(&self, x: i32, y: i32) -> Option<Part> {
+        let pins = self.cache.borrow().image.board_pins;
+        [(0, Part::Cpu), (3, Part::Memory)]
+            .into_iter()
+            .find_map(|(i, part)| {
+                let (u, v) = pins[i]?;
+                ((u - x).abs() <= 48 && (v - y).abs() <= 23).then_some(part)
+            })
     }
     pub fn slot_at(&self, x: i32, y: i32) -> Option<usize> {
         self.cache

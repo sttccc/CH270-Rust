@@ -23,6 +23,17 @@ pub const PCIE_X: f32 = at(0., 162.5).0;
 pub const CHIPSET: V = at(192., 200.);
 pub const IO: V = at(0., 77.);
 const DIMMS: [f32; 4] = [186., 195., 204., 213.5];
+
+/// Reference points for the sensor labels. System temperature has no
+/// documented physical probe position and stays in the board heading.
+pub fn thermal_contacts() -> [(Part, V); 4] {
+    [
+        (Part::CpuLid, SOCKET + Z * 11.4),
+        (Part::Board, V(-23., -113., -64.)),
+        (Part::Board, CHIPSET + V(0., 5., 11.5)),
+        (Part::Memory, at(DIMMS[1], 82.) + Z * 49.),
+    ]
+}
 // Connector ends. These are physical slots, independent of OS disk order.
 const SLOTS: [V; 4] = [
     at(123., 181.),
@@ -151,19 +162,10 @@ impl Mesh {
         self.shell(DARK, p - Z * 4.6, V(55., 49., 1.), 4.);
         self.shell(TITANIUM, p - Z * 5.2, V(41., 36., 0.6), 3.);
         self.shell(DARK, p + Z * 2.4, V(61., 61., 4.8), 3.);
+        self.zone = Some(Zone::Socket);
         self.shell(SILVER, p + Z * 5.6, V(57., 56., 1.6), 3.);
+        self.zone = None;
         self.shell(BLACK, p + Z * 6.6, V(45., 45., 0.6), 2.);
-        self.shell(WHITE, p + Z * 7.6, V(39., 39., 1.6), 4.);
-        // Recesses along the edges of the AM5 heat spreader.
-        for side in [-1., 1.] {
-            for d in [-10., 0., 10.] {
-                for (u, v) in [(X, Y), (Y, X)] {
-                    let cut = p + u * (side * 17.9) + v * d + Z * 8.5;
-                    self.plane(DARK, cut, u * 1.65, v * 2.4);
-                    self.plane(GOLD, cut + Z * 0.1, u * 0.55, v * 1.5);
-                }
-            }
-        }
         self.rod(EDGE, p + V(-27., 31., 6.), p + V(29., 31., 6.), 1.2);
         for dx in [-45., 45.] {
             self.shell(DARK, p + V(dx, 0., 4.), V(9., 63., 8.), 2.5);

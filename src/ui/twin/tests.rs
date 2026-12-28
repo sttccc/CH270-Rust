@@ -132,6 +132,10 @@ fn each_temperature_changes_visible_geometry_on_its_inspection_page() {
     let mesh = mesh::case();
     for (part, zone) in [
         (Part::Cpu, Cpu),
+        (Part::Cpu, Ccd1),
+        (Part::Cpu, Ccd2),
+        (Part::Cpu, Iod),
+        (Part::Board, Socket),
         (Part::Gpu, Gpu),
         (Part::Gpu, Vram),
         (Part::Board, Vrm),
@@ -146,6 +150,9 @@ fn each_temperature_changes_visible_geometry_on_its_inspection_page() {
         view.inspect(part, 0, 0);
         if zone == M2_4 {
             view.flip_board();
+        }
+        if zone == Cpu {
+            view.toggle_lid();
         }
         let mut key = RenderKey {
             camera: view.camera,
@@ -172,6 +179,44 @@ fn each_temperature_changes_visible_geometry_on_its_inspection_page() {
             "{zone:?} was hidden behind another surface or the details pane"
         );
     }
+}
+
+#[test]
+fn processor_contacts_track_the_visible_face_and_the_lid() {
+    let mut v = View::default();
+    v.align(Angle::Top);
+    let original = v.camera;
+    v.inspect(Part::Cpu, 0, 0);
+    assert!(v.delidded());
+    for (w, h) in [(480, 316), (960, 632), (1200, 790)] {
+        v.draw(w, h, None, None, |img| {
+            assert!(
+                img.cpu_pins.iter().all(Option::is_some),
+                "{:?}",
+                img.cpu_pins
+            );
+            let [_, iod, first, second] = img.cpu_pins.map(Option::unwrap);
+            assert!(first.0 < second.0 && first.1 > iod.1 && second.1 > iod.1);
+            for (x, y) in [first, second, iod] {
+                assert_eq!(img.pick(x, y, false), Part::Cpu);
+            }
+        });
+    }
+    v.toggle_lid();
+    v.draw(960, 632, None, None, |img| {
+        assert!(img.cpu_pins[0].is_some());
+        assert_eq!(img.cpu_pins[1..], [None; 3]);
+    });
+    v.toggle_lid();
+    v.zoom(120, 298, 315);
+    assert!(v.camera.zoom > 8.42);
+    v.down(300, 300, false);
+    v.up(300, 650);
+    v.draw(480, 316, None, None, |img| {
+        assert_eq!(img.cpu_pins, [None; 4])
+    });
+    assert!(v.dismiss());
+    assert_eq!(v.camera, original);
 }
 
 #[test]
@@ -224,6 +269,15 @@ fn motherboard_and_slots_stay_pickable_on_the_correct_side_at_multiple_scales() 
             assert!(!v.board_rear());
             v.draw(w, h, None, None, |img| {
                 let tags = &img.board_tags;
+                if part == Part::Board {
+                    assert!(
+                        img.board_pins.iter().all(Option::is_some),
+                        "{:?}",
+                        img.board_pins
+                    );
+                    let (x, y) = img.board_pins[0].unwrap();
+                    assert_eq!(img.pick(x, y, false), Part::Cpu);
+                }
                 assert_eq!(tags.len(), 5, "{tags:?}");
                 let lookup = |label: &str| {
                     let &(_, x, y) = tags.iter().find(|t| t.0 == label).unwrap();
@@ -251,6 +305,7 @@ fn motherboard_and_slots_stay_pickable_on_the_correct_side_at_multiple_scales() 
             assert_eq!(v.selected, part);
             v.draw(w, h, None, None, |img| {
                 assert_eq!(img.board_tags.len(), 1);
+                assert_eq!(img.board_pins, [None; 4]);
                 let (name, x, y) = img.board_tags[0];
                 assert_eq!(name, "M2_4");
                 assert!(x < 298, "back slot must be on the left in the rear view");
@@ -439,6 +494,8 @@ fn installed_atx_envelope_and_fan_rows_match_both_views() {
         Part::Board,
         Part::Memory,
         Part::Cpu,
+        Part::CpuPackage,
+        Part::CpuLid,
         Part::Gpu,
         Part::GpuPcb,
         Part::Fan,

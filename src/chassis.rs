@@ -2,6 +2,7 @@
 //! the 296 x 486 x 225 enclosure. Internal dimensions are visual estimates.
 pub mod board;
 pub mod graphics;
+pub mod processor;
 
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
@@ -21,8 +22,18 @@ pub enum Part {
     Display,
     Storage,
     GpuPcb,
+    CpuPackage,
+    CpuLid,
 }
 impl Part {
+    pub fn selection(self) -> Self {
+        match self {
+            Self::GpuPcb => Self::Gpu,
+            Self::CpuPackage | Self::CpuLid => Self::Cpu,
+            part => part,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Empty => "总览",
@@ -39,6 +50,8 @@ impl Part {
             Self::Display => "数显底座",
             Self::Storage => "存储设备",
             Self::GpuPcb => "显卡 PCB",
+            Self::CpuPackage => "AM5 基板与裸片",
+            Self::CpuLid => "CPU 顶盖",
         }
     }
     /// Additional translation in the exploded view.
@@ -54,7 +67,7 @@ impl Part {
             Side => V(-126., 0., 0.),
             Bottom => V(-15., -54., 0.),
             Display => V(0., -102., 0.),
-            Board | Storage => V(0., 0., -56.),
+            Board | Storage | CpuPackage | CpuLid => V(0., 0., -56.),
             _ => V::default(),
         }
     }
@@ -147,9 +160,13 @@ pub enum Zone {
     M2_2,
     M2_3,
     M2_4,
+    Ccd1,
+    Ccd2,
+    Iod,
+    Socket,
 }
 pub const M2_ZONES: [Zone; 4] = [Zone::M2_1, Zone::M2_2, Zone::M2_3, Zone::M2_4];
-pub const ZONES: usize = Zone::M2_4 as usize + 1;
+pub const ZONES: usize = Zone::Socket as usize + 1;
 
 #[derive(Debug, Copy, Clone)]
 pub struct Rotor {
@@ -199,7 +216,7 @@ impl Mesh {
                     color: c,
                     part: self.part,
                     zone: self.zone.or(match self.part {
-                        Part::Cpu => Some(Zone::Cpu),
+                        Part::Cpu | Part::CpuLid => Some(Zone::Cpu),
                         Part::Gpu => Some(Zone::Gpu),
                         Part::Memory => Some(Zone::Memory),
                         _ => None,
@@ -541,7 +558,7 @@ impl Mesh {
     }
     fn cooler(&mut self) {
         self.part = Part::Cpu;
-        self.block(DARK, board::SOCKET + Z * 21., V(66., 65., 25.));
+        self.block(DARK, board::SOCKET + Z * 22.45, V(66., 65., 22.1));
         for i in 0..7 {
             let x = -69. + i as f32 * 14.;
             self.rod(SILVER, V(x, -36., -57.), V(x, -36., 72.), 3.2);
@@ -587,6 +604,7 @@ pub fn case() -> Mesh {
     m.enclosure();
     m.base();
     m.board();
+    m.processor();
     m.psu();
     m.cooler();
     m.gpu();

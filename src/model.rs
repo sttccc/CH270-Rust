@@ -248,6 +248,9 @@ impl Metrics {
 pub struct CpuDetail {
     pub name: String,
     pub ccd_c: [Option<f32>; 2],
+    /// A package, SoC or motherboard reading cannot stand in for the I/O die.
+    pub iod_hotspot_c: Option<f32>,
+    pub iod_average_c: Option<f32>,
     pub package_w: Option<f32>,
     pub cores: Vec<(u16, u16)>,
 }
@@ -272,6 +275,8 @@ pub struct GpuDetail {
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct BoardDetail {
     pub name: String,
+    /// The motherboard monitor's own CPU channel, distinct from Tctl/Tdie.
+    pub cpu_c: Option<f32>,
     pub system_c: Option<f32>,
     pub vrm_c: Option<f32>,
     pub chipset_c: Option<f32>,

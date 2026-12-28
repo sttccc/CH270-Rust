@@ -5,7 +5,7 @@ pub(super) mod gpu;
 
 use super::{
     Angle, Camera, HEIGHT, Part, WIDTH, live,
-    mesh::{Face, Mesh, V, ZONES, board, graphics},
+    mesh::{Face, Mesh, V, ZONES, board, graphics, processor},
     segments,
 };
 
@@ -21,6 +21,8 @@ pub(in crate::ui) struct Image {
     pub anchors: [Option<(i32, i32)>; 4],
     pub board_tags: Vec<(&'static str, i32, i32)>,
     pub pcb_pins: [Option<(i32, i32)>; 4],
+    pub cpu_pins: [Option<(i32, i32)>; 4],
+    pub board_pins: [Option<(i32, i32)>; 4],
 }
 struct Spot {
     pixel: usize,
@@ -47,12 +49,9 @@ impl Image {
         {
             return Part::Empty;
         }
-        match self.ids[y as usize * self.height / HEIGHT as usize * self.width
+        self.ids[y as usize * self.height / HEIGHT as usize * self.width
             + x as usize * self.width / WIDTH as usize]
-        {
-            Part::GpuPcb => Part::Gpu,
-            part => part,
-        }
+            .selection()
     }
     pub(super) fn update(&mut self, values: Option<[u16; 4]>, highlight: bool) {
         for &(pixel, original) in &self.base_edge {
@@ -95,6 +94,8 @@ struct Projection {
     spread: f32,
     clearance: f32,
     pcb: f32,
+    package: f32,
+    lid_lift: f32,
 }
 const DIST: f32 = 1660.;
 impl Projection {
@@ -103,15 +104,16 @@ impl Projection {
         let (a, b) = camera.pitch.sin_cos();
         let k = h as f32 / HEIGHT as f32;
         let fit = h as f32 / 560. * camera.zoom;
-        // Roll from the vertical card in the case to a bench view with the
-        // output bracket on the left and the PCIe fingers along the bottom.
-        let (sin, cos) = (camera.pcb * std::f32::consts::FRAC_PI_2).sin_cos();
+        // Both the graphics card and AM5 package sit a quarter turn from
+        // their usual orientation in the I/O-down case.
+        let (sin, cos) = ((camera.pcb + camera.package) * std::f32::consts::FRAC_PI_2).sin_cos();
         let right = V(c, 0., -s);
         let up = V(-s * a, b, -c * a);
         let mut projection = Self {
             perspective: if camera.angle == Angle::Orbit { 1. } else { 0. },
             // Keep the titanium finish visible while inspecting the whole PCB.
-            emphasis: camera.emphasis * (1. - 0.76 * camera.clearance - camera.pcb).max(0.),
+            emphasis: camera.emphasis
+                * (1. - 0.76 * camera.clearance - camera.pcb - camera.package).max(0.),
             right: right * cos + up * sin,
             up: up * cos - right * sin,
             eye: V(s * b, a, c * b),
@@ -121,12 +123,14 @@ impl Projection {
             spread: if camera.exploded { 1. } else { 0. },
             clearance: camera.clearance,
             pcb: camera.pcb,
+            package: camera.package,
+            lid_lift: camera.lid_lift,
         };
         if let Some(lens) = camera.lens {
             projection.scale = lens.scale * k;
             projection.perspective = lens.perspective;
             projection.spread = lens.spread;
-            if camera.clearance == 1. || camera.pcb == 1. {
+            if camera.clearance == 1. || camera.pcb == 1. || camera.package == 1. {
                 return projection;
             }
             // A tilted case can occupy more height than either endpoint.
@@ -150,8 +154,8 @@ impl Projection {
                 }
             }
             // Relax the case fit continuously as the board leaves the chassis.
-            projection.scale +=
-                (camera.clearance + camera.pcb) * (lens.scale * k - projection.scale);
+            projection.scale += (camera.clearance + camera.pcb + camera.package.powi(2))
+                * (lens.scale * k - projection.scale);
             return projection;
         }
         // Exact orthogonal bases keep the same mm/pixel at every depth.
@@ -174,7 +178,7 @@ impl Projection {
                 ..projection
             };
         }
-        if camera.clearance == 1. || camera.pcb == 1. {
+        if camera.clearance == 1. || camera.pcb == 1. || camera.package == 1. {
             return projection;
         }
         // Keep all eight corners in view when orbiting at normal zoom.
@@ -203,9 +207,21 @@ impl Projection {
         projection
     }
     fn hidden(&self, part: Part) -> bool {
-        (self.spread.max(self.clearance).max(self.pcb) > 0.01 && part == Part::Case)
-            || (self.pcb == 1. && part != Part::GpuPcb)
-            || (self.clearance == 1. && !matches!(part, Part::Board | Part::Storage | Part::Memory))
+        if self.lid_lift == 1. && part == Part::CpuLid {
+            return true;
+        }
+        // In a direct flight between isolated views the weights still sum
+        // to one. Do not bring the case fans back between those two views.
+        let isolated = self.clearance + self.pcb + self.package;
+        if isolated >= 1. - f32::EPSILON {
+            return match part {
+                Part::CpuLid | Part::CpuPackage => self.package == 0. && self.clearance == 0.,
+                Part::Board | Part::Storage | Part::Memory => self.clearance == 0.,
+                Part::GpuPcb => self.pcb == 0.,
+                _ => true,
+            };
+        }
+        part == Part::Case && self.spread.max(isolated) > 0.01
     }
     fn offset(&self, part: Part) -> V {
         // Centre the PCB itself on the orbit axis so the underside can be
@@ -225,9 +241,23 @@ impl Projection {
             Part::Display | Part::Bottom => V(0., -280., 0.),
             _ => V(-285., 0., 260.),
         };
+        let lift = match part {
+            Part::CpuPackage | Part::CpuLid => V::default(),
+            Part::Cpu | Part::Fan => V(-210., -185., 120.),
+            Part::Top | Part::Psu => V(-130., 290., 0.),
+            _ => V(365., 0., -130.),
+        };
+        let cap = if part == Part::CpuLid {
+            // First lift away from the dies, then slide the cover to the left.
+            V(0., -83. * self.lid_lift.powi(2), 24. * self.lid_lift)
+        } else {
+            V::default()
+        };
         part.shift() * self.spread
             + (shift - board::CENTER) * self.clearance
             + (separate - graphics::CENTER) * self.pcb
+            + (lift - processor::CENTER) * self.package
+            + cap
     }
     // Interpolate perspective in homogeneous coordinates. Its depth stays
     // monotonic even at the orthographic end, so picking and LEDs never pop.
@@ -258,7 +288,7 @@ impl Projection {
             let key = normal.dot(V(-0.4, 0.75, 0.52)).max(0.);
             let rim = (1. - normal.dot(self.eye).abs()).clamp(0., 1.).powi(3);
             let side = normal.dot(V(0.73, 0.38, -0.55)).max(0.);
-            let fill = (self.clearance + self.pcb)
+            let fill = (self.clearance + self.pcb + self.package)
                 * normal.dot(self.eye).abs().powi(3)
                 * (0.31 - 0.18 * normal.2);
             let a = 0.48 + 0.87 * key + 0.17 * side + fill;
@@ -787,17 +817,66 @@ fn finish(
             tag(Part::Storage, board::REAR_M2, "M2_4");
         }
     }
+    let pin = |image: &Image, p: V, part: Part| {
+        let v = proj.point(p + proj.offset(part));
+        let (x, y) = ((v.0 * sx).round() as i32, (v.1 * sy).round() as i32);
+        ((18..562).contains(&x)
+            && (60..HEIGHT - 48).contains(&y)
+            && image.pick(x, y, false) == part.selection())
+        .then_some((x, y))
+    };
     if proj.pcb == 1. && proj.eye.0 > 0.3 {
-        out.pcb_pins = graphics::landmarks().map(|p| {
-            let v = proj.point(p + proj.offset(Part::GpuPcb));
-            let (x, y) = ((v.0 * sx).round() as i32, (v.1 * sy).round() as i32);
-            ((18..562).contains(&x)
-                && (60..HEIGHT - 48).contains(&y)
-                && out.pick(x, y, false) == Part::Gpu)
-                .then_some((x, y))
-        });
+        out.pcb_pins = graphics::landmarks().map(|p| pin(&out, p, Part::GpuPcb));
+    }
+    if proj.package == 1. && proj.eye.2 > 0.3 {
+        if proj.lid_lift == 1. {
+            out.cpu_pins = processor::contacts().map(|p| pin(&out, p, Part::CpuPackage));
+        } else if proj.lid_lift == 0. {
+            out.cpu_pins[0] = pin(&out, processor::CENTER + V(-10., -10., 3.6), Part::CpuLid);
+        }
+    }
+    if proj.clearance == 1. && proj.eye.2 > 0.48 {
+        let mut pins = [None; 4];
+        for (i, (part, p)) in board::thermal_contacts().into_iter().enumerate() {
+            if let Some((x, y)) = pin(&out, p, part)
+                && (65..525).contains(&x)
+                && y + super::TOP >= 139
+                && pins
+                    .iter()
+                    .flatten()
+                    .all(|&(u, v): &(i32, i32)| (u - x).abs() > 104 || (v - y).abs() > 53)
+                && out
+                    .board_tags
+                    .iter()
+                    .all(|&(name, u, v)| name == "B850" || (u - x).abs() > 79 || (v - y).abs() > 62)
+            {
+                pins[i] = Some((x, y));
+            }
+        }
+        out.board_pins = pins;
     }
     out
+}
+
+#[test]
+fn direct_board_cpu_flights_keep_the_case_out_of_the_way() {
+    use super::View;
+    for (from, to) in [(Part::Board, Part::Cpu), (Part::Cpu, Part::Board)] {
+        let mut v = View::default();
+        v.inspect(from, 0, 0);
+        v.enable_motion(true);
+        v.inspect(to, 0, 0);
+        let start = std::time::Instant::now();
+        for ms in (0..=560).step_by(10) {
+            v.advance(start + std::time::Duration::from_millis(ms));
+            let pose = v.flight.as_ref().map_or(v.camera, |f| f.frame().0);
+            let proj = Projection::new(pose, WIDTH as usize, HEIGHT as usize);
+            assert!(!proj.hidden(Part::CpuPackage));
+            for p in [Part::Case, Part::Side, Part::Cpu, Part::Fan, Part::GpuPcb] {
+                assert!(proj.hidden(p), "{p:?} reappeared after {ms} ms");
+            }
+        }
+    }
 }
 
 #[test]

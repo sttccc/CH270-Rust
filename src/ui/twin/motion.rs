@@ -83,6 +83,8 @@ impl Flight {
             lens: Some(lens),
             clearance: mix(a.clearance, b.clearance, t),
             pcb: mix(a.pcb, b.pcb, t),
+            package: mix(a.package, b.package, t),
+            lid_lift: mix(a.lid_lift, b.lid_lift, t),
             emphasis,
         };
         (camera, part)
@@ -90,10 +92,10 @@ impl Flight {
 }
 
 impl Camera {
-    // The GPU inspection camera is rolled by a quarter turn. Both the
+    // The PCB and CPU inspection cameras roll by a quarter turn. Both the
     // drag and its inertial tail should still follow the mouse on screen.
     pub(super) fn orbit_delta(self, yaw: f32, pitch: f32) -> (f32, f32) {
-        if self.pcb == 1. {
+        if self.pcb == 1. || self.package == 1. {
             (-pitch, yaw)
         } else {
             (yaw, pitch)
@@ -205,6 +207,20 @@ impl View {
         self.camera.pcb == 1.
     }
 
+    pub fn delidded(&self) -> bool {
+        self.camera.lid_lift == 1.
+    }
+
+    pub fn toggle_lid(&mut self) {
+        if self.selected == Part::Cpu {
+            let target = Camera {
+                lid_lift: if self.delidded() { 0. } else { 1. },
+                ..self.camera
+            };
+            self.goto(target, Part::Cpu, 385);
+        }
+    }
+
     fn aim_gpu(&mut self, pcb: bool) {
         let mut target = if pcb {
             Camera {
@@ -270,6 +286,22 @@ impl View {
             return;
         }
         let origin = *self.overview.get_or_insert(self.camera);
+        if part == Part::Cpu {
+            self.goto(
+                Camera {
+                    yaw: 0.21,
+                    pitch: -0.14,
+                    zoom: 8.42,
+                    offset: (-182., 10.),
+                    package: 1.,
+                    lid_lift: 1.,
+                    ..Default::default()
+                },
+                Part::Cpu,
+                560,
+            );
+            return;
+        }
         if part == Part::Gpu {
             self.aim_gpu(true);
             return;
@@ -283,7 +315,6 @@ impl View {
         // Aim at an actual point on the part rather than enlarging a bitmap.
         // Keep the plan/elevation orientation when inspecting a dimension.
         let (mut pin, yaw, pitch, zoom) = match part {
-            Part::Cpu => (V(-26., -50., 70.), 0.17, 0.08, 1.55),
             Part::Fan => (V(-26., -100., 23.), 0.12, -0.52, 1.90),
             Part::Memory => (V(-28., 23., -39.), 0.05, 0.045, 1.68),
             Part::Psu => (mesh::PSU_CENTER, 0.14, 0.09, 1.42),
@@ -329,6 +360,10 @@ impl View {
         let (mut pose, _) = flight.frame();
         // Camera motion may be interrupted. The assembly must never stay
         // half removed after grabbing the view during a board transition.
+        if pose.package != self.camera.package {
+            return self.camera;
+        }
+        pose.lid_lift = self.camera.lid_lift;
         if pose.clearance != self.camera.clearance || pose.pcb != self.camera.pcb {
             pose.clearance = self.camera.clearance;
             pose.pcb = self.camera.pcb;
@@ -470,7 +505,7 @@ mod tests {
         let original = v.camera;
         v.enable_motion(true);
         v.inspect(Part::Cpu, 0, 0);
-        step(&mut v, 190);
+        step(&mut v, 280);
         let (cam, part) = v.flight.as_ref().unwrap().frame();
         assert_eq!(part, Part::Cpu);
         assert!((cam.emphasis - 0.5).abs() < 0.001);

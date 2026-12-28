@@ -314,9 +314,34 @@ pub(super) fn snapshot(devices: &[Device]) -> Snapshot {
                     out.cpu_detail = CpuDetail {
                         name: d.name(),
                         ccd_c: [
-                            d.temperature(&["CCD1 (Tdie)", "CPU CCD1 (Tdie)"]),
-                            d.temperature(&["CCD2 (Tdie)", "CPU CCD2 (Tdie)"]),
-                        ],
+                            d.temperature(&[
+                                "CCD1 (Tdie)",
+                                "CPU CCD1 (Tdie)",
+                                "CCD 1 (Tdie)",
+                                "CPU CCD 1 (Tdie)",
+                            ]),
+                            d.temperature(&[
+                                "CCD2 (Tdie)",
+                                "CPU CCD2 (Tdie)",
+                                "CCD 2 (Tdie)",
+                                "CPU CCD 2 (Tdie)",
+                            ]),
+                        ]
+                        .map(|t| t.filter(|c| *c > 0.)),
+                        iod_hotspot_c: d
+                            .temperature(&[
+                                "CPU IOD Hotspot",
+                                "IOD Hotspot",
+                                "CPU IOD Hotspot (Tdie)",
+                            ])
+                            .filter(|c| *c > 0.),
+                        iod_average_c: d
+                            .temperature(&[
+                                "CPU IOD Average",
+                                "IOD Average",
+                                "CPU IOD Average (Tdie)",
+                            ])
+                            .filter(|c| *c > 0.),
                         package_w: d.watts(true).map(|w| w as f32),
                         cores,
                     };
@@ -334,17 +359,22 @@ pub(super) fn snapshot(devices: &[Device]) -> Snapshot {
             "Storage" if !d.readings.is_empty() => out.disks.push(d.disk()),
             "Motherboard" | "SuperIO" | "EmbeddedController" => {
                 let board = &mut out.board;
+                let cpu = d
+                    .temperature(&["CPU Core", "CPU Socket", "CPU", "CPU Temperature"])
+                    .filter(|c| *c > 0.);
                 let system = d.temperature(&["System", "Motherboard", "System Temperature"]);
                 let vrm = d.temperature(&["VRM MOS", "VR MOS", "CPU VRM", "VRM"]);
                 let chipset = d.temperature(&["Chipset", "PCH", "PCH Temperature"]);
                 if board.name.is_empty()
                     && (system.is_some()
+                        || cpu.is_some()
                         || vrm.is_some()
                         || chipset.is_some()
                         || d.kind == "SuperIO")
                 {
                     board.name = d.name();
                 }
+                board.cpu_c = board.cpu_c.or(cpu);
                 board.system_c = board.system_c.or(system);
                 board.vrm_c = board.vrm_c.or(vrm);
                 board.chipset_c = board.chipset_c.or(chipset);
@@ -380,6 +410,49 @@ pub(super) fn snapshot(devices: &[Device]) -> Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ryzen_dual_ccd_and_mainboard_channels_remain_independent() {
+        let mut devices: Vec<Device> = serde_json::from_str(
+            r#"[
+                {"kind":"SuperIO","name":"Nuvoton NCT6687D-R","readings":[
+                    ["Temperature","CPU Core",52],["Temperature","System",42],
+                    ["Temperature","VRM MOS",37.5],["Temperature","Chipset",40]
+                ]},
+                {"kind":"Cpu","name":"AMD Ryzen 9 9950X","readings":[
+                    ["Load","CPU Total",5],["Power","Package",54.375],
+                    ["Temperature","Core (Tctl/Tdie)",52.75],
+                    ["Temperature","CCD1 (Tdie)",45.75],["Temperature","CCD2 (Tdie)",34.75],
+                    ["Temperature","CCDs Max (Tdie)",45.75],["Temperature","CCDs Average (Tdie)",40.25]
+                ]}
+            ]"#,
+        )
+        .unwrap();
+        let first = snapshot(&devices);
+        assert_eq!(first.cpu.unwrap().temp_c, 52.75);
+        assert_eq!(first.cpu_detail.ccd_c, [Some(45.75), Some(34.75)]);
+        assert!(
+            first.cpu_detail.iod_hotspot_c.is_none() && first.cpu_detail.iod_average_c.is_none()
+        );
+        let b = first.board;
+        assert_eq!(
+            [b.cpu_c, b.system_c, b.vrm_c, b.chipset_c],
+            [Some(52.), Some(42.), Some(37.5), Some(40.)]
+        );
+        let rows = &mut devices[1].readings;
+        rows.retain(|(_, name, _)| !name.starts_with("CCD"));
+        for (name, v) in [
+            ("CPU CCD1 (Tdie)", 40.),
+            ("CPU CCD2 (Tdie)", 0.),
+            ("CPU IOD Hotspot", 48.),
+            ("CPU IOD Average", 42.),
+        ] {
+            rows.push(("Temperature".into(), name.into(), v));
+        }
+        let second = snapshot(&devices).cpu_detail;
+        assert_eq!(second.ccd_c, [Some(40.), None]);
+        assert_eq!(second.iod_hotspot_c, Some(48.));
+        assert_eq!(second.iod_average_c, Some(42.));
+    }
     #[test]
     fn one_adapter_owns_all_gpu_fields_and_preserves_missing_channels() {
         let mut devices: Vec<Device> = serde_json::from_str(r##"[

@@ -16,6 +16,7 @@ pub(in crate::ui) enum Action {
     Assign(Option<usize>),
     Locate(usize),
     ToggleGpu,
+    ToggleLid,
     FlipBoard,
     Body,
 }
@@ -28,8 +29,15 @@ fn hit_at(part: Part, disks: usize, x: i32, y: i32) -> Option<Action> {
         Action::Close
     } else if (X..RIGHT).contains(&x) && (143..177).contains(&y) {
         Action::Tab(twin::DETAILS[((x - X) / TAB) as usize])
-    } else if part == Part::Gpu && (773..RIGHT).contains(&x) && (627..665).contains(&y) {
-        Action::ToggleGpu
+    } else if matches!(part, Part::Cpu | Part::Gpu)
+        && (773..RIGHT).contains(&x)
+        && (627..665).contains(&y)
+    {
+        if part == Part::Cpu {
+            Action::ToggleLid
+        } else {
+            Action::ToggleGpu
+        }
     } else if part == Part::Storage
         && disks > 0
         && (X..RIGHT).contains(&x)
@@ -55,6 +63,12 @@ fn hit_at(part: Part, disks: usize, x: i32, y: i32) -> Option<Action> {
 
 pub(in crate::ui) fn hit(a: &App, x: i32, y: i32) -> Option<Action> {
     let (part, shift) = a.view.inspector_pose()?;
+    if part == Part::Board
+        && !a.view.animating()
+        && let Some(target) = a.view.board_target(x, y)
+    {
+        return Some(Action::Tab(target));
+    }
     if matches!(part, Part::Board | Part::Storage)
         && !a.view.animating()
         && let Some(slot) = a.view.slot_at(x, y)
@@ -81,7 +95,7 @@ pub(in crate::ui) fn hit(a: &App, x: i32, y: i32) -> Option<Action> {
 fn show<T>(v: Option<T>, f: impl FnOnce(T) -> String) -> String {
     v.map_or_else(|| "—".into(), f)
 }
-fn temp(s: &Settings, v: Option<f32>) -> String {
+pub(super) fn temp(s: &Settings, v: Option<f32>) -> String {
     show(v, |c| {
         format!("{:.1} {}", s.unit.convert(c), s.unit.label())
     })
@@ -99,7 +113,70 @@ fn gib(v: Option<f32>) -> String {
     show(v, |n| format!("{n:.1} GiB"))
 }
 
+type Callout<'a> = (&'a str, String, String, Option<f32>);
+
 impl Canvas {
+    pub(super) fn cpu_labels(&self, a: &App, image: &twin::Image) {
+        let s = &a.settings;
+        let snap = &a.status.snapshot;
+        let d = &snap.cpu_detail;
+        let package = snap.cpu.map(|v| v.temp_c);
+        let (iod, name) = if let Some(c) = d.iod_hotspot_c {
+            (Some(c), "热点温度")
+        } else if let Some(c) = d.iod_average_c {
+            (Some(c), "平均温度")
+        } else {
+            (None, "无独立读数")
+        };
+        self.block(36, 80, 518, 30, 6, BACK);
+        self.text(
+            (46, 80, 306, 30),
+            "模型  ·  AMD Ryzen 9 9950X",
+            15,
+            true,
+            TEAL,
+            DT_LEFT,
+        );
+        self.text(
+            (350, 80, 194, 30),
+            "Zen 5    /    16 核 32 线程",
+            13,
+            false,
+            SOFT,
+            DT_RIGHT,
+        );
+        self.callouts(
+            s,
+            image.cpu_pins,
+            [
+                ("CPU 封装", temp(s, package), "整体温度".into(), package),
+                ("I/O 芯片", temp(s, iod), name.into(), iod),
+                ("CCD 1", temp(s, d.ccd_c[0]), "8 核心".into(), d.ccd_c[0]),
+                ("CCD 2", temp(s, d.ccd_c[1]), "8 核心".into(), d.ccd_c[1]),
+            ],
+        );
+        if !a.view.delidded() && image.cpu_pins[0].is_some() {
+            self.text(
+                (56, 586, 480, 32),
+                "集成散热顶盖    /    IHS",
+                15,
+                true,
+                TEAL,
+                DT_CENTER,
+            );
+        }
+        if image.cpu_pins.iter().all(Option::is_none) {
+            self.text(
+                (56, 619, 480, 32),
+                "旋转到正面查看温度标注",
+                14,
+                false,
+                SOFT,
+                DT_CENTER,
+            );
+        }
+    }
+
     pub(super) fn pcb_labels(&self, a: &App, image: &twin::Image) {
         let s = &a.settings;
         let snap = &a.status.snapshot;
@@ -141,8 +218,11 @@ impl Canvas {
                 core,
             ),
         ];
+        self.callouts(s, image.pcb_pins, data);
+    }
+    fn callouts(&self, s: &Settings, pins: [Option<(i32, i32)>; 4], data: [Callout; 4]) {
         for (i, (label, value, extra, celsius)) in data.into_iter().enumerate() {
-            let Some((u, v)) = image.pcb_pins[i] else {
+            let Some((u, v)) = pins[i] else {
                 continue;
             };
             let v = v + twin::TOP;
@@ -152,9 +232,10 @@ impl Canvas {
             } else {
                 (574, 574, 552)
             };
-            let tint = celsius
-                .filter(|_| s.dynamics.thermal)
-                .map_or(ACCENT, twin::thermal_color);
+            let tint = celsius.filter(|_| s.dynamics.thermal).map_or(
+                if value == "—" { 0x93a6a8 } else { ACCENT },
+                twin::thermal_color,
+            );
             let stem = x + 109;
             if (196..570).contains(&v) {
                 self.line((stem, edge), (stem, turn), TEAL);
@@ -166,7 +247,14 @@ impl Canvas {
             self.block(x, y, 218, 66, 9, BACK);
             self.block(x + 14, y + 15, 8, 8, 4, tint);
             self.text((x + 29, y + 5, 174, 27), label, 13, true, SOFT, DT_LEFT);
-            self.text((x + 13, y + 27, 108, 34), &value, 22, true, INK, DT_LEFT);
+            self.text(
+                (x + 13, y + 27, 108, 34),
+                &value,
+                22,
+                true,
+                if value == "—" { DIM } else { INK },
+                DT_LEFT,
+            );
             self.text((x + 111, y + 29, 94, 31), &extra, 13, false, TEAL, DT_RIGHT);
         }
     }
@@ -221,7 +309,10 @@ impl Canvas {
         );
 
         let note = match p {
-            Part::Cpu => self.cpu_detail(a, snap),
+            Part::Cpu => {
+                self.cpu_detail(a, snap);
+                ""
+            }
             Part::Gpu => {
                 self.gpu_detail(a, snap);
                 ""
@@ -232,25 +323,18 @@ impl Canvas {
             _ => return,
         };
         self.block(X, 614, W, 1, 0, RULE);
-        if p == Part::Gpu {
-            let (caption, next) = if a.view.pcb() {
-                ("PCB  ·  元件位置示意", "查看整卡")
+        if matches!(p, Part::Cpu | Part::Gpu) {
+            let (caption, hint, next) = if p == Part::Cpu && a.view.delidded() {
+                ("开盖示意  ·  双 CCD", "每块 CCD 共用一个测温值", "合上顶盖")
+            } else if p == Part::Cpu {
+                ("CPU  ·  顶盖视图", "点击移除顶盖查看裸片", "移除顶盖")
+            } else if a.view.pcb() {
+                ("PCB  ·  元件位置示意", "显存共用一个结温读数", "查看整卡")
             } else {
-                ("整卡  ·  三风扇散热", "拆开查看 PCB")
+                ("整卡  ·  三风扇散热", "0 RPM 表示停转", "拆开查看 PCB")
             };
             self.text((X, 620, 165, 25), caption, 13, true, INK, DT_LEFT);
-            self.text(
-                (X, 644, 165, 24),
-                if a.view.pcb() {
-                    "显存共用一个结温读数"
-                } else {
-                    "0 RPM 表示停转"
-                },
-                12,
-                false,
-                SOFT,
-                DT_LEFT,
-            );
+            self.text((X, 644, 165, 24), hint, 12, false, SOFT, DT_LEFT);
             self.block(773, 627, 142, 38, 8, TEAL);
             self.text((773, 627, 142, 38), next, 14, true, BACK, DT_CENTER);
             return;
@@ -406,7 +490,7 @@ impl Canvas {
         }
     }
 
-    fn cpu_detail(&self, a: &App, snap: &Snapshot) -> &'static str {
+    fn cpu_detail(&self, a: &App, snap: &Snapshot) {
         let d = &snap.cpu_detail;
         let s = &a.settings;
         self.processor(s, snap.cpu, d.package_w);
@@ -434,8 +518,12 @@ impl Canvas {
                 441,
                 W,
                 80,
-                if a.status.active == Some(Source::PawnIo) && !a.admin {
-                    "当前为普通权限。请以管理员身份运行以读取处理器和主板数据。"
+                if a.status.active == Some(Source::DeepCool) {
+                    "原厂服务未提供 CCD 温度和各核心频率。可按 F2 选择 PawnIO，并以管理员身份运行。"
+                } else if !a.admin
+                    && (a.status.active == Some(Source::PawnIo) || s.source == Source::PawnIo)
+                {
+                    "使用 PawnIO 读取 CCD 温度和各核心频率时，请以管理员身份运行。"
                 } else {
                     "当前来源未提供各核心的独立频率。按 F2 查看传感器来源。"
                 },
@@ -473,7 +561,6 @@ impl Canvas {
                 );
             }
         }
-        "最多显示前 16 个核心，色条按本次最高频率缩放。风扇跟随底座选定的接口。"
     }
 
     fn board_detail(&self, a: &App, snap: &Snapshot) -> &'static str {
@@ -491,7 +578,7 @@ impl Canvas {
                 385,
                 W,
                 100,
-                "没有主板风扇读数。使用 PawnIO 读取主板时，请以管理员身份运行。",
+                "没有主板风扇读数。可按 F2 选择 PawnIO，并以管理员身份运行以读取主板温度和转速。",
                 SOFT,
             );
         }
@@ -509,7 +596,11 @@ impl Canvas {
                 DT_RIGHT,
             );
         }
-        "按 F3 绑定机箱风扇"
+        if a.view.board_rear() {
+            "翻到正面查看温度标注"
+        } else {
+            "点击 CPU 查看裸片温度"
+        }
     }
 
     fn memory_detail(&self, a: &App, snap: &Snapshot) -> &'static str {
@@ -657,6 +748,7 @@ mod tests {
             assert_eq!(hit_at(p, 0, 842, 645), Some(Action::FlipBoard));
         }
         assert_eq!(hit_at(Part::Gpu, 2, 842, 645), Some(Action::ToggleGpu));
+        assert_eq!(hit_at(Part::Cpu, 2, 842, 645), Some(Action::ToggleLid));
         for i in 0..5 {
             assert_eq!(
                 hit_at(Part::Storage, 1, X + TAB * i + 9, 350),

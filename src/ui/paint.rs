@@ -215,6 +215,7 @@ impl Canvas {
                 }
                 if a.panel == Panel::Closed && !a.view.animating() {
                     match a.view.selected {
+                        Part::Cpu => self.cpu_labels(a, image),
                         Part::Board | Part::Storage => self.board_labels(a, image),
                         Part::Gpu if a.view.pcb() => self.pcb_labels(a, image),
                         _ => {}
@@ -301,15 +302,21 @@ impl Canvas {
             TEAL,
             DT_LEFT,
         );
-        self.text(
-            (350, 80, 194, 28),
-            "mATX   /   243.84 × 243.84 mm",
-            13,
-            false,
-            SOFT,
-            DT_RIGHT,
-        );
+        let snap = &a.status.snapshot;
+        let board = a.view.selected == Part::Board;
+        let title = if board {
+            format!(
+                "系统温度   {}",
+                inspector::temp(&a.settings, snap.board.system_c)
+            )
+        } else {
+            "mATX   /   243.84 × 243.84 mm".into()
+        };
+        self.text((350, 80, 194, 28), &title, 13, false, SOFT, DT_RIGHT);
         for &(text, x, y) in &image.board_tags {
+            if board && text == "B850" && image.board_pins[2].is_some() {
+                continue;
+            }
             let y = y + twin::TOP;
             if y < 120 {
                 continue;
@@ -353,6 +360,46 @@ impl Canvas {
                     DT_CENTER,
                 );
             }
+        }
+        if board {
+            self.board_temperatures(a, image);
+        }
+    }
+    fn board_temperatures(&self, a: &App, image: &twin::Image) {
+        let snap = &a.status.snapshot;
+        let s = &a.settings;
+        let b = &snap.board;
+        let cpu = match b.cpu_c {
+            Some(value) => ("CPU · 主板", Some(value)),
+            None => ("CPU · 封装", snap.cpu.map(|m| m.temp_c)),
+        };
+        let channels = [
+            cpu,
+            ("供电 MOS", b.vrm_c),
+            ("B850", b.chipset_c),
+            (
+                "内存最高",
+                snap.memory.temps_c.iter().copied().reduce(f32::max),
+            ),
+        ];
+        for ((title, value), pin) in channels.into_iter().zip(image.board_pins) {
+            let Some((x, v)) = pin else { continue };
+            let y = v + twin::TOP;
+            let tint = value
+                .filter(|_| s.dynamics.thermal)
+                .map_or(0x9eb4b7, twin::thermal_color);
+            self.block(x - 49, y - 24, 98, 48, 9, BACK);
+            self.block(x - 48, y - 23, 96, 46, 8, INK);
+            self.block(x - 39, y - 14, 7, 7, 4, tint);
+            self.text((x - 28, y - 21, 73, 21), title, 12, true, 0xc5dbdd, DT_LEFT);
+            self.text(
+                (x - 45, y - 3, 90, 25),
+                &inspector::temp(s, value),
+                17,
+                true,
+                if value.is_some() { BACK } else { 0x9eb4b7 },
+                DT_CENTER,
+            );
         }
     }
     fn labels(&self, a: &App, image: &twin::Image) {
@@ -547,8 +594,15 @@ impl Canvas {
             Part::Gpu if a.view.pcb() => {
                 "拖动旋转 PCB    /    滚轮缩放    /    横线表示暂无读数".into()
             }
-            Part::Cpu | Part::Gpu | Part::GpuPcb => {
-                let m = if p == Part::Cpu { snap.cpu } else { snap.gpu };
+            Part::Cpu if a.view.delidded() => {
+                "拖动旋转裸片    /    滚轮缩放    /    横线表示暂无读数".into()
+            }
+            Part::Cpu | Part::CpuLid | Part::CpuPackage | Part::Gpu | Part::GpuPcb => {
+                let m = if p.selection() == Part::Cpu {
+                    snap.cpu
+                } else {
+                    snap.gpu
+                };
                 m.map(|v| {
                     let mhz = if v.mhz == 0 {
                         "--".into()

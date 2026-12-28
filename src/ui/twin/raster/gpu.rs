@@ -10,7 +10,7 @@ use windows::{
     core::{Error, Result, s},
 };
 
-const PARTS: [Part; 14] = [
+const PARTS: [Part; 16] = [
     Part::Empty,
     Part::Case,
     Part::Board,
@@ -25,6 +25,8 @@ const PARTS: [Part; 14] = [
     Part::Display,
     Part::Storage,
     Part::GpuPcb,
+    Part::CpuPackage,
+    Part::CpuLid,
 ];
 
 fn create<T>(f: impl FnOnce(*mut Option<T>) -> Result<()>) -> Result<T> {
@@ -397,7 +399,7 @@ impl Renderer {
                     proj.eye.0,
                     proj.eye.1,
                     proj.eye.2,
-                    proj.clearance + proj.pcb,
+                    proj.clearance + proj.pcb + proj.package,
                 ],
             ],
             projection: [proj.width, proj.height, proj.scale, DIST],
@@ -530,8 +532,8 @@ mod tests {
     fn vertex_and_shader_layout_match() {
         assert_eq!(size_of::<Vertex>(), 40);
         assert_eq!(ROTORS, 10);
-        assert_eq!(ZONES, 10);
-        assert_eq!(size_of::<Uniforms>(), (21 + 10 * 2 + 10) * 16);
+        assert_eq!(ZONES, 14);
+        assert_eq!(size_of::<Uniforms>(), (23 + 10 * 2 + 14) * 16);
         for (i, part) in PARTS.iter().enumerate() {
             assert_eq!(*part as usize, i);
         }
@@ -552,6 +554,8 @@ mod tests {
             (Angle::Left, false, false, Part::Side),
             (Angle::Orbit, false, true, Part::Empty),
             (Angle::Orbit, false, false, Part::Cpu),
+            (Angle::Orbit, false, true, Part::Cpu),
+            (Angle::Orbit, true, false, Part::Cpu),
             (Angle::Orbit, false, false, Part::Board),
             (Angle::Orbit, false, false, Part::Storage),
             (Angle::Orbit, false, true, Part::Storage),
@@ -563,9 +567,12 @@ mod tests {
                 exploded,
                 ..Default::default()
             };
-            if matches!(part, Part::Board | Part::Storage | Part::Gpu) && !exploded {
+            if matches!(part, Part::Board | Part::Storage | Part::Gpu | Part::Cpu) && !exploded {
                 let mut v = crate::ui::twin::View::default();
                 v.inspect(part, 0, 0);
+                if part == Part::Cpu && quick {
+                    v.toggle_lid();
+                }
                 if part == Part::Gpu && quick {
                     v.toggle_gpu();
                 }
@@ -574,7 +581,7 @@ mod tests {
                 }
                 camera = v.camera;
             }
-            if part == Part::Cpu {
+            if part == Part::Cpu && exploded {
                 camera.pitch = 0.68;
                 camera.emphasis = 0.55;
                 camera.lens = Some(crate::ui::twin::motion::Lens {
@@ -591,7 +598,7 @@ mod tests {
                     phases: [0.28, 1.45, 0., 0.76, 2.8, 0.52, 2., 0.1, 3.1, 0.33],
                     tints: [
                         0xf34b40, 0x00c9a7, 0xffb02e, 0x269cea, 0x00c9a7, 0xffb02e, 0x269cea,
-                        0x00c9a7, 0xffb02e, 0xf34b40,
+                        0x00c9a7, 0xffb02e, 0xf34b40, 0xf34b40, 0xffb02e, 0x269cea, 0x00c9a7,
                     ]
                     .map(Some),
                 }
@@ -603,6 +610,14 @@ mod tests {
                 assert_eq!(gpu.pcb_pins, cpu.pcb_pins);
             }
             assert_eq!(gpu.board_tags, cpu.board_tags);
+            assert_eq!(gpu.board_pins, cpu.board_pins);
+            assert_eq!(gpu.cpu_pins, cpu.cpu_pins);
+            if part == Part::Cpu && !exploded {
+                assert_eq!(
+                    gpu.cpu_pins.iter().flatten().count(),
+                    if quick { 1 } else { 4 }
+                );
+            }
             if part == Part::Storage {
                 assert_eq!(gpu.board_tags.len(), if quick { 1 } else { 5 });
             }

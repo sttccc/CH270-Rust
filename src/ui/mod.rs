@@ -662,10 +662,12 @@ fn sync_scene(hwnd: HWND) {
     let visible = unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 };
     let changed = change_app(|a| {
         let was_moving = a.view.spinning();
-        // Isolating the PCB hides every rotor. Avoid redrawing an idle board.
+        // Isolated boards and the CPU package have no visible rotors.
         let fans_visible = a.panel != Panel::Closed
-            || !(matches!(a.view.selected, twin::Part::Board | twin::Part::Storage)
-                || a.view.pcb());
+            || !(matches!(
+                a.view.selected,
+                twin::Part::Board | twin::Part::Storage | twin::Part::Cpu
+            ) || a.view.pcb());
         a.view
             .synchronize(&a.settings, &a.status.snapshot, visible && fans_visible);
         a.worker.watch_storage(
@@ -839,6 +841,7 @@ fn inspect_action(hwnd: HWND, action: Action) {
             a.follow_disk();
         }
         Action::ToggleGpu => a.view.toggle_gpu(),
+        Action::ToggleLid => a.view.toggle_lid(),
         Action::Locate(index) => {
             a.disk_index = index;
             if a.view.selected != twin::Part::Storage {

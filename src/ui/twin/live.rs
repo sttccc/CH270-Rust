@@ -35,6 +35,15 @@ impl State {
         let opts = &settings.dynamics;
         for (zone, temp) in [
             (Zone::Cpu, snap.cpu.map(|m| m.temp_c)),
+            (Zone::Ccd1, snap.cpu_detail.ccd_c[0]),
+            (Zone::Ccd2, snap.cpu_detail.ccd_c[1]),
+            (
+                Zone::Iod,
+                snap.cpu_detail
+                    .iod_hotspot_c
+                    .or(snap.cpu_detail.iod_average_c),
+            ),
+            (Zone::Socket, snap.board.cpu_c),
             (Zone::Gpu, snap.gpu.map(|m| m.temp_c)),
             (Zone::Vram, snap.gpu.and(snap.gpu_detail.vram_c)),
             (Zone::Vrm, snap.board.vrm_c),
@@ -149,6 +158,44 @@ mod tests {
     use super::*;
     use ch270::model::Metrics;
     use std::time::Duration;
+
+    #[test]
+    fn cpu_temperatures_do_not_substitute_for_missing_dies_or_the_socket() {
+        let mut state = State::default();
+        let mut snap = Snapshot {
+            cpu: Some(Metrics {
+                temp_c: 62.,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        snap.board.cpu_c = Some(48.);
+        snap.cpu_detail.ccd_c = [Some(50.), Some(37.)];
+        let mut settings = Settings::default();
+        state.sync(&settings, &snap, false);
+        for (zone, c) in [
+            (Zone::Cpu, 62.),
+            (Zone::Socket, 48.),
+            (Zone::Ccd1, 50.),
+            (Zone::Ccd2, 37.),
+        ] {
+            assert_eq!(state.frame.tints[zone as usize], Some(thermal_color(c)));
+        }
+        assert_eq!(state.frame.tints[Zone::Iod as usize], None);
+        snap.cpu_detail.iod_hotspot_c = Some(52.);
+        snap.cpu_detail.ccd_c[1] = None;
+        snap.board.cpu_c = None;
+        state.sync(&settings, &snap, false);
+        assert_eq!(
+            state.frame.tints[Zone::Iod as usize],
+            Some(thermal_color(52.))
+        );
+        assert_eq!(state.frame.tints[Zone::Ccd2 as usize], None);
+        assert_eq!(state.frame.tints[Zone::Socket as usize], None);
+        settings.dynamics.thermal = false;
+        state.sync(&settings, &snap, false);
+        assert_eq!(state.frame.tints, [None; ZONES]);
+    }
 
     #[test]
     fn speed_follows_only_the_bound_sensor_and_survives_neither_loss_nor_suspend() {
