@@ -47,12 +47,24 @@ jobs:
         run: |
           $version = (Get-Content -LiteralPath Cargo.toml | Select-String '^version = "(.+)"$').Matches[0].Groups[1].Value
           $name = "CH270-Rust-v$version-Windows-x64"
-          $hash = (Get-FileHash -LiteralPath "$name.zip" -Algorithm SHA256).Hash
-          if ((Get-Content -LiteralPath "$name.zip.sha256") -ne "$hash  $name.zip") { throw 'Checksum mismatch' }
+          $zip = Join-Path dist/packages "$name.zip"
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+          if ((Get-Content -LiteralPath "$zip.sha256") -ne "$hash  $name.zip") { throw 'Checksum mismatch' }
           $out = Join-Path $env:RUNNER_TEMP 'ch270-package'
-          Expand-Archive -LiteralPath "$name.zip" -DestinationPath $out
+          Expand-Archive -LiteralPath $zip -DestinationPath $out
           $root = Join-Path $out $name
-          $files = @('ch270.exe', 'ch270.exe.sha256', 'docs/CH270.glb', 'docs/CH270.png', 'docs/CH270-tour.webp', 'docs/CH270-settings.png','docs/CH270-general.png','docs/CH270-sources.png','docs/CH270-points.png','docs/CH270-view.png', 'docs/CH270-dynamics.png', 'docs/CH270-gpu.png', 'docs/CH270-pcb.png', 'docs/CH270-cpu.png', 'docs/CH270-lid.png', 'docs/CH270-intake.png', 'docs/CH270-fans.png', 'docs/CH270-side-120.png', 'docs/CH270-side-140.png', 'docs/CH270-board.png', 'docs/CH270-board-rear.png', '使用说明.txt', 'LICENSE', 'licenses/Sources.txt')
+          $files = @(
+            'ch270.exe', 'ch270.exe.sha256', 'README.md', '使用说明.txt', 'LICENSE', 'licenses/Sources.txt',
+            'CHANGELOG.md', 'ROADMAP.md', 'docs/architecture/架构说明.md', 'docs/protocol/底座通信.md',
+            'docs/development/工作区.md', 'docs/CH270.glb', 'docs/images/CH270.png', 'docs/images/CH270-tour.webp',
+            'docs/images/CH270-settings.png', 'docs/images/CH270-general.png', 'docs/images/CH270-sources.png',
+            'docs/images/CH270-points.png', 'docs/images/CH270-view.png', 'docs/images/CH270-dynamics.png',
+            'docs/images/CH270-gpu.png', 'docs/images/CH270-pcb.png', 'docs/images/CH270-cpu.png',
+            'docs/images/CH270-lid.png', 'docs/images/CH270-intake.png', 'docs/images/CH270-fans.png',
+            'docs/images/CH270-side-120.png', 'docs/images/CH270-side-140.png', 'docs/images/CH270-board.png',
+            'docs/images/CH270-board-rear.png', 'docs/images/CH270-exploded.png', 'docs/images/CH270-top.png',
+            'docs/images/CH270-left.png'
+          )
           foreach ($file in $files) {
             if (!(Test-Path -LiteralPath (Join-Path $root $file) -PathType Leaf)) { throw "Missing $file" }
           }
@@ -79,8 +91,8 @@ jobs:
         with:
           name: ${{ steps.package.outputs.artifact }}
           path: |
-            CH270-Rust-v*-Windows-x64.zip
-            CH270-Rust-v*-Windows-x64.zip.sha256
+            dist/packages/${{ steps.package.outputs.artifact }}.zip
+            dist/packages/${{ steps.package.outputs.artifact }}.zip.sha256
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
