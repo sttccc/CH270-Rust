@@ -270,10 +270,30 @@ impl Device {
     }
 }
 
-pub(in crate::ui::twin) struct Renderer {
-    device: ID3D11Device,
-    context: ID3D11DeviceContext,
-    layout: ID3D11InputLayout,
+fn buffer(
+    device: &ID3D11Device,
+    bytes: usize,
+    bind: D3D11_BIND_FLAG,
+    initial: Option<D3D11_SUBRESOURCE_DATA>,
+) -> Result<ID3D11Buffer> {
+    unsafe {
+        let desc = D3D11_BUFFER_DESC {
+            ByteWidth: bytes as u32,
+            BindFlags: bind.0 as u32,
+            Usage: if initial.is_some() {
+                D3D11_USAGE_IMMUTABLE
+            } else {
+                D3D11_USAGE_DEFAULT
+            },
+            ..Default::default()
+        };
+        create(|o| device.CreateBuffer(&desc, initial.as_ref().map(std::ptr::from_ref), Some(o)))
+    }
+}
+
+// View changes can replace just the mesh, keeping the D3D pipeline,
+// lighting atlas, staging textures and supersampling targets alive.
+struct Geometry {
     vertices: ID3D11Buffer,
     indices: ID3D11Buffer,
     opaque: u32,
@@ -281,46 +301,9 @@ pub(in crate::ui::twin) struct Renderer {
     sweeps: Vec<Sweep>,
     fan_layout: ch270::model::FanLayout,
     glass: Vec<(u32, [V; 3], Part)>,
-    uniforms: ID3D11Buffer,
-    geometry: ID3D11VertexShader,
-    screen: ID3D11VertexShader,
-    studio: ID3D11PixelShader,
-    surface: ID3D11PixelShader,
-    resolve: ID3D11PixelShader,
-    blend: ID3D11BlendState,
-    write: ID3D11DepthStencilState,
-    test: ID3D11DepthStencilState,
-    targets: Option<Targets>,
 }
-
-impl Drop for Renderer {
-    fn drop(&mut self) {
-        // The immediate context holds references to bound buffers and
-        // shaders. Release these even when rendering stops for the tray.
-        unsafe {
-            self.context.ClearState();
-            self.context.Flush();
-        }
-    }
-}
-
-impl Renderer {
-    pub(in crate::ui::twin) fn adapter_name(&self) -> Result<String> {
-        use windows::{Win32::Graphics::Dxgi::IDXGIDevice, core::Interface};
-        let name = unsafe {
-            self.device
-                .cast::<IDXGIDevice>()?
-                .GetAdapter()?
-                .GetDesc()?
-                .Description
-        };
-        let end = name.iter().position(|&ch| ch == 0).unwrap_or(name.len());
-        Ok(String::from_utf16_lossy(&name[..end]))
-    }
-
-    pub(in crate::ui::twin) fn new(adapter: &Device, scene: &Mesh) -> Result<Self> {
-        let device = adapter.0.clone();
-        let context = unsafe { device.GetImmediateContext()? };
+impl Geometry {
+    fn new(device: &ID3D11Device, scene: &Mesh) -> Result<Self> {
         let mut data = Vec::with_capacity(scene.faces.len() * 3);
         let mut glass = Vec::new();
         let mut opaque = 0;
@@ -361,23 +344,8 @@ impl Renderer {
                 }
             }
         }
-        let buffer =
-            |bytes: usize, bind: D3D11_BIND_FLAG, initial: Option<D3D11_SUBRESOURCE_DATA>| unsafe {
-                let desc = D3D11_BUFFER_DESC {
-                    ByteWidth: bytes as u32,
-                    BindFlags: bind.0 as u32,
-                    Usage: if initial.is_some() {
-                        D3D11_USAGE_IMMUTABLE
-                    } else {
-                        D3D11_USAGE_DEFAULT
-                    },
-                    ..Default::default()
-                };
-                create(|o| {
-                    device.CreateBuffer(&desc, initial.as_ref().map(std::ptr::from_ref), Some(o))
-                })
-            };
         let vertices = buffer(
+            device,
             size_of_val(data.as_slice()),
             D3D11_BIND_VERTEX_BUFFER,
             Some(D3D11_SUBRESOURCE_DATA {
@@ -386,11 +354,76 @@ impl Renderer {
             }),
         )?;
         let indices = buffer(
+            device,
             glass.len().max(1) * size_of::<[u32; 3]>(),
             D3D11_BIND_INDEX_BUFFER,
             None,
         )?;
-        let uniforms = buffer(size_of::<Uniforms>(), D3D11_BIND_CONSTANT_BUFFER, None)?;
+
+        Ok(Self {
+            vertices,
+            indices,
+            opaque,
+            rotors: scene.rotors.clone(),
+            sweeps: Sweep::collect(scene),
+            fan_layout: scene.layout,
+            glass,
+        })
+    }
+}
+
+pub(in crate::ui::twin) struct Renderer {
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    layout: ID3D11InputLayout,
+    scene: Geometry,
+    uniforms: ID3D11Buffer,
+    geometry: ID3D11VertexShader,
+    screen: ID3D11VertexShader,
+    studio: ID3D11PixelShader,
+    surface: ID3D11PixelShader,
+    resolve: ID3D11PixelShader,
+    blend: ID3D11BlendState,
+    write: ID3D11DepthStencilState,
+    test: ID3D11DepthStencilState,
+    targets: Option<Targets>,
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        // The immediate context holds references to bound buffers and
+        // shaders. Release these even when rendering stops for the tray.
+        unsafe {
+            self.context.ClearState();
+            self.context.Flush();
+        }
+    }
+}
+
+impl Renderer {
+    pub(in crate::ui::twin) fn adapter_name(&self) -> Result<String> {
+        use windows::{Win32::Graphics::Dxgi::IDXGIDevice, core::Interface};
+        let name = unsafe {
+            self.device
+                .cast::<IDXGIDevice>()?
+                .GetAdapter()?
+                .GetDesc()?
+                .Description
+        };
+        let end = name.iter().position(|&ch| ch == 0).unwrap_or(name.len());
+        Ok(String::from_utf16_lossy(&name[..end]))
+    }
+
+    pub(in crate::ui::twin) fn new(adapter: &Device, scene: &Mesh) -> Result<Self> {
+        let device = adapter.0.clone();
+        let context = unsafe { device.GetImmediateContext()? };
+        let scene = Geometry::new(&device, scene)?;
+        let uniforms = buffer(
+            &device,
+            size_of::<Uniforms>(),
+            D3D11_BIND_CONSTANT_BUFFER,
+            None,
+        )?;
         let attr = |semantic, format, offset| D3D11_INPUT_ELEMENT_DESC {
             SemanticName: semantic,
             Format: format,
@@ -488,13 +521,7 @@ impl Renderer {
                 blend: create(|o| device.CreateBlendState(&blending, Some(o)))?,
                 write: depth(D3D11_DEPTH_WRITE_MASK_ALL)?,
                 test: depth(D3D11_DEPTH_WRITE_MASK_ZERO)?,
-                vertices,
-                indices,
-                opaque,
-                rotors: scene.rotors.clone(),
-                sweeps: Sweep::collect(scene),
-                fan_layout: scene.layout,
-                glass,
+                scene,
                 uniforms,
                 device,
                 context,
@@ -503,8 +530,14 @@ impl Renderer {
         }
     }
 
+    pub(in crate::ui::twin) fn replace_scene(&mut self, scene: &Mesh) -> Result<()> {
+        self.scene = Geometry::new(&self.device, scene)?;
+        Ok(())
+    }
+
     fn glass_order(&self, proj: &Projection) -> Vec<[u32; 3]> {
         let mut order: Vec<_> = self
+            .scene
             .glass
             .iter()
             .map(|&(i, vertices, part)| {
@@ -581,7 +614,7 @@ impl Renderer {
         let proj = Projection::new(cam, w, h);
         let full = Rect::full(width, height);
         let dirty = if !resized && (image.width, image.height) == (width, height) {
-            Sweep::changed(&self.sweeps, last, key, &proj, ss)
+            Sweep::changed(&self.scene.sweeps, last, key, &proj, ss)
         } else {
             full
         };
@@ -626,7 +659,7 @@ impl Renderer {
                 let V(x, y, z) = proj.offset(p);
                 [x, y, z, proj.hidden(p) as u8 as f32]
             }),
-            spins: frame.spins(&self.rotors),
+            spins: frame.spins(&self.scene.rotors),
             tints: frame.tints.map(|t| {
                 t.map_or([0.; 4], |rgb| {
                     [
@@ -673,17 +706,17 @@ impl Renderer {
             ctx.IASetVertexBuffers(
                 0,
                 1,
-                Some(&Some(self.vertices.clone())),
+                Some(&Some(self.scene.vertices.clone())),
                 Some(&(size_of::<Vertex>() as u32)),
                 Some(&0),
             );
             ctx.VSSetShader(&self.geometry, None);
             ctx.PSSetShader(&self.surface, None);
-            ctx.Draw(self.opaque, 0);
+            ctx.Draw(self.scene.opaque, 0);
 
             if !indices.is_empty() {
-                ctx.UpdateSubresource(&self.indices, 0, None, indices.as_ptr().cast(), 0, 0);
-                ctx.IASetIndexBuffer(&self.indices, DXGI_FORMAT_R32_UINT, 0);
+                ctx.UpdateSubresource(&self.scene.indices, 0, None, indices.as_ptr().cast(), 0, 0);
+                ctx.IASetIndexBuffer(&self.scene.indices, DXGI_FORMAT_R32_UINT, 0);
                 ctx.OMSetDepthStencilState(&self.test, 0);
                 ctx.OMSetBlendState(&self.blend, None, u32::MAX);
                 ctx.DrawIndexed(indices.len() as u32 * 3, 0, 0);
@@ -758,7 +791,7 @@ impl Renderer {
                 }
             }
             if rebuild {
-                let mut out = prepare(std::mem::take(image), key, self.fan_layout);
+                let mut out = prepare(std::mem::take(image), key, self.scene.fan_layout);
                 let shift = proj.offset(Part::Display);
                 let plane = 111.8 + shift.2;
                 let denom = proj.eye.2 * DIST - proj.perspective * plane;
@@ -893,6 +926,46 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a D3D11 adapter, no sensors or HID"]
+    fn detail_changes_keep_targets_and_refresh_hits_and_readings() {
+        use crate::ui::twin::View;
+        let mut view = View::new(true);
+        let draw = |view: &View| {
+            view.draw(960, 632, None, Some([44, 36, 2, 1105]), |_| {});
+            let cache = view.cache.borrow();
+            assert!(cache.mesh.is_none());
+            let gpu = cache.renderer.as_ref().unwrap();
+            (
+                gpu.targets.as_ref().unwrap().staging.clone(),
+                gpu.scene.vertices.clone(),
+            )
+        };
+        let (target, original) = draw(&view);
+        let before = view.cache.borrow().image.pixels.clone();
+        for part in [Part::Cpu, Part::Gpu, Part::Board, Part::Bottom, Part::Psu] {
+            view.inspect(part, 0, 0);
+            let (current, buffer) = draw(&view);
+            assert_eq!(target, current);
+            assert_ne!(buffer, original);
+            view.zoom(120, 400, 200);
+            assert_eq!(draw(&view).1, buffer);
+            let cache = view.cache.borrow();
+            match part {
+                Part::Cpu => assert!(cache.image.cpu_pins.iter().all(Option::is_some)),
+                Part::Gpu => assert!(cache.image.pcb_pins.iter().all(Option::is_some)),
+                Part::Board => assert_eq!(cache.image.board_tags.len(), 5),
+                _ => assert!(cache.image.ids.contains(&part)),
+            }
+        }
+        view.reset();
+        assert_eq!(draw(&view).0, target);
+        let cache = view.cache.borrow();
+        assert_eq!(cache.image.pixels, before);
+        assert!(!cache.image.spots.is_empty());
+        assert_eq!(cache.image.pick(430, 537, false), Part::Display);
+    }
+
+    #[test]
     fn vertex_and_shader_layout_match() {
         assert_eq!(size_of::<Vertex>(), 40);
         assert_eq!(ROTORS, 11);
@@ -1007,7 +1080,7 @@ mod tests {
                     if width == 1200 && i == 0 && quality == Quality::Balanced {
                         let ss = renderer.targets.as_ref().unwrap().ss;
                         let proj = Projection::new(camera, width * ss, height * ss);
-                        let r = Sweep::changed(&renderer.sweeps, Some(last), key, &proj, ss);
+                        let r = Sweep::changed(&renderer.scene.sweeps, Some(last), key, &proj, ss);
                         area = (r.x1 - r.x0) * (r.y1 - r.y0);
                         assert!(area > 0 && area < width * height / 4);
                     }

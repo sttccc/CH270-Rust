@@ -140,7 +140,10 @@ fn fixed_scene() {
 
     if let Some(dir) = std::env::var_os("CH270_STUDIO_DIR") {
         let dir = Path::new(&dir);
-        for name in ["case", "oblique", "pcb"] {
+        for name in [
+            "case", "oblique", "pcb", "cpu", "board", "psu", "intake", "cooler", "zoom",
+        ] {
+            view.reset();
             match name {
                 "oblique" => {
                     view.camera = Camera {
@@ -150,6 +153,12 @@ fn fixed_scene() {
                     }
                 }
                 "pcb" => view.inspect(Part::Gpu, 0, 0),
+                "cpu" => view.inspect(Part::Cpu, 0, 0),
+                "board" => view.inspect(Part::Board, 0, 0),
+                "psu" => view.inspect(Part::Psu, 0, 0),
+                "intake" => view.inspect(Part::Bottom, 0, 0),
+                "cooler" => view.inspect(Part::Fan, 0, 0),
+                "zoom" => view.zoom(720, 505, 287),
                 _ => {}
             }
             view.draw(W, H, None, led, |img| {

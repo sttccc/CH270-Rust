@@ -1,14 +1,71 @@
-use super::{DARK, Drive, EDGE, FanLayout, FanSlot, MINT, Mesh, Part, SILVER, TAU, V, WHITE, X, Y};
+use super::{
+    DARK, Detail, Drive, EDGE, FanLayout, FanSlot, MINT, Mesh, Part, SILVER, TAU, V, WHITE, X, Y,
+};
 
 impl Mesh {
     // +Z in the editor always points into the case. The actual assembly uses
     // a different pair of in-plane axes at the top, side and bottom.
     pub fn fan_preview(layout: FanLayout, slot: FanSlot) -> Self {
-        let mut mesh = Self::for_layout(layout, true);
+        Self::fan_preview_detail(layout, slot, Detail::Overview)
+    }
+
+    pub fn fan_preview_detail(layout: FanLayout, slot: FanSlot, detail: Detail) -> Self {
+        let mut mesh = Self::for_layout(layout, true, detail);
         if layout.installed(slot) {
             mesh.case_fan(slot, V::default(), X, Y);
         }
         mesh
+    }
+
+    // Join the square frame to a chamfered rubber pad and a real through
+    // bore. The outer loop shares the frame's seven corner vertices and
+    // nine intake vertices. It is intentionally denser on the intake side.
+    fn fan_mount(&mut self, rim: [V; 16], bolt: V, u: V, n: V, h: f32) {
+        let v = n.cross(u);
+        let pad: [V; 16] = std::array::from_fn(|i| {
+            let adjacent = rim[(i + 15) % 16] + rim[(i + 1) % 16];
+            (rim[i] * 0.6 + adjacent * 0.2 - bolt) * 0.72
+        });
+        // Follow the rim's spacing around the bolt without pinching the
+        // oblique shoulder where it meets either flat edge of the frame.
+        let bore = [
+            -47_f32, -16., 13., 45., 77., 106., 137., 157., 174., 191., 208., 225., 242., 259.,
+            276., 293.,
+        ]
+        .map(|degrees| {
+            let (s, c) = degrees.to_radians().sin_cos();
+            u * c + v * s
+        });
+        for i in 0..16 {
+            let j = (i + 1) % 16;
+            for side in [-1., 1.] {
+                let section = |k: usize| {
+                    let face = bolt + n * (side * h);
+                    let lip = n * (side * (h - 0.6));
+                    [
+                        rim[k] + lip,
+                        bolt + pad[k] + lip,
+                        face + pad[k] * 0.92,
+                        face + bore[k] * 3.05,
+                        face + bore[k] * 2.25 - n * (side * 0.85),
+                    ]
+                };
+                let (a, b) = if side > 0. {
+                    (section(i), section(j))
+                } else {
+                    (section(j), section(i))
+                };
+                for (k, color) in [WHITE, 0x607383, 0xa2b6c1, 0x91a7bd]
+                    .into_iter()
+                    .enumerate()
+                {
+                    self.quad(color, a[k], b[k], b[k + 1], a[k + 1]);
+                }
+            }
+            let wall = n * (h - 0.85);
+            let (a, b) = (bolt + bore[i] * 2.25, bolt + bore[j] * 2.25);
+            self.quad(DARK, a + wall, b + wall, b - wall, a - wall);
+        }
     }
 
     pub(super) fn case_fan(&mut self, slot: FanSlot, center: V, u: V, v: V) {
@@ -41,6 +98,7 @@ impl Mesh {
         drive: Drive,
     ) {
         let reverse = matches!(drive, Drive::Header(i) if self.layout.positions[i].reverse_blade);
+        let detail = self.detailed(self.part);
         let n = u.cross(v); // open face
         let r = size * 0.5;
         let h = thickness * 0.5;
@@ -113,13 +171,15 @@ impl Mesh {
                 }
                 // Mid-span sectors are triangles. The second triangle only
                 // exists where the square perimeter advances to the next vertex.
-                self.quad(
-                    WHITE,
-                    at(b * 0.949, lip),
-                    at(a * 0.949, lip),
-                    at(s * 0.986, lip),
-                    at(t * 0.986, lip),
-                );
+                if !detail || !(6..14).contains(&(i % 20)) {
+                    self.quad(
+                        WHITE,
+                        at(b * 0.949, lip),
+                        at(a * 0.949, lip),
+                        at(s * 0.986, lip),
+                        at(t * 0.986, lip),
+                    );
+                }
                 let normal = |dir: V| (n * (0.031 * r) - dir * (1.3 * side)).unit();
                 let (na, nb) = (normal(a), normal(b));
                 self.smooth_quad(
@@ -137,6 +197,7 @@ impl Mesh {
 
         // A smaller radius permits coarser tessellation with the same sub-mm
         // silhouette error. Smooth the motor barrel and bevel independently.
+        let cap_height = if detail { h * 0.89 } else { h * 0.83 };
         for i in (0..STEPS).step_by(2) {
             let (a, b) = (circle[i], circle[(i + 2) % STEPS]);
             self.smooth_quad(
@@ -174,12 +235,28 @@ impl Mesh {
                 } else {
                     0.254
                 };
-                let p = at(V::default(), cap);
+                let top = side * cap_height;
+                let radius = if detail {
+                    // A turned metal shoulder surrounds the rotating enamel
+                    // insert. The label side has a broader, matte bearing cap.
+                    let next = if side > 0. { 0.19 } else { 0.209 };
+                    self.quad(
+                        if side > 0. { 0xb6c7ce } else { 0x637989 },
+                        at(a * radius, cap),
+                        at(b * radius, cap),
+                        at(b * next, top),
+                        at(a * next, top),
+                    );
+                    next
+                } else {
+                    radius
+                };
+                let p = at(V::default(), top);
                 self.quad(
                     if side > 0. { WHITE } else { DARK },
                     p,
-                    at(a * radius, cap),
-                    at(b * radius, cap),
+                    at(a * radius, top),
+                    at(b * radius, top),
                     p,
                 );
             }
@@ -188,7 +265,7 @@ impl Mesh {
         for i in -1..=1 {
             self.plane(
                 if i == 1 { MINT } else { SILVER },
-                center - n * (h * 0.83 + 0.06) + v * (i as f32 * r * 0.055),
+                center - n * (cap_height + 0.06) + v * (i as f32 * r * 0.055),
                 u * r * 0.107,
                 v * r * 0.012,
             );
@@ -198,24 +275,40 @@ impl Mesh {
             120 => 52.5,
             _ => r * 0.86,
         };
-        for x in [-1., 1.] {
-            for y in [-1., 1.] {
-                let pad = center + (u * x + v * y) * bolt;
-                for side in [-1., 1.] {
-                    let p = pad + n * side * (h - 0.49);
-                    let radius = (r - bolt - 0.9).min(5.4);
-                    for j in 0..12 {
-                        let (a, b) = (ray(TAU * j as f32 / 12.), ray(TAU * (j + 1) as f32 / 12.));
-                        self.quad(
-                            EDGE,
-                            p + a * radius,
-                            p + b * radius,
-                            p + b * 2.65,
-                            p + a * 2.65,
-                        );
-                        self.quad(DARK, p, p + a * 2.65, p + b * 2.65, p);
+        if detail {
+            for q in (0..STEPS).step_by(20) {
+                let start = circle[q];
+                let pad = center + (start + circle[(q + 20) % STEPS]) * bolt;
+                let rim = std::array::from_fn(|i| {
+                    if i < 7 {
+                        at(edge(q + [6, 8, 9, 10, 11, 12, 14][i]) * 0.986, 0.)
+                    } else {
+                        at(circle[q + 21 - i] * 0.949, 0.)
                     }
-                    self.plane(SILVER, p + n * (0.49 * side), u * 1.5, v * 0.34);
+                });
+                self.fan_mount(rim, pad, start, n, h);
+            }
+        } else {
+            for x in [-1., 1.] {
+                for y in [-1., 1.] {
+                    let pad = center + (u * x + v * y) * bolt;
+                    for side in [-1., 1.] {
+                        let p = pad + n * side * (h - 0.49);
+                        let radius = (r - bolt - 0.9).min(5.4);
+                        for j in 0..12 {
+                            let (a, b) =
+                                (ray(TAU * j as f32 / 12.), ray(TAU * (j + 1) as f32 / 12.));
+                            self.quad(
+                                EDGE,
+                                p + a * radius,
+                                p + b * radius,
+                                p + b * 2.65,
+                                p + a * 2.65,
+                            );
+                            self.quad(DARK, p, p + a * 2.65, p + b * 2.65, p);
+                        }
+                        self.plane(SILVER, p + n * (0.49 * side), u * 1.5, v * 0.34);
+                    }
                 }
             }
         }
@@ -252,17 +345,20 @@ impl Mesh {
         // Moulded plastic from root to tip. Let the curvature supply the
         // highlight instead of painting bright bands across each blade.
         const BLADE: u32 = 0xb8d0df;
+        let chords = if detail { 5 } else { 4 };
         for i in 0..9 {
             let phase = seed + TAU * i as f32 / 9.;
             const SPANS: usize = 8;
-            let grid: [[(V, V); 5]; SPANS + 1] = std::array::from_fn(|j| {
+            let mut grid = [[(V::default(), V::default()); 6]; SPANS + 1];
+            for (j, row) in grid.iter_mut().enumerate() {
                 let f = j as f32 / SPANS as f32;
                 let t = f * (1.32 - 0.32 * f);
                 let width = 0.41 + 0.17 * t;
                 let pitch = 1.07 - 0.33 * t;
                 let sweep = hand * (0.46 * t * t - 0.06 * t);
                 // Equal chord steps reduce the longest facet around the tip.
-                [-0.5, -0.25, 0., 0.25, 0.5].map(|k| {
+                for (step, vertex) in row[..=chords].iter_mut().enumerate() {
+                    let k = step as f32 / chords as f32 - 0.5;
                     let radius = r * (0.284 + 0.618 * t - 0.072 * k * k * t.powi(5));
                     let radial = ray(phase + sweep - k * width);
                     let tangent = n.cross(radial);
@@ -273,11 +369,11 @@ impl Mesh {
                     let dk = radial * (-0.144 * r * k * t.powi(5))
                         - tangent * (radius * width)
                         - n * (hand * h * (pitch + 0.84 * k));
-                    (center + radial * radius + n * height, dt.cross(dk).unit())
-                })
-            });
+                    *vertex = (center + radial * radius + n * height, dt.cross(dk).unit());
+                }
+            }
             for rows in grid.windows(2) {
-                for (a, b) in rows[0].windows(2).zip(rows[1].windows(2)) {
+                for (a, b) in rows[0][..=chords].windows(2).zip(rows[1].windows(2)) {
                     self.smooth_quad(BLADE, [a[0], b[0], b[1], a[1]]);
                 }
             }
@@ -297,11 +393,11 @@ impl Mesh {
                 }
             };
             rim(&grid.map(|row| row[0].0));
-            rim(&grid[SPANS].map(|p| p.0));
+            rim(&grid[SPANS].map(|p| p.0)[..=chords]);
         }
         // The enamel on the front cap turns with the impeller. The surface
         // underneath is rotationally symmetric and stays in the static layer.
-        let front = center + n * (h * 0.83 + 0.06);
+        let front = center + n * (cap_height + 0.06);
         for d in [-1., 1.] {
             self.plane(
                 if reverse { 0x5678b5 } else { 0x008d82 },
@@ -376,23 +472,67 @@ mod tests {
                     let spec = &mut layout.positions[slot as usize];
                     spec.flipped = flipped;
                     spec.reverse_blade = reverse_blade;
-                    let mesh = Mesh::fan_preview(layout, slot);
-                    let r = f32::from(layout.diameter(slot)) / 2.;
-                    let mut mark = false;
-                    let mut tip = 0_f32;
-                    for f in &mesh.faces {
-                        for (p, n) in f.vertices.into_iter().zip(mesh.normals(f)) {
-                            assert!(n.dot(f.normal) > 0.75, "{n:?} {:?}", f.normal);
-                            assert!((n.dot(n) - 1.).abs() < 1e-4);
-                            assert!(p.0.abs().max(p.1.abs()) <= r + 1e-4 && p.2.abs() <= 12.501);
-                            if f.rotor.is_some() {
-                                let radial = p.0.hypot(p.1);
-                                mark |= radial < 0.2 * r;
-                                tip = tip.max(radial);
+                    for detail in [Detail::Overview, Detail::Full] {
+                        let mesh = Mesh::fan_preview_detail(layout, slot, detail);
+                        let r = f32::from(layout.diameter(slot)) / 2.;
+                        let mut mark = false;
+                        let mut tip = 0_f32;
+                        for f in &mesh.faces {
+                            for (p, n) in f.vertices.into_iter().zip(mesh.normals(f)) {
+                                assert!(n.dot(f.normal) > 0.75, "{n:?} {:?}", f.normal);
+                                assert!((n.dot(n) - 1.).abs() < 1e-4);
+                                assert!(
+                                    p.0.abs().max(p.1.abs()) <= r + 1e-4 && p.2.abs() <= 12.501
+                                );
+                                if f.rotor.is_some() {
+                                    let radial = p.0.hypot(p.1);
+                                    mark |= radial < 0.2 * r;
+                                    tip = tip.max(radial);
+                                }
                             }
                         }
+                        assert!(mark && (0.90 * r..0.918 * r - 0.8).contains(&tip));
                     }
-                    assert!(mark && (0.90 * r..0.918 * r - 0.8).contains(&tip));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn focused_frames_leave_four_bores_open_without_changing_the_drive() {
+        let slot = FanSlot::SideUpper;
+        for (side, bolt) in [(SideSize::Mm120, 52.5), (SideSize::Mm140, 62.25)] {
+            let layout = FanLayout {
+                side,
+                ..Default::default()
+            };
+            let base = Mesh::fan_preview(layout, slot);
+            let near = Mesh::fan_preview_detail(layout, slot, Detail::Focus(Part::Side));
+            let extra = near.faces.len() - base.faces.len();
+            println!(
+                "Fan {} mm, +{extra} triangles, {} smooth",
+                layout.diameter(slot),
+                near.vertex_normals.len()
+            );
+            assert!((1..=1200).contains(&extra));
+            assert_eq!(near.rotors.len(), 1);
+            assert_eq!(near.rotors[0].drive, base.rotors[0].drive);
+            assert!(near.rotors[0].axis.dot(base.rotors[0].axis) > 0.999);
+            // A ray through each mounting axis must miss all triangles,
+            // including the back face and the inner bevel.
+            for x in [-bolt, bolt] {
+                for y in [-bolt, bolt] {
+                    let probe = V(x, y, 0.);
+                    for f in &near.faces {
+                        let [a, b, c] = f.vertices.map(|v| v - probe);
+                        let signs = [a.cross(b).2, b.cross(c).2, c.cross(a).2];
+                        if signs.iter().sum::<f32>().abs() > 0.001 {
+                            assert!(
+                                signs.iter().any(|&s| s < 0.) && signs.iter().any(|&s| s > 0.),
+                                "{probe:?} blocked by {f:?}"
+                            );
+                        }
+                    }
                 }
             }
         }

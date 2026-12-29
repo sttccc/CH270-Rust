@@ -9,7 +9,7 @@ mod raster;
 mod tests;
 
 use ch270::model::{FanLayout, FanSlot, Mode, Page, Quality, Settings, Snapshot};
-use mesh::{Mesh, V};
+use mesh::{Detail, Mesh, V};
 pub(super) use raster::Image;
 use std::cell::RefCell;
 use std::time::Instant;
@@ -98,6 +98,7 @@ pub(super) struct View {
 }
 #[derive(Default)]
 struct Cache {
+    detail: Detail,
     device: Option<raster::gpu::Device>,
     mesh: Option<Mesh>,
     renderer: Option<raster::gpu::Renderer>,
@@ -393,6 +394,32 @@ impl View {
         self.inspect(part, x, y);
         false
     }
+    // Use the destination, not the interpolated zoom or the frame's transient
+    // selection. A camera flight should require at most one mesh upload.
+    fn scene_detail(&self, previous: Detail) -> Detail {
+        if self.sample_slot().is_some() {
+            return Detail::Full;
+        }
+        if self.selected != Part::Empty {
+            return Detail::Focus(match self.selected {
+                Part::Storage => Part::Board,
+                part => part.selection(),
+            });
+        }
+        // Hysteresis wider than a wheel detent keeps the current buffer when
+        // fine-tuning around a boundary. GPU presets only affect pixel shading.
+        let zoom = self.camera.zoom;
+        if zoom >= 1.85 || (previous == Detail::Full && zoom >= 1.62) {
+            Detail::Full
+        } else if zoom >= 1.35
+            || (matches!(previous, Detail::Exterior | Detail::Full) && zoom >= 1.20)
+        {
+            Detail::Exterior
+        } else {
+            Detail::Overview
+        }
+    }
+
     pub fn draw(
         &self,
         width: usize,
@@ -444,7 +471,11 @@ impl View {
             frame,
         };
         let mut cache = self.cache.borrow_mut();
+        let detail = self.scene_detail(cache.detail);
+        let changed = cache.detail != detail;
+        cache.detail = detail;
         let Cache {
+            detail: _,
             mesh,
             device,
             renderer,
@@ -453,11 +484,26 @@ impl View {
             last,
             image,
         } = &mut *cache;
-        if *last != Some(key) {
+        if changed || *last != Some(key) {
             let build = || match self.sample_slot() {
-                Some(slot) => Mesh::fan_preview(self.layout, slot),
-                None => mesh::case_with(self.layout),
+                Some(slot) => Mesh::fan_preview_detail(self.layout, slot, detail),
+                None => mesh::case_detailed(self.layout, detail),
             };
+            if changed {
+                // Recompute the entire image, hit IDs and LED coverage. No
+                // partial fan update can safely span two different meshes.
+                *last = None;
+                *mesh = None;
+                *software = Default::default();
+                if renderer
+                    .as_mut()
+                    .is_some_and(|r| r.replace_scene(&build()).is_err())
+                {
+                    *renderer = None;
+                    *device = None;
+                    *gpu_failed = true;
+                }
+            }
             if self.prefer_gpu && !*gpu_failed && renderer.is_none() {
                 if device.is_none() {
                     *device = raster::gpu::Device::new().ok();

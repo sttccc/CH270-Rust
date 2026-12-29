@@ -1,12 +1,16 @@
 # CH270 Rust
 
-**v0.5.8 本地画质优化版 · Windows 10 / 11 x64**　[硬件名称管理](#硬件名称管理) · [从源码构建](#从源码构建) · [English](#english)
+**v0.5.9 本地近景预览版 · Windows 10 / 11 x64**　[硬件名称管理](#硬件名称管理) · [从源码构建](#从源码构建) · [English](#english)
 
 **最新正式版 v0.5.6**　[下载 ZIP](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip) · [SHA-256 校验文件](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip.sha256) · [发布说明](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.6)
 
 CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显底座控制软件。你可以让实体底座一直显示 CPU 温度和风扇转速，同时在电脑上转动 3D 机箱，点开显卡看功耗，或翻到主板背面查看硬盘温度。
 
-**试用 v0.5.8**　解压本地实验包后，在程序目录运行 `.\ch270.exe --preview`。拖动机箱观察前玻璃的反光和金属、塑料的高光变化，按 `F3` 开关温度着色。预览可与旧版并行，不写入底座、设置或登录任务。
+**试用 v0.5.9**　解压预览包，在程序目录运行 `.\ch270.exe --preview`。可与旧版并行，不写入底座、设置或登录任务。
+
+**近看硬件**　点击 CPU 查看裸片、贴片和顶盖刻字，按 `F4` 切换到显卡 PCB，再切到主板查看下置 I/O 和 M.2 插槽。打开[机箱 → 风扇布局](docs/images/CH270-closeup.png)，选中风扇即可查看两侧的减振垫和贯穿安装孔。直接在整机上滚轮放大也会自动增加细节。
+
+模型按参考装机绘制，元件位置和结构为近似值。温度、功耗等数字来自当前传感器。修改名称不会改变模型尺寸。
 
 **调整画质**　打开 [视图 → 画质](docs/images/CH270-view.png)，在同一视角切换三档。默认「均衡」。画质选项只改变电脑上的 3D 画面，正常运行时会记住选择，只读预览下仅本次有效。
 
@@ -20,7 +24,7 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 ## 操作入口
 
-页首和视图菜单来自 v0.5.8 画质优化版，硬件名称管理截图来自 v0.5.7，其余截图和演示沿用 v0.5.6 或更早版本。
+风扇近景来自 v0.5.9，页首和视图菜单来自 v0.5.8 画质优化版，硬件名称管理截图来自 v0.5.7，其余截图和演示沿用 v0.5.6 或更早版本。
 
 [对照查看 v0.5.6 正式版主界面](docs/images/CH270.png)
 
@@ -160,6 +164,8 @@ v0.5.8 将 CPU 温度提示集中到散热器的通风孔点阵和饰条，显�
 
 ## 3D 机箱
 
+**v0.5.9 近景模型**　整机默认使用轻量模型。连续放大约三格时增加外壳、格栅、热管和扇叶等细节，约六格时显示完整结构。选中部件后，程序优先细化相关硬件组。退出详情可恢复原来的视角。三档画质与模型精度独立，随包的 `docs/CH270.glb` 包含默认风扇布局的完整模型。
+
 **v0.5.8 材质与光照**　编译时生成摄影棚环境贴图，预计算漫反射和五档粗糙度的 GGX 反射。绘制时根据材质的金属度、粗糙度和观察角度调整高光。窗口沿用 Direct3D 11 和 GDI，保留软件渲染回退。传感器采集和实体底座控制保持不变。
 
 | 视图 → 画质 | GPU 绘制方式 | 使用建议 |
@@ -241,12 +247,13 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 | [v0.5.6 · 正式版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.6) | 合入 v0.5.5 的导航改进。六类硬件独立选源，支持 NVML、测点别名和手动绑定。改进转场、旋转抗锯齿和风扇局部重绘。 |
 | v0.5.7 · 本地预览版 | 支持自定义硬件名称。按 `F6` 集中管理，或直接在硬件详情和风扇布局中改名。 |
 | v0.5.8 · 本地画质优化版 | 加入三档画质并优化拖动响应。改进 3D 材质、摄影棚光照和前玻璃反光。改用局部温度提示，保留芯片和 PCB 温区。 |
+| v0.5.9 · 本地近景预览版 | 随视角细化机箱和硬件。完善 CPU 开盖、显卡 PCB、主板接口和风扇安装孔，整机沿用轻量模型。 |
 
 后续先完善 v0.5.x 的硬件兼容性和交互，再规划 v0.6.0。
 
 ## 开始使用
 
-1. 将 v0.5.8 本地实验包或 [v0.5.6 正式包](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.6) 解压到固定目录。从旧版升级时，请先在托盘菜单中退出旧版，关闭主窗口只会收进托盘。原有设置保存在用户目录。采集模块需要 .NET Framework 4.7.2 或更高版本。
+1. 将 v0.5.9 本地预览包或 [v0.5.6 正式包](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.6) 解压到固定目录。从旧版升级时，请先在托盘菜单中退出旧版，关闭主窗口只会收进托盘。原有设置保存在用户目录。采集模块需要 .NET Framework 4.7.2 或更高版本。
 2. 如正在运行 DeepCool 桌面程序，请从托盘退出它。无需卸载或停服务。若原厂软件同时负责调速，先确认退出它不会影响你的调速方案。
 3. 打开 `ch270.exe`。未检测到 PawnIO、DeepCool 或可用的 HWiNFO 共享内存时，程序会显示“安装选项”。可以前往 [PawnIO 官网](https://pawnio.eu/) 安装标准签名版驱动，或访问 [DeepCool 下载中心](https://global.deepcool.com/downloadpage/)。也可跳过，之后从 **设置 → 常规 → 安装选项** 再打开。程序不会静默安装驱动。
 4. 按 `Ctrl+,` 打开 **设置 → 常规**，选择全局来源，需要时在 **硬件来源** 为个别硬件单独选择。使用 PawnIO 读取 CPU 和主板风扇时，推荐按下方[登录启动](#登录启动)设置一次。只想本次使用时，点击“以管理员身份重启”。HWiNFO、DeepCool 服务和 NVML 可按普通权限读取。
@@ -342,7 +349,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 - 有完整依赖缓存时可加 `-Offline`。`sensors/packages.json` 列出了每个 NuGet 包的版本、文件及 SHA-256。第三方许可与源码说明随包附在 licenses 目录。
 - `src/chassis.rs` 生成三维网格，`src/ui/twin` 负责相机、拾取、深度缓冲和屏幕投影。独立导出可运行 `cargo run --locked --example export_glb -- CH270.glb`，需要指定尚不存在的输出文件。
 - `src/sensors` 管理来源选择、独立采集和 [HWiNFO 共享内存](https://www.hwinfo.com/forum/threads/shared-memory-interface-v2.1032/)。`src/bridge.rs` 只用于原厂兼容模式。USB 报文沿用 v0.2.0 已验证的大端格式，参见 [CH 系列第二代映射表](https://github.com/Nortank12/deepcool-digital-linux/blob/main/device-list/tables/ch-series-gen2.md)。
-- 在有 Direct3D 11 硬件和本地依赖缓存的开发机上运行 `.\tools\benchmark\studio.ps1 -Runs 3`，用模拟读数生成三个固定视角的 BMP，并报告单帧耗时的中位数（P50）和第 95 百分位（P95）。计时含像素回读与模拟底座画面更新，不含 GDI 界面合成和屏幕显示。
+- 在有 Direct3D 11 硬件和本地依赖缓存的开发机上运行 `.\tools\benchmark\studio.ps1 -Runs 3`，用模拟读数生成九个固定视角的 BMP，并报告单帧耗时的中位数（P50）和第 95 百分位（P95）。计时含像素回读与模拟底座画面更新，不含 GDI 界面合成和屏幕显示。
 - 有支持 Direct3D 11 的显卡时，执行 `cargo test --locked --release --bin ch270 hardware_matches_software -- --ignored --nocapture`，对照软硬件渲染结果并测量拖动场景的单帧耗时，计时包括回读，不包括 GDI 和显示器刷新。
 - `cargo test --locked` 运行单元测试。连接底座并运行 JZFS 服务时，可执行 `cargo test --locked --test hardware -- --ignored --test-threads=1` 进行只读集成测试。
 
@@ -358,15 +365,19 @@ CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGI
 
 **Latest stable release**　[Download v0.5.6 for Windows x64](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip) · [SHA-256](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip.sha256) · [19-second demo](docs/images/CH270-tour.webp)
 
-### Materials and lighting in the local v0.5.8 experiment
+### Close-up models in the local v0.5.9 preview
 
-Run `.\ch270.exe --preview` to see the [new window](docs/images/CH270-studio.png) alongside your current version. Rotate the case to compare glass reflections, metal and plastic. Press `F3` to toggle temperature colors. The CPU cooler uses its vent pattern and trim for temperature cues. The graphics card uses local accents. Chip and PCB readings retain their individual color zones.
+Click a component to inspect the CPU package, graphics card PCB, motherboard connectors or memory. The fan editor shows both sides of each fan, including the mounting holes. Zooming in on the whole case adds exterior details first, then the full assembly. The included GLB contains the full default assembly. Component geometry and placement are approximate.
+
+### Materials and lighting
+
+Run `.\ch270.exe --preview` to see the [new window](docs/images/CH270-studio.png) alongside your current version. Rotate the case to compare glass reflections, metal and plastic. Press `F3` to open the thermal and fan animation settings. The CPU cooler uses its vent pattern and trim for temperature cues. The graphics card uses local accents. Chip and PCB readings retain their individual color zones.
 
 Open **视图 → 画质** to switch between Eco (native resolution), Balanced (default) and High (wider contact shadows). Changes apply immediately to the GPU viewport. Software rendering uses its own sampling policy. Preview mode does not save your choice.
 
 The build generates a studio environment map with diffuse lighting and five GGX roughness levels. The included GLB shares the base colors, metallic and roughness values. Direct3D 11 rendering, the software fallback, GDI composition, sensor collection and physical display control follow the existing design.
 
-With a Direct3D 11 device and cached build dependencies, run `.\tools\benchmark\studio.ps1 -Runs 3` from the source tree. The benchmark uses simulated readings, exports three fixed-view BMPs and reports median and 95th-percentile frame times. Timing includes readback and simulated display updates. It excludes UI composition and screen presentation.
+With a Direct3D 11 device and cached build dependencies, run `.\tools\benchmark\studio.ps1 -Runs 3` from the source tree. The benchmark uses simulated readings, exports nine fixed-view BMPs and reports median and 95th-percentile frame times. Timing includes readback and simulated display updates. It excludes UI composition and screen presentation.
 
 ### Custom hardware names since v0.5.7
 

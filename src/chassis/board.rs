@@ -112,6 +112,7 @@ impl Mesh {
     }
 
     fn surface_details(&mut self) {
+        let close = self.detailed(Part::Board);
         // Small SMD banks in the exposed areas of the PCB and under the socket.
         for (start, columns, rows, sign) in [
             (V(25., -111., FRONT), 4, 6, 1.),
@@ -130,12 +131,12 @@ impl Mesh {
                     }
                     let p = start + V(i as f32 * 5.2, j as f32 * 3.8, sign * 0.25);
                     self.plane(WHITE, p, X * 1.95, Y * 0.8);
-                    self.plane(
-                        if (i + j) % 3 == 0 { DARK } else { EDGE },
-                        p + Z * (sign * 0.08),
-                        X * 1.2,
-                        Y * 0.85,
-                    );
+                    let body = if (i + j) % 3 == 0 { DARK } else { EDGE };
+                    if close && sign > 0. {
+                        self.block(body, p + Z * 0.25, V(2.4, 1.7, 0.95));
+                    } else {
+                        self.plane(body, p + Z * (sign * 0.08), X * 1.2, Y * 0.85);
+                    }
                 }
             }
         }
@@ -149,7 +150,16 @@ impl Mesh {
                         -1.82,
                     );
                     self.plane(EDGE, c, X * 1.15, Y * 1.15);
-                    self.plane(WHITE, c - Z * 0.1, X * 0.55, Y * 0.55);
+                    if close {
+                        // Square solder fillet tapering towards the cut pin.
+                        let tip = c - Z * 0.8;
+                        for (a, b) in [(X, Y), (Y, X * -1.), (X * -1., Y * -1.), (Y * -1., X)] {
+                            self.quad(SILVER, c + a, c + b, tip + b * 0.48, tip + a * 0.48);
+                        }
+                        self.plane(WHITE, tip, (X + Y) * 0.24, (X - Y) * 0.24);
+                    } else {
+                        self.plane(WHITE, c - Z * 0.1, X * 0.55, Y * 0.55);
+                    }
                 }
             }
         }
@@ -190,11 +200,12 @@ impl Mesh {
                 self.plane(TITANIUM, cap + Z * 7.7, X * 1.5, Y * 0.6);
             }
         }
-        self.shell(TITANIUM, V(-100., -59., -77.), V(18., 105., 22.), 2.);
+        // Leave the two 8-pin sockets accessible between this bank and the I/O.
+        self.shell(TITANIUM, V(-100., -55., -77.), V(18., 97., 22.), 2.);
         for i in 0..15 {
             self.block(
                 WHITE,
-                V(-100., -106. + 6.8 * i as f32, -64.),
+                V(-100., -101. + 6.5 * i as f32, -64.),
                 V(17., 4.2, 5.),
             );
         }
@@ -211,8 +222,13 @@ impl Mesh {
 
     fn io_panel(&mut self) {
         // Port apertures are on the underside, not the glass-facing shroud.
-        self.shell(SILVER, IO + V(0., 25., 14.), V(153., 50., 28.), 2.);
-        self.shell(WHITE, IO + V(0., 29., 31.), V(153., 57., 6.), 4.);
+        let close = self.detailed(Part::Board);
+        // Step down the narrow end at the EPS cutout. Keep the lower edge
+        // aligned with the full-width port panel.
+        self.shell(SILVER, IO + V(7., 25., 14.), V(139., 50., 28.), 2.);
+        self.shell(WHITE, IO + V(7., 29., 31.), V(139., 57., 6.), 4.);
+        self.shell(SILVER, IO + V(-69.5, 19., 14.), V(14., 38., 28.), 2.);
+        self.shell(WHITE, IO + V(-69.5, 19.5, 31.), V(14., 38., 6.), 2.);
         self.shell(CERAMIC, IO + V(13., 37., 34.4), V(121., 32., 0.8), 3.);
         for i in 0..7 {
             let p = IO + V(-55. + i as f32 * 7., 26., 35.);
@@ -222,13 +238,46 @@ impl Mesh {
             self.screw(IO + V(x, 7., 34.6));
         }
         self.plane(MINT, IO + V(35., 9., 34.2), X * 35., Y * 0.9);
+        if close {
+            // Inset vents on the otherwise flat half of the VRM shroud.
+            self.shell(EDGE, IO + V(37., 37., 35.3), V(59., 23., 1.), 3.);
+            for i in 0..5 {
+                self.shell(
+                    WHITE,
+                    IO + V(37., 29. + 4. * i as f32, 36.),
+                    V(55., 2.8, 1.6),
+                    1.,
+                );
+            }
+        }
         let panel = IO + V(0., -0.9, 17.);
         self.block(DARK, panel, V(154., 1.8, 34.));
         let mut jack = |x, z, w, h, color| {
             let p = panel + V(x, -1., z);
+            if close && (x == 50. || x == 65.) {
+                self.round_jack(p, w, color);
+                return;
+            }
             self.plane(SILVER, p, X * (w + 0.65), Z * (h + 0.65));
             self.plane(BLACK, p - Y * 0.1, X * w, Z * h);
-            self.plane(color, p - Y * 0.2, X * (w * 0.78), Z * (h * 0.4));
+            if close {
+                let rim = p - Y * 0.5;
+                for s in [-1., 1.] {
+                    self.block(SILVER, rim + X * (s * (w + 0.3)), V(0.6, 1., h * 2. + 1.2));
+                    self.block(SILVER, rim + Z * (s * (h + 0.3)), V(w * 2., 1., 0.6));
+                }
+                if color == EDGE {
+                    // Recess for the Ethernet latch, contacts at the opposite edge.
+                    self.block(EDGE, rim + Z * 4., V(5., 0.7, 2.));
+                    for i in 0..8 {
+                        self.plane(GOLD, p + V(i as f32 - 3.5, -0.25, -3.3), X * 0.23, Z * 1.5);
+                    }
+                } else {
+                    self.block(color, p - Y * 0.45, V(w * 1.62, 0.7, h * 0.72));
+                }
+            } else {
+                self.plane(color, p - Y * 0.2, X * (w * 0.78), Z * (h * 0.4));
+            }
         };
         for z in [-12., -6.] {
             jack(-68., z, 2., 2., WHITE);
@@ -251,24 +300,73 @@ impl Mesh {
         }
     }
 
+    fn round_jack(&mut self, p: V, radius: f32, color: u32) {
+        // The antenna connectors project farther below the I/O shield than audio.
+        let end = p - Y * if color == GOLD { 4. } else { 1.2 };
+        self.rod(color, p + Y * 0.1, end, radius);
+        let ray = |i| {
+            let (sin, cos) = (std::f32::consts::TAU * (i % 12) as f32 / 12.).sin_cos();
+            (X * cos + Z * sin) * radius
+        };
+        for i in 0..12 {
+            let (a, b) = (ray(i), ray(i + 1));
+            let (u, v) = (end + a * 0.56, end + b * 0.56);
+            self.quad(color, end + a, end + b, v, u);
+            self.quad(BLACK, u, v, end + Y * 0.75, u);
+        }
+    }
+
     fn edge_connectors(&mut self) {
         // Dual EPS at the left, 24-pin ATX and front USB at the top.
+        let close = self.detailed(Part::Board);
         for (p, columns, along, across) in [
             (at(50., 7.), 4, Y, X),
             (at(68., 7.), 4, Y, X),
             (at(236., 96.), 12, X, Y),
         ] {
-            let extent = along * (columns as f32 * 4.2) + across * 9.;
-            self.block(WHITE, p + Z * 6., extent + Z * 12.);
+            let width = columns as f32 * 4.2;
+            let extent = along * width + across * 9.;
+            if close {
+                // Recessed pins between insulating walls, open at the top.
+                self.block(WHITE, p + Z * 4., extent + Z * 8.);
+                self.plane(
+                    BLACK,
+                    p + Z * 8.08,
+                    along * (width * 0.5 - 0.3),
+                    across * 4.,
+                );
+                for i in 0..=columns {
+                    let d = (width - 0.6) * (i as f32 / columns as f32 - 0.5);
+                    self.block(
+                        WHITE,
+                        p + along * d + Z * 10.,
+                        along * 0.6 + across * 7.6 + Z * 4.,
+                    );
+                }
+                for d in [-4.15, 4.15] {
+                    self.block(
+                        WHITE,
+                        p + across * d + Z * 10.,
+                        along * width + across * 0.7 + Z * 4.,
+                    );
+                }
+                self.block(
+                    CERAMIC,
+                    p + Z * 9.9,
+                    along * (width - 1.2) + across * 0.6 + Z * 3.8,
+                );
+            } else {
+                self.block(WHITE, p + Z * 6., extent + Z * 12.);
+            }
             for column in 0..columns {
                 for row in [-1., 1.] {
                     let d = (column as f32 - (columns - 1) as f32 * 0.5) * 4.2;
-                    self.plane(
-                        DARK,
-                        p + along * d + across * (row * 2.1) + Z * 12.1,
-                        X * 1.55,
-                        Y * 1.55,
-                    );
+                    let pin = p + along * d + across * (row * 2.1);
+                    if close {
+                        self.block(GOLD, pin + Z * 9.2, V(0.9, 0.9, 2.4));
+                    } else {
+                        self.plane(DARK, pin + Z * 12.1, X * 1.55, Y * 1.55);
+                    }
                 }
             }
         }
@@ -300,6 +398,16 @@ impl Mesh {
         self.block(WHITE, slot + Z * 11., V(8., 120., 3.));
         self.block(BLACK, slot + Z * 12.7, V(2.8, 88., 0.6));
         self.shell(WHITE, slot + V(0., 61., 13.), V(10., 11., 6.), 1.8);
+        if self.detailed(Part::Board) {
+            self.card_contacts(slot + Z * 13.1, Y, X, 29, -30.);
+            for dx in [-3.7, 3.7] {
+                self.block(TITANIUM, slot + V(dx, 0., 12.5), V(0.85, 108., 1.5));
+            }
+            self.shell(EDGE, slot + V(0., 52., 13.), V(6., 8., 3.), 1.);
+            for y in [59., 61., 63.] {
+                self.block(SILVER, slot + V(0., y, 16.35), V(8., 0.8, 0.7));
+            }
+        }
         self.zone = Some(Zone::Chipset);
         let p = CHIPSET;
         self.shell(DARK, p + Z * 1.6, V(21., 21., 3.2), 1.);
@@ -323,6 +431,7 @@ impl Mesh {
         // The three front sockets sit together under one removable M.2
         // Shield Frozr. Keep the shield with the board when exploding the case.
         self.part = Part::Storage;
+        let close = self.detailed(Part::Storage);
         for pos in &SLOTS[..3] {
             self.block(DARK, *pos + Z * 2., V(21., 6., 4.));
             self.shell(SILVER, *pos + V(0., -40., 1.6), V(22., 80., 3.), 1.5);
@@ -337,9 +446,24 @@ impl Mesh {
             self.shell(CERAMIC, c + Z * 10.7, V(21., 88., 0.4), 2.);
             self.zone = None;
             for j in -2..=2 {
-                self.plane(TITANIUM, c + V(j as f32 * 3.5, -14., 11.), X * 0.6, Y * 24.);
+                let rib = c + V(j as f32 * 3.5, -14., 11.);
+                if close {
+                    self.block(TITANIUM, rib + Z * 0.48, V(1.2, 48., 1.36));
+                } else {
+                    self.plane(TITANIUM, rib, X * 0.6, Y * 24.);
+                }
             }
-            self.plane(EDGE, c + V(0., 33., 11.), X * 7., Y * 0.8);
+            if close {
+                self.shell(SILVER, c + V(0., 38., 11.4), V(17., 5., 1.2), 1.2);
+                self.block(EDGE, c + V(0., 33., 11.3), V(14., 1.6, 1.));
+            } else {
+                self.plane(EDGE, c + V(0., 33., 11.), X * 7., Y * 0.8);
+            }
+        }
+        if close {
+            for dx in [-31., 31.] {
+                self.screw(cover + V(dx, -46., 11.));
+            }
         }
         self.block(DARK, cover + V(0., -51., 7.), V(23., 4., 6.));
         self.plane(MINT, cover + V(0., -51., 10.2), X * 8., Y * 0.7);
@@ -348,7 +472,21 @@ impl Mesh {
         // and screw, without implying that any particular disk is installed.
         let p = SLOTS[3];
         self.block(DARK, p - Z * 2.2, V(22., 7., 4.4));
-        self.plane(GOLD, p - Z * 4.5, X * 9., Y * 0.8);
+        if close {
+            self.plane(BLACK, p - Z * 4.5, X * 9.5, Y * 1.7);
+            for i in -15..=15 {
+                if i != 10 && i != 11 {
+                    self.plane(GOLD, p + V(i as f32 * 0.6, 0., -4.61), X * 0.18, Y * 1.4);
+                }
+            }
+            self.block(CERAMIC, p + V(6.3, 0., -4.7), V(0.9, 3.4, 0.6));
+            for dx in [-10.25, 10.25] {
+                self.block(TITANIUM, p + V(dx, -2., -2.5), V(1.7, 6., 5.));
+            }
+            self.shell(TITANIUM, p - Y * 80. - Z * 0.5, V(8., 8., 1.), 2.4);
+        } else {
+            self.plane(GOLD, p - Z * 4.5, X * 9., Y * 0.8);
+        }
         self.zone = Some(Zone::M2_4);
         self.plane(SILVER, p - Y * 41. - Z * 0.15, X * 11., Y * 39.);
         self.zone = None;
@@ -360,7 +498,26 @@ impl Mesh {
         self.part = Part::Board;
     }
 
+    // Thin contact combs stay planar. Only the slot's separator needs relief.
+    fn card_contacts(&mut self, p: V, along: V, across: V, span: i32, key: f32) {
+        for i in -span..=span {
+            let d = i as f32 * 1.5;
+            if (d - key).abs() > 1.3 {
+                for side in [-0.9, 0.9] {
+                    self.plane(
+                        GOLD,
+                        p + along * d + across * side,
+                        along * 0.4,
+                        across * 0.32,
+                    );
+                }
+            }
+        }
+        self.block(WHITE, p + along * key, along * 1.8 + across * 3. + Z * 0.8);
+    }
+
     fn dimm_bank(&mut self) {
+        let close = self.detailed(Part::Memory);
         for (i, y) in DIMMS.into_iter().enumerate() {
             let p = at(y, 82.);
             self.part = Part::Board;
@@ -368,6 +525,10 @@ impl Mesh {
             self.plane(DARK, p + Z * 10.1, X * 66., Y * 1.25);
             for dx in [-69., 69.] {
                 self.block(TITANIUM, p + V(dx, 0., 8.), V(4., 7., 16.));
+                if close {
+                    self.shell(WHITE, p + V(dx, 0., 16.6), V(5., 6., 2.), 1.);
+                    self.plane(EDGE, p + V(dx, 0., 17.7), X * 0.55, Y * 2.);
+                }
             }
             if i == 1 || i == 3 {
                 self.part = Part::Memory;
@@ -383,7 +544,91 @@ impl Mesh {
                 for dx in [-64., 64.] {
                     self.block(WHITE, p + V(dx, 0., 26.), V(5., 8., 31.));
                 }
+                if close {
+                    self.memory_spreader(p);
+                }
+            } else if close {
+                self.card_contacts(p + Z * 10.2, X, Y, 43, -4.5);
             }
         }
+    }
+
+    fn memory_spreader(&mut self, p: V) {
+        // The DIMMs stand on edge. Their broad faces lie in XZ, below the light guide.
+        for sign in [-1., 1.] {
+            let face = p + V(0., sign * 3.68, 28.);
+            self.block(TITANIUM, face, V(122., 0.48, 23.));
+            let panel = face + Y * (sign * 0.33);
+            self.quad(
+                WHITE,
+                panel + V(-60., 0., -10.),
+                panel + V(45., 0., -10.),
+                panel + V(60., 0., 10.),
+                panel + V(-45., 0., 10.),
+            );
+            for dx in [-36., -31., -26., 26., 31., 36.] {
+                self.plane(
+                    EDGE,
+                    panel + V(dx, sign * 0.09, 0.),
+                    X * 0.85,
+                    V(6., 0., 8.),
+                );
+            }
+            for x in [-1., 1.] {
+                self.block(SILVER, p + V(x * 62., sign * 3.7, 42.), V(5., 0.9, 6.));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chassis::{Detail, M2_ZONES};
+
+    #[test]
+    fn board_detail_keeps_the_four_storage_targets_and_downward_io() {
+        let build = |detail| {
+            let mut m = Mesh {
+                detail,
+                ..Mesh::default()
+            };
+            m.board();
+            m
+        };
+        let overview = build(Detail::Overview);
+        let close = build(Detail::Focus(Part::Board));
+        let added = close.faces.len() - overview.faces.len();
+        assert!((1..=6000).contains(&added), "{added} extra board triangles");
+        for (zone, p) in M2_ZONES
+            .into_iter()
+            .zip(FRONT_M2.into_iter().chain([REAR_M2]))
+        {
+            let target = |m: &Mesh| {
+                let faces = m.faces.iter().filter(|f| f.zone == Some(zone));
+                let mut count = 0;
+                for f in faces {
+                    assert_eq!(f.part, Part::Storage);
+                    for v in f.vertices {
+                        assert!((p.0 - v.0).abs() < 12.);
+                        assert!((p.2 - v.2).abs() < 1.);
+                    }
+                    count += 1;
+                }
+                count
+            };
+            assert!(target(&close) > 0);
+            assert_eq!(target(&overview), target(&close));
+        }
+        assert!(close.faces.iter().any(|f| {
+            f.part == Part::Board && f.color == GOLD && f.vertices.iter().all(|v| v.1 < BOTTOM - 4.)
+        }));
+        assert!(
+            close
+                .faces
+                .iter()
+                .filter(|f| f.part == Part::Memory)
+                .all(|f| f.zone == Some(Zone::Memory))
+        );
     }
 }

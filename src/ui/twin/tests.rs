@@ -444,59 +444,64 @@ fn labels_and_gestures_only_change_the_view() {
 
 #[test]
 fn geometry_is_finite_and_case_dimensions_are_in_millimetres() {
-    let scene = mesh::case();
-    let mut extent = V::default();
-    for f in &scene.faces {
-        assert!((f.normal.dot(f.normal) - 1.).abs() < 0.001);
-        for n in scene.normals(f) {
-            assert!((n.dot(n) - 1.).abs() < 0.001);
-        }
-        for v in f.vertices {
-            assert!(v.dot(v).is_finite());
-            if matches!(f.part, Part::Case | Part::Display) {
-                extent = V(
-                    extent.0.max(v.0.abs()),
-                    extent.1.max(v.1.abs()),
-                    extent.2.max(v.2.abs()),
-                );
+    for detail in [Detail::Overview, Detail::Full] {
+        let scene = mesh::case_detailed(Default::default(), detail);
+        let mut extent = V::default();
+        for f in &scene.faces {
+            assert!((f.normal.dot(f.normal) - 1.).abs() < 0.001);
+            for n in scene.normals(f) {
+                assert!((n.dot(n) - 1.).abs() < 0.001);
+            }
+            for v in f.vertices {
+                assert!(v.dot(v).is_finite());
+                if matches!(f.part, Part::Case | Part::Display) {
+                    extent = V(
+                        extent.0.max(v.0.abs()),
+                        extent.1.max(v.1.abs()),
+                        extent.2.max(v.2.abs()),
+                    );
+                }
             }
         }
+        assert_eq!((extent.0, extent.1), (148., 243.));
+        assert_eq!(extent.2, 112.5);
     }
-    assert_eq!((extent.0, extent.1), (148., 243.));
-    assert_eq!(extent.2, 112.5);
 }
 
 #[test]
 fn air_can_reach_the_bottom_fan_through_the_grille_and_base() {
     // Project every surface below the rotor frame onto its central 90 mm square.
     // A grille texture painted on an unbroken plinth must fail this check.
-    let mesh = mesh::case();
-    let below: Vec<_> = mesh
-        .faces
-        .iter()
-        .filter(|f| {
-            f.normal.1.abs() > 0.001 && f.vertices.iter().all(|v| v.1 < mesh::BOTTOM_FAN.1 - 12.5)
-        })
-        .collect();
-    let mut open = 0;
-    for x in -45..45 {
-        for z in -45..45 {
-            let p = mesh::BOTTOM_FAN + V(x as f32 + 0.37, 0., z as f32 + 0.22);
-            let mut blocked = false;
-            for f in &below {
-                let [a, b, c] = f.vertices;
-                if [(a, b), (b, c), (c, a)]
-                    .iter()
-                    .all(|&(u, v)| (v - u).cross(p - u).1 * f.normal.1 >= 0.)
-                {
-                    assert_eq!(f.part, Part::Bottom, "base blocks the intake at {p:?}");
-                    blocked = true;
+    for detail in [Detail::Overview, Detail::Full] {
+        let mesh = mesh::case_detailed(Default::default(), detail);
+        let below: Vec<_> = mesh
+            .faces
+            .iter()
+            .filter(|f| {
+                f.normal.1.abs() > 0.001
+                    && f.vertices.iter().all(|v| v.1 < mesh::BOTTOM_FAN.1 - 12.5)
+            })
+            .collect();
+        let mut open = 0;
+        for x in -45..45 {
+            for z in -45..45 {
+                let p = mesh::BOTTOM_FAN + V(x as f32 + 0.37, 0., z as f32 + 0.22);
+                let mut blocked = false;
+                for f in &below {
+                    let [a, b, c] = f.vertices;
+                    if [(a, b), (b, c), (c, a)]
+                        .iter()
+                        .all(|&(u, v)| (v - u).cross(p - u).1 * f.normal.1 >= 0.)
+                    {
+                        assert_eq!(f.part, Part::Bottom, "base blocks the intake at {p:?}");
+                        blocked = true;
+                    }
                 }
+                open += usize::from(!blocked);
             }
-            open += usize::from(!blocked);
         }
+        assert!((4500..6900).contains(&open), "{open}/8100 open samples");
     }
-    assert!((4500..6900).contains(&open), "{open}/8100 open samples");
 }
 
 #[test]
@@ -537,51 +542,53 @@ fn inspecting_the_intake_shows_the_moving_rotor_through_the_filter() {
 
 #[test]
 fn installed_atx_envelope_and_fan_rows_match_both_views() {
-    let scene = mesh::case();
-    let bounds = |part: Part| {
-        let mut lo = V(f32::MAX, f32::MAX, f32::MAX);
-        let mut hi = lo * (-1.);
-        for v in scene
-            .faces
-            .iter()
-            .filter(|f| f.part == part)
-            .flat_map(|f| f.vertices)
-        {
-            lo = V(lo.0.min(v.0), lo.1.min(v.1), lo.2.min(v.2));
-            hi = V(hi.0.max(v.0), hi.1.max(v.1), hi.2.max(v.2));
+    for detail in [Detail::Overview, Detail::Full] {
+        let scene = mesh::case_detailed(Default::default(), detail);
+        let bounds = |part: Part| {
+            let mut lo = V(f32::MAX, f32::MAX, f32::MAX);
+            let mut hi = lo * (-1.);
+            for v in scene
+                .faces
+                .iter()
+                .filter(|f| f.part == part)
+                .flat_map(|f| f.vertices)
+            {
+                lo = V(lo.0.min(v.0), lo.1.min(v.1), lo.2.min(v.2));
+                hi = V(hi.0.max(v.0), hi.1.max(v.1), hi.2.max(v.2));
+            }
+            (lo, hi)
+        };
+        let (p, q) = bounds(Part::Psu);
+        let size = q - p;
+        assert_eq!((size.0, size.1, size.2), (150., 140., 86.));
+        let (top, t) = bounds(Part::Top);
+        let (side, s) = bounds(Part::Side);
+        for (v, expected) in [
+            (t - top, V(240., 25., 120.)),
+            (s - side, V(25., 360., 120.)),
+        ] {
+            assert!((v - expected).dot(v - expected) < 0.00001);
         }
-        (lo, hi)
-    };
-    let (p, q) = bounds(Part::Psu);
-    let size = q - p;
-    assert_eq!((size.0, size.1, size.2), (150., 140., 86.));
-    let (top, t) = bounds(Part::Top);
-    let (side, s) = bounds(Part::Side);
-    for (v, expected) in [
-        (t - top, V(240., 25., 120.)),
-        (s - side, V(25., 360., 120.)),
-    ] {
-        assert!((v - expected).dot(v - expected) < 0.00001);
-    }
-    assert!((p.0 - top.0).abs() < 0.001);
-    assert!(q.2 < top.2 && q.2 < side.2 && q.1 < top.1);
-    assert!((top.2 - side.2).abs() < 0.001 && (t.2 - s.2).abs() < 0.001);
-    for part in [
-        Part::Board,
-        Part::Memory,
-        Part::Cpu,
-        Part::CpuPackage,
-        Part::CpuLid,
-        Part::Gpu,
-        Part::GpuPcb,
-        Part::Fan,
-        Part::Bottom,
-    ] {
-        let (lo, hi) = bounds(part);
-        assert!(
-            q.0 < lo.0 || p.0 > hi.0 || q.1 < lo.1 || p.1 > hi.1 || q.2 < lo.2 || p.2 > hi.2,
-            "PSU intersects {part:?}"
-        );
+        assert!((p.0 - top.0).abs() < 0.001);
+        assert!(q.2 < top.2 && q.2 < side.2 && q.1 < top.1);
+        assert!((top.2 - side.2).abs() < 0.001 && (t.2 - s.2).abs() < 0.001);
+        for part in [
+            Part::Board,
+            Part::Memory,
+            Part::Cpu,
+            Part::CpuPackage,
+            Part::CpuLid,
+            Part::Gpu,
+            Part::GpuPcb,
+            Part::Fan,
+            Part::Bottom,
+        ] {
+            let (lo, hi) = bounds(part);
+            assert!(
+                q.0 < lo.0 || p.0 > hi.0 || q.1 < lo.1 || p.1 > hi.1 || q.2 < lo.2 || p.2 > hi.2,
+                "PSU intersects {part:?}"
+            );
+        }
     }
 }
 
@@ -862,4 +869,71 @@ fn hover_follows_the_visible_base_at_different_scales() {
         assert_eq!(v.hover(None), Some(false));
         v.draw(w, h, None, led, |img| assert_eq!(img.pixels, before));
     }
+}
+
+#[test]
+fn zoom_detail_has_hysteresis_and_inspectors_ignore_transient_zoom() {
+    let mut v = View::default();
+    v.enable_motion(true);
+    let mut d = Detail::Overview;
+    for (steps, expected) in [
+        (2, Detail::Overview),
+        (1, Detail::Exterior),
+        (-1, Detail::Exterior),
+        (4, Detail::Full),
+        (-1, Detail::Full),
+        (-1, Detail::Exterior),
+        (-3, Detail::Overview),
+    ] {
+        v.zoom(steps * 120, 480, 316);
+        d = v.scene_detail(d);
+        assert_eq!(d, expected);
+    }
+    for (part, focus) in [
+        (Part::Board, Part::Board),
+        (Part::Storage, Part::Board),
+        (Part::Gpu, Part::Gpu),
+        (Part::Cpu, Part::Cpu),
+        (Part::Psu, Part::Psu),
+    ] {
+        v.inspect(part, 0, 0);
+        assert_eq!(v.scene_detail(d), Detail::Focus(focus));
+        v.zoom(1200, 480, 316);
+        d = v.scene_detail(d);
+        assert_eq!(d, Detail::Focus(focus));
+    }
+    v.reset();
+    assert_eq!(v.scene_detail(d), Detail::Overview);
+}
+
+#[test]
+fn software_closeup_rebuilds_only_selected_groups_and_restores_the_assembly() {
+    let mut v = View::default();
+    let led = Some([44, 36, 2, 1105]);
+    let draw = |view: &View| view.draw(480, 316, None, led, |_| {});
+    draw(&v);
+    let before = v.cache.borrow().image.pixels.clone();
+    let initial = v.cache.borrow().mesh.as_ref().unwrap().faces.len();
+    for part in [
+        Part::Psu,
+        Part::Bottom,
+        Part::Memory,
+        Part::Cpu,
+        Part::Gpu,
+        Part::Board,
+    ] {
+        v.inspect(part, 0, 0);
+        draw(&v);
+        let cache = v.cache.borrow();
+        assert_eq!(cache.detail, Detail::Focus(part));
+        let count = cache.mesh.as_ref().unwrap().faces.len();
+        assert!(
+            count > initial && count < initial + 13_000,
+            "{part:?}: {count}"
+        );
+    }
+    v.reset();
+    draw(&v);
+    assert_eq!(v.cache.borrow().image.pixels, before);
+    assert_eq!(v.cache.borrow().detail, Detail::Overview);
 }

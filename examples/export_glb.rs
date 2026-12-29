@@ -46,7 +46,7 @@ fn bounds<'a>(faces: impl Iterator<Item = &'a Face>) -> (V, V) {
 }
 
 fn scene() -> (Value, Vec<u8>) {
-    let geometry = chassis::case();
+    let geometry = chassis::case_detailed(Default::default(), chassis::Detail::Full);
     let mut groups: BTreeMap<Part, BTreeMap<Finish, Vec<&Face>>> = BTreeMap::new();
     for f in &geometry.faces {
         groups

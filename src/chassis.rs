@@ -2,6 +2,7 @@
 //! the 296 x 486 x 225 enclosure. Internal dimensions are visual estimates.
 use crate::model::{FanLayout, FanSlot, SideSize};
 pub mod board;
+mod enclosure;
 mod fans;
 mod finish;
 pub use finish::Finish;
@@ -218,8 +219,42 @@ impl Face {
         self.smooth.is_some()
     }
 }
+/// Additional geometry is local to the part being inspected. The exported
+/// assembly can opt into all detail groups at once.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Detail {
+    #[default]
+    Overview,
+    Exterior,
+    Focus(Part),
+    Full,
+}
+impl Detail {
+    pub fn includes(self, part: Part) -> bool {
+        use Part::*;
+        match self {
+            Self::Overview => false,
+            Self::Exterior => matches!(
+                part,
+                Case | Display | Cpu | Fan | Psu | Top | Side | Bottom | Gpu | Memory
+            ),
+            Self::Focus(target) => match target {
+                Board | Storage => matches!(part, Board | Storage | Memory),
+                Cpu | CpuLid | CpuPackage => matches!(part, Cpu | CpuLid | CpuPackage | Fan),
+                Gpu | GpuPcb => matches!(part, Gpu | GpuPcb),
+                Fan => matches!(part, Fan | Cpu),
+                Bottom => matches!(part, Bottom | Display),
+                Case | Display => matches!(part, Case | Display),
+                _ => part == target,
+            },
+            Self::Full => true,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Mesh {
+    detail: Detail,
     pub layout: FanLayout,
     pub faces: Vec<Face>,
     vertex_normals: Vec<[V; 3]>,
@@ -247,19 +282,28 @@ pub const ROOF_PANEL: u32 = 0x3e95bad0;
 pub const ROOF_WIRE: u32 = 0x567799b3;
 
 impl Mesh {
+    fn detailed(&self, part: Part) -> bool {
+        self.detail.includes(part)
+    }
+
     // Reserve the fixed case and the selected fan count separately. Avoid
     // allocating a full enclosure for a single-fan close-up or repeated growth
     // while rebuilding a layout. These are capacity estimates, not limits.
-    fn for_layout(layout: FanLayout, preview: bool) -> Self {
-        let (base, smooth, fans) = if preview {
-            (0, 0, 1)
-        } else {
-            (26_000, 1536, 5 + layout.count())
+    fn for_layout(layout: FanLayout, preview: bool, detail: Detail) -> Self {
+        let fans = if preview { 1 } else { 5 + layout.count() };
+        let (faces, normals) = match (preview, detail) {
+            (true, Detail::Overview) => (2700, 1560),
+            (true, _) => (3800, 1750),
+            (false, Detail::Overview) => (26_000 + 2700 * fans, 1536 + 1560 * fans),
+            (false, Detail::Focus(_)) => (35_000 + 2700 * fans, 3500 + 1560 * fans),
+            (false, Detail::Exterior) => (33_000 + 3800 * fans, 3100 + 1750 * fans),
+            (false, Detail::Full) => (46_000 + 3800 * fans, 3100 + 1750 * fans),
         };
         Self {
+            detail,
             layout,
-            faces: Vec::with_capacity(base + 2700 * fans),
-            vertex_normals: Vec::with_capacity(smooth + 1560 * fans),
+            faces: Vec::with_capacity(faces),
+            vertex_normals: Vec::with_capacity(normals),
             rotors: Vec::with_capacity(fans),
             ..Default::default()
         }
@@ -372,6 +416,10 @@ impl Mesh {
         }
     }
     fn screw(&mut self, p: V) {
+        if self.detailed(self.part) {
+            self.fastener(p, X, Y, 1.8);
+            return;
+        }
         self.block(DARK, p, V(3.4, 3.4, 1.));
         self.plane(SILVER, p + Z * 0.6, X * 1.25, Y * 0.32);
     }
@@ -407,17 +455,21 @@ impl Mesh {
         // Narrow front I/O spine, two USB-A ports, combo jack, Type-C.
         self.block(0xccdae7, V(118., 29., 106.0), V(44., 411., 9.));
         self.block(WHITE, V(97., 29., 111.), V(2., 411., 3.));
-        self.shell(DARK, V(118., 192., 111.0), V(21., 21., 0.8), 2.);
-        self.shell(MINT, V(118., 192., 111.5), V(19., 19., 0.6), 1.4);
-        self.block(0x536f82, V(118., 192., 111.9), V(15., 15., 0.4));
-        for y in [165., 150.] {
-            self.block(EDGE, V(118., y, 111.0), V(18., 8., 1.));
-            self.block(BLACK, V(118., y, 111.6), V(15., 6., 1.));
-            self.block(ICE, V(118., y + 1., 112.2), V(12., 1.2, 0.5));
+        if self.detailed(Part::Case) {
+            self.front_ports();
+        } else {
+            self.shell(DARK, V(118., 192., 111.0), V(21., 21., 0.8), 2.);
+            self.shell(MINT, V(118., 192., 111.5), V(19., 19., 0.6), 1.4);
+            self.block(0x536f82, V(118., 192., 111.9), V(15., 15., 0.4));
+            for y in [165., 150.] {
+                self.block(EDGE, V(118., y, 111.0), V(18., 8., 1.));
+                self.block(BLACK, V(118., y, 111.6), V(15., 6., 1.));
+                self.block(ICE, V(118., y + 1., 112.2), V(12., 1.2, 0.5));
+            }
+            self.shell(BLACK, V(118., 132., 111.0), V(6., 6., 1.), 1.8);
+            self.shell(BLACK, V(118., 117., 111.0), V(11., 4., 1.), 1.5);
+            self.block(EDGE, V(118., 117., 111.7), V(7., 0.7, 0.5));
         }
-        self.shell(BLACK, V(118., 132., 111.0), V(6., 6., 1.), 1.8);
-        self.shell(BLACK, V(118., 117., 111.0), V(11., 4., 1.), 1.5);
-        self.block(EDGE, V(118., 117., 111.7), V(7., 0.7, 0.5));
         for x in [-137., 90.] {
             for y in [-171., 229.] {
                 self.screw(V(x, y, 111.8));
@@ -457,6 +509,9 @@ impl Mesh {
         }
         self.shell(DARK, V(0., -200., 110.7), V(201., 23., 1.), 2.);
         self.shell(0x071921, V(0., -200., 111.4), V(199., 21., 0.8), 2.);
+        if self.detailed(Part::Display) {
+            self.bezel();
+        }
         for x in [-53., -11., 30., 78.] {
             self.plane(0x30576a, V(x, -200., 112.), X * 0.37, Y * 6.);
         }
@@ -473,7 +528,11 @@ impl Mesh {
             for z in [-1., 1.] {
                 let foot = V(128.5 * x, -230.5, 96.5 * z);
                 self.block(WHITE, foot, V(39., 23., 32.));
-                self.block(DARK, foot - Y * 12., V(31., 1., 24.));
+                if self.detailed(Part::Display) {
+                    self.tread(foot);
+                } else {
+                    self.block(DARK, foot - Y * 12., V(31., 1., 24.));
+                }
                 self.arch_corner(V(109. * x, -219., 108.5 * z), X * -x, Z);
                 self.arch_corner(V(144. * x, -219., 80.5 * z), Z * -z, X);
             }
@@ -505,6 +564,12 @@ impl Mesh {
         let opening = half - 5.;
         for sign in [-1., 1.] {
             self.block(SILVER, p + X * (sign * (half - 2.5)), V(5., 3., 2. * half));
+            if self.detailed(self.part) {
+                for side in [-1., 1.] {
+                    self.fastener(p + V(sign * (half - 2.5), -1.6, side * 52.5), X, Z, 2.);
+                }
+                self.block(EDGE, p + Z * (sign * 59.) - Y * 1.75, V(96., 0.5, 1.4));
+            }
             self.block(
                 SILVER,
                 p + Z * (sign * (half - 2.5)),
@@ -531,6 +596,7 @@ impl Mesh {
         // Reserve the front 28 mm *inside* the casing for the intake,
         // including the 25 mm fan, stamped grille and flush fasteners.
         let front = d * 0.5;
+        let detailed = self.detailed(Part::Psu);
         let face = |x, y, inset| p + V(x, y, front - inset);
         let aperture = FAN_120.0;
         let recess = 28.;
@@ -547,15 +613,29 @@ impl Mesh {
         for sign in [-1., 1.] {
             let x = sign * (w - side) * 0.5;
             let y = sign * (h - end) * 0.5;
+            let inset = if detailed { 0.3 } else { 0. };
             self.block(
                 WHITE,
-                face(x, 0., recess * 0.5 + 0.15),
-                V(side, h, recess - 0.3),
+                face(x, -inset * 0.5, recess * 0.5 + 0.15),
+                V(side, h - inset, recess - 0.3),
             );
-            self.block(WHITE, face(0., y, recess * 0.5), V(aperture, end, recess));
+            let trim = if sign > 0. { inset } else { 0. };
+            self.block(
+                WHITE,
+                face(0., y - trim * 0.5, recess * 0.5),
+                V(aperture, end - trim, recess),
+            );
             for y in [-62., 62.] {
-                self.plane(DARK, face(x, y, 0.), X * 2., Y * 2.);
+                if detailed {
+                    self.fastener(face(x, y, 0.52), X, Y, 2.5);
+                } else {
+                    self.plane(DARK, face(x, y, 0.), X * 2., Y * 2.);
+                }
             }
+        }
+        if detailed {
+            self.supply_trim();
+            return;
         }
         for i in -5..=5 {
             let t = i as f32 * aperture / 11.;
@@ -578,10 +658,15 @@ impl Mesh {
     fn cooler(&mut self) {
         self.part = Part::Cpu;
         self.block(DARK, board::SOCKET + Z * 22.45, V(66., 65., 22.1));
+        let detailed = self.detailed(Part::Cpu);
         for i in 0..7 {
             let x = -69. + i as f32 * 14.;
-            self.rod(SILVER, V(x, -36., -57.), V(x, -36., 72.), 3.2);
-            self.rod(EDGE, V(x, -72., -57.), V(x, -72., 72.), 3.2);
+            if detailed {
+                self.heatpipe(x);
+            } else {
+                self.rod(SILVER, V(x, -36., -57.), V(x, -36., 72.), 3.2);
+                self.rod(EDGE, V(x, -72., -57.), V(x, -72., 72.), 3.2);
+            }
         }
         // One aluminium finish across the stack. Alternating paint and
         // polished metal created a second, moving stripe pattern at distance.
@@ -592,16 +677,19 @@ impl Mesh {
         }
         self.shell(DARK, V(-26., -50., 86.), V(128., 72., 5.), 3.);
         self.shell(WHITE, V(-26., -50., 89.), V(124., 68., 3.), 2.);
+        if detailed {
+            self.cooler_trim();
+        }
         // Only the vent dots and trim carry the package reading in the overview.
         self.zone = Some(Zone::Cpu);
         for i in 0..39 {
             for j in 0..7 {
-                self.plane(
-                    EDGE,
-                    V(-83. + i as f32 * 3., -79. + j as f32 * 3., 90.6),
-                    X * 0.62,
-                    Y * 0.62,
-                );
+                let p = V(-83. + i as f32 * 3., -79. + j as f32 * 3., 90.6);
+                if detailed {
+                    self.vent_dot(p);
+                } else {
+                    self.plane(EDGE, p, X * 0.62, Y * 0.62);
+                }
             }
         }
         self.block(EDGE, V(12., -23., 91.), V(31., 1., 1.));
@@ -622,7 +710,11 @@ pub fn case() -> Mesh {
     case_with(FanLayout::default())
 }
 pub fn case_with(layout: FanLayout) -> Mesh {
-    let mut m = Mesh::for_layout(layout, false);
+    case_detailed(layout, Detail::Overview)
+}
+
+pub fn case_detailed(layout: FanLayout, detail: Detail) -> Mesh {
+    let mut m = Mesh::for_layout(layout, false, detail);
     m.enclosure();
     m.base();
     m.board();
@@ -648,4 +740,40 @@ pub fn case_with(layout: FanLayout) -> Mesh {
     }
     debug_assert_eq!(m.rotors.len(), 5 + layout.count());
     m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn geometry_budgets_and_rotation_channels_are_stable_across_detail_levels() {
+        let base = case();
+        for detail in [
+            Detail::Overview,
+            Detail::Focus(Part::Cpu),
+            Detail::Focus(Part::Board),
+            Detail::Focus(Part::Gpu),
+            Detail::Exterior,
+            Detail::Full,
+        ] {
+            let m = case_detailed(FanLayout::default(), detail);
+            println!(
+                "{detail:?}: {} triangles and {} smooth normals",
+                m.faces.len(),
+                m.vertex_normals.len()
+            );
+            assert!(m.faces.len() <= 95_000);
+            assert_eq!(m.rotors.len(), base.rotors.len());
+            for (a, b) in m.rotors.iter().zip(&base.rotors) {
+                assert_eq!(a.drive.channel(), b.drive.channel());
+                assert_eq!(a.axis.dot(b.axis), 1.);
+            }
+            for f in &m.faces {
+                if let Some(id) = f.rotor {
+                    assert!(usize::from(id) < m.rotors.len());
+                }
+            }
+        }
+    }
 }

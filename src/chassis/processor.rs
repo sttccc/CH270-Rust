@@ -37,6 +37,7 @@ impl Mesh {
     }
 
     fn substrate(&mut self) {
+        let detailed = self.detailed(Part::CpuPackage);
         self.shell(0x112e2f, V::default(), V(40., 40., 1.54), 0.72);
         self.shell(GREEN, Z * 0.772, V(39.8, 39.8, 0.076), 0.75);
         self.shell(0x214b45, Z * -0.78, V(39.8, 39.8, 0.04), 0.75);
@@ -55,6 +56,10 @@ impl Mesh {
                     for i in -2..=2 {
                         let p = side * 17.25 + v * (center + i as f32 * 0.88) + Z * 0.93;
                         self.plane(GOLD, p - Z * 0.10, side * 1.13, v * 0.33);
+                        if detailed {
+                            self.package_passive(p + Z * 0.08, u * 1.88, v * 0.54);
+                            continue;
+                        }
                         self.block(
                             0x8d9ca7,
                             p,
@@ -78,7 +83,28 @@ impl Mesh {
             for i in -10..=10 {
                 let p = V(i as f32 * 1.06, row, 0.84);
                 self.plane(GOLD, p, X * 0.29, Y * 0.55);
-                self.plane(0x1d3033, p + Z * 0.02, X * 0.3, Y * 0.28);
+                if detailed {
+                    self.package_passive(p + Z * 0.15, Y * 1.02, X * 0.54);
+                } else {
+                    self.plane(0x1d3033, p + Z * 0.02, X * 0.3, Y * 0.28);
+                }
+            }
+        }
+        if detailed {
+            // Masked tracks and exposed vias at the two ends of the I/O die.
+            // Keep them on the substrate, outside the die's thermal region.
+            for side in [-1., 1.] {
+                let u = X * side;
+                for i in 0..12 {
+                    let a = V(side * 6.84, 0.12 + i as f32 * 0.71, 0.836);
+                    let b = a + u * (4.9 - i as f32 * 0.27);
+                    let t = (u + Y) * 1.1;
+                    self.plane(0x44856f, (a + b) * 0.5, (b - a) * 0.5, Y * 0.065);
+                    self.plane(0x44856f, b + t * 0.5, t * 0.5, Y * 0.065);
+                    let via = b + t + Z * 0.014;
+                    self.plane(GOLD, via, X * 0.19, Y * 0.19);
+                    self.plane(DARK, via + Z * 0.014, X * 0.092, Y * 0.092);
+                }
             }
         }
         // Underside land pattern. Keep the central keep-out free of contacts.
@@ -98,9 +124,26 @@ impl Mesh {
         for row in -3..=3 {
             for col in -2..=2 {
                 let p = V(col as f32 * 1.68, row as f32 * 1.22, -0.828);
-                self.plane(SILVER, p, X * 0.63, Y * 0.37);
-                self.plane(DARK, p - Z * 0.02, X * 0.38, Y * 0.39);
+                if detailed {
+                    self.package_passive(p - Z * 0.15, X * 1.26, Y * 0.74);
+                } else {
+                    self.plane(SILVER, p, X * 0.63, Y * 0.37);
+                    self.plane(DARK, p - Z * 0.02, X * 0.38, Y * 0.39);
+                }
             }
+        }
+    }
+
+    // Length and width run along positive package axes, including on the back.
+    // The ceramic centre sits just below the two wraparound terminations.
+    fn package_passive(&mut self, p: V, length: V, width: V) {
+        self.block(DARK, p, length * 0.62 + width * 0.91 + Z * 0.32);
+        for side in [-1., 1.] {
+            self.block(
+                SILVER,
+                p + length * (0.39 * side),
+                length * 0.22 + width + Z * 0.38,
+            );
         }
     }
 
@@ -163,6 +206,16 @@ impl Mesh {
                 let t = p + V(x, sign * 1.82, 0.047);
                 self.plane(0x6c8ca1, t, X * 1.21, Y * 0.90);
                 self.plane(0x374f6d, t + V(-0.42, 0., 0.018), X * 0.61, Y * 0.72);
+                if self.detailed(Part::CpuPackage) {
+                    for k in -2..=2 {
+                        self.plane(
+                            0x7198b3,
+                            t + V(-0.42, k as f32 * 0.25, 0.03),
+                            X * 0.49,
+                            Y * 0.053,
+                        );
+                    }
+                }
                 for i in 0..3 {
                     self.plane(
                         0x385876,
@@ -183,46 +236,181 @@ impl Mesh {
     fn spreader(&mut self) {
         // Central nickel-plated cap and two feet on each of the four edges.
         self.shell(0x8d9ea9, Z * 2.49, V(30.2, 30.2, 1.48), 1.05);
-        self.shell(0xc0cbd1, Z * 3.33, V(29.6, 29.6, 0.54), 0.92);
+        self.lid_plate(Z * 3.33, 29.6, 0.54, 0.92);
         for (u, v) in [(X, Y), (Y, X)] {
             for s in [-1., 1.] {
                 for t in [-1., 1.] {
                     let p = u * (s * 16.91) + v * (t * 7.64);
                     self.shell(0xa8b7c0, p + Z * 2.02, V(5.0, 5.0, 2.38), 0.55);
-                    self.shell(0xc0cbd1, p + Z * 3.32, V(4.57, 4.57, 0.53), 0.46);
+                    self.lid_plate(p + Z * 3.32, 4.57, 0.53, 0.46);
                 }
             }
         }
-        // Etched lettering made from strokes in the model's own plane.
-        let word = [
-            [30, 17, 17, 30, 20, 18, 17],
-            [17, 17, 10, 4, 4, 4, 4],
-            [31, 1, 2, 4, 8, 16, 31],
-            [31, 16, 16, 30, 16, 16, 31],
-            [17, 25, 25, 21, 19, 19, 17],
-            [14, 17, 17, 15, 1, 2, 28],
-            [14, 17, 17, 15, 1, 2, 28],
-            [31, 16, 30, 1, 1, 17, 14],
-            [14, 17, 17, 17, 17, 17, 14],
-            [17, 17, 10, 4, 10, 17, 17],
+        self.lid_engraving();
+    }
+
+    // A shallow ground bevel catches a moving reflection on the rim. Its
+    // bottom is buried in the main shell, leaving no stacked coplanar faces.
+    fn lid_plate(&mut self, p: V, width: f32, height: f32, corner: f32) {
+        const NICKEL: u32 = 0xc0cbd1;
+        if !self.detailed(Part::CpuPackage) {
+            self.shell(NICKEL, p, V(width, width, height), corner);
+            return;
+        }
+        let a = width * 0.5;
+        let b = a - corner;
+        let outline = [
+            (-b, -a),
+            (b, -a),
+            (a, -b),
+            (a, b),
+            (b, a),
+            (-b, a),
+            (-a, b),
+            (-a, -b),
         ];
-        for (n, letter) in word.iter().enumerate() {
-            let size = if n < 5 { 0.72 } else { 0.45 };
-            for (i, row) in letter.iter().enumerate() {
-                for j in 0..5 {
-                    if row & (16 >> j) == 0 {
-                        continue;
-                    }
-                    let x = ((n % 5 * 6 + j) as f32 - 14.) * size;
-                    let y = (if n < 5 { 2.8 } else { -3.3 }) + (3. - i as f32) * size;
-                    self.plane(
-                        0x485763,
-                        V(x, y, 3.615),
-                        X * (size * 0.51),
-                        Y * (size * 0.51),
-                    );
+        let bottom = outline.map(|(x, y)| p + V(x, y, -height * 0.5));
+        let rim = bottom.map(|v| v + Z * (height - 0.23));
+        let top =
+            outline.map(|(x, y)| p + V(x - x.signum() * 0.28, y - y.signum() * 0.28, height * 0.5));
+        for i in 0..8 {
+            let j = (i + 1) % 8;
+            self.quad(0x97a9b3, bottom[i], bottom[j], rim[j], rim[i]);
+            self.quad(0xdbe3e7, rim[i], rim[j], top[j], top[i]);
+            if (1..7).contains(&i) {
+                self.quad(NICKEL, top[0], top[i], top[j], top[0]);
+                self.quad(NICKEL, bottom[0], bottom[j], bottom[i], bottom[0]);
+            }
+        }
+    }
+
+    fn lid_engraving(&mut self) {
+        // Local strokes for RYZEN / 9950X use fewer faces than a dot matrix.
+        // Join adjacent stroke edges at their bisector to avoid pixel steps.
+        type Stroke = &'static [(i8, i8)];
+        const NINE: &[Stroke] = &[&[
+            (1, 0),
+            (6, 0),
+            (8, 2),
+            (8, 10),
+            (6, 12),
+            (2, 12),
+            (0, 10),
+            (0, 7),
+            (2, 5),
+            (8, 5),
+        ]];
+        const WORD: [&[Stroke]; 10] = [
+            &[
+                &[(0, 0), (0, 12), (6, 12), (8, 10), (8, 7), (6, 5), (0, 5)],
+                &[(4, 5), (8, 0)],
+            ],
+            &[&[(0, 12), (4, 6), (8, 12)], &[(4, 6), (4, 0)]],
+            &[&[(0, 12), (8, 12), (0, 0), (8, 0)]],
+            &[&[(8, 12), (0, 12), (0, 0), (8, 0)], &[(0, 6), (7, 6)]],
+            &[&[(0, 0), (0, 12), (8, 0), (8, 12)]],
+            NINE,
+            NINE,
+            &[&[
+                (8, 12),
+                (0, 12),
+                (0, 7),
+                (6, 7),
+                (8, 5),
+                (8, 2),
+                (6, 0),
+                (2, 0),
+                (0, 2),
+            ]],
+            &[&[
+                (4, 0),
+                (2, 0),
+                (0, 2),
+                (0, 10),
+                (2, 12),
+                (6, 12),
+                (8, 10),
+                (8, 2),
+                (6, 0),
+                (4, 0),
+            ]],
+            &[&[(0, 12), (8, 0)], &[(0, 0), (8, 12)]],
+        ];
+        for (i, letter) in WORD.iter().enumerate() {
+            let (size, y) = if i < 5 { (0.36, 2.8) } else { (0.225, -3.3) };
+            let origin = V(((i % 5) as f32 * 12. - 28.) * size, y - 6. * size, 3.625);
+            for (index, stroke) in letter.iter().enumerate() {
+                let origin = origin + Z * (index as f32 * 0.012);
+                let point =
+                    |k: usize| origin + V(stroke[k].0 as f32, stroke[k].1 as f32, 0.) * size;
+                let edge = |k: usize| {
+                    let p = point(k);
+                    let before = (p - point(k.saturating_sub(1))).unit();
+                    let after = (point((k + 1).min(stroke.len() - 1)) - p).unit();
+                    let offset = Z.cross(before + after) * (size * 0.80 / (1. + before.dot(after)));
+                    (p - offset, p + offset)
+                };
+                let mut last = edge(0);
+                for k in 1..stroke.len() {
+                    let next = edge(k);
+                    self.quad(0x43535e, last.0, next.0, next.1, last.1);
+                    last = next;
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chassis::Detail;
+
+    #[test]
+    fn package_detail_keeps_dies_below_the_lid_and_in_their_original_zones() {
+        let mut overview = Mesh::default();
+        overview.processor();
+        let mut close = Mesh {
+            detail: Detail::Focus(Part::CpuPackage),
+            ..Mesh::default()
+        };
+        close.processor();
+        let extra = close.faces.len() - overview.faces.len();
+        println!("CPU package +{extra} triangles");
+        assert!((1..=5000).contains(&extra));
+        let mut zones = [false; 3];
+        let mut top = f32::NEG_INFINITY;
+        let mut ceiling = f32::INFINITY;
+        for f in &close.faces {
+            match (f.part, f.zone) {
+                (Part::CpuLid, Some(Zone::Cpu)) => {
+                    for v in f.vertices {
+                        // Central cap corners extend along both axes. Each
+                        // perimeter foot extends along only one of them.
+                        if (v.0 - CENTER.0).abs().min((v.1 - CENTER.1).abs()) > 13. {
+                            ceiling = ceiling.min(v.2);
+                        }
+                    }
+                }
+                (Part::CpuPackage, None) => {}
+                (Part::CpuPackage, Some(zone)) => {
+                    let (index, centre) = match zone {
+                        Zone::Iod => (0, IOD),
+                        Zone::Ccd1 => (1, CCD[0]),
+                        Zone::Ccd2 => (2, CCD[1]),
+                        _ => panic!("unexpected die zone {zone:?}"),
+                    };
+                    zones[index] = true;
+                    for v in f.vertices {
+                        let d = v - (CENTER + installed(centre));
+                        assert!(d.0.abs() < 4.8 && d.1.abs() < 6.7);
+                        top = top.max(v.2);
+                    }
+                }
+                _ => panic!("unexpected CPU surface {f:?}"),
+            }
+        }
+        assert!(zones.into_iter().all(|present| present));
+        assert!(top < ceiling && ceiling.is_finite());
     }
 }
