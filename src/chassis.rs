@@ -236,6 +236,13 @@ const ICE: u32 = 0xff9ff5ff;
 const MINT: u32 = 0xff36ffdd;
 const LILAC: u32 = 0xffbeb2ff;
 
+// The software renderer and GLB use individual wires. A hardware renderer
+// can integrate their coverage over each pixel of the underlying panel.
+pub const SIDE_PANEL: u32 = 0x3379aacf;
+pub const SIDE_WIRE: u32 = 0x327995b0;
+pub const ROOF_PANEL: u32 = 0x3e95bad0;
+pub const ROOF_WIRE: u32 = 0x567799b3;
+
 impl Mesh {
     // Reserve the fixed case and the selected fan count separately. Avoid
     // allocating a full enclosure for a single-fan close-up or repeated growth
@@ -365,8 +372,10 @@ impl Mesh {
         self.part = Part::Case;
         for x in [-144., 144.] {
             for z in [-108.5, 108.5] {
-                self.shell(SILVER, V(x, 29., z), V(8., 412., 8.), 1.4);
-                self.block(0xffb4def3, V(x, 29., z + 3.95), V(1., 412., 0.1));
+                // Recess the front face by 0.06 mm for the inlay without
+                // changing either outside plane of the 225 mm case.
+                self.shell(SILVER, V(x, 29., z - 0.03), V(8., 412., 7.94), 1.4);
+                self.plane(0xffb4def3, V(x, 29., z + 4.), X * 0.5, Y * 206.);
             }
             for y in [-181., 239.] {
                 self.block(SILVER, V(x, y, 0.), V(8., 8., 209.));
@@ -410,25 +419,20 @@ impl Mesh {
         self.plane(0x1299dafa, V(-22., 29., 111.), X * 118., Y * 206.);
         self.plane(0x456286a7, V(0., 29., -111.), X * 140., Y * 206.);
         for x in [-146., 146.] {
-            self.plane(0x3379aacf, V(x, 29., 0.), Z * 104., Y * 206.);
+            self.plane(SIDE_PANEL, V(x, 29., 0.), Z * 104., Y * 206.);
             for i in -12..=12 {
-                self.plane(0x327995b0, V(x, 29., i as f32 * 8.), Z * 0.55, Y * 205.);
+                self.plane(SIDE_WIRE, V(x, 29., i as f32 * 8.), Z * 0.55, Y * 205.);
             }
             for i in -25..=25 {
-                self.plane(
-                    0x327995b0,
-                    V(x, 29. + i as f32 * 8., 0.),
-                    Z * 104.,
-                    Y * 0.55,
-                );
+                self.plane(SIDE_WIRE, V(x, 29. + i as f32 * 8., 0.), Z * 104., Y * 0.55);
             }
         }
-        self.plane(0x3e95bad0, V(0., 240., 0.), X * 140., Z * 104.);
+        self.plane(ROOF_PANEL, V(0., 240., 0.), X * 140., Z * 104.);
         for i in -17..=17 {
-            self.plane(0x567799b3, V(i as f32 * 8., 240., 0.), Z * 104., X * 0.63);
+            self.plane(ROOF_WIRE, V(i as f32 * 8., 240., 0.), Z * 104., X * 0.63);
         }
         for i in -12..=12 {
-            self.plane(0x567799b3, V(0., 240., i as f32 * 8.), X * 140., Z * 0.63);
+            self.plane(ROOF_WIRE, V(0., 240., i as f32 * 8.), X * 140., Z * 0.63);
         }
     }
     fn base(&mut self) {

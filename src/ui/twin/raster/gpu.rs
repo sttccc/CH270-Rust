@@ -4,8 +4,8 @@ use super::{
     super::RenderKey,
     region::{Rect, Sweep},
 };
-use super::{Camera, DIST, HEIGHT, Image, Mesh, Part, Projection, V, WIDTH, finish, live, samples};
-use ch270::chassis::{ROTORS, Rotor, ZONES};
+use super::{Camera, DIST, HEIGHT, Image, Mesh, Part, Projection, V, WIDTH, finish, live};
+use ch270::chassis::{ROOF_PANEL, ROOF_WIRE, ROTORS, Rotor, SIDE_PANEL, SIDE_WIRE, ZONES};
 use windows::{
     Win32::{
         Foundation::{E_FAIL, HMODULE, RECT},
@@ -46,7 +46,7 @@ struct Vertex {
     color: u32,
     part: u32,
     rotor: u32,
-    zone: u32,
+    zone_or_wire: u32,
 }
 
 // Matches the float4 registers of Camera in scene.hlsl.
@@ -64,6 +64,7 @@ struct Uniforms {
 
 struct Targets {
     size: (usize, usize),
+    ss: usize,
     color: ID3D11RenderTargetView,
     depth: ID3D11DepthStencilView,
     inputs: [Option<ID3D11ShaderResourceView>; 2],
@@ -72,11 +73,26 @@ struct Targets {
     staging: ID3D11Texture2D,
 }
 
+// Keep the same sample grid while dragging, coasting and at rest. Cover
+// 100–200% DPI with a budget of 80 MiB for RGBA8 + D32 scene textures.
+fn samples(width: usize, height: usize) -> usize {
+    if width.saturating_mul(height) <= 80 * 1024 * 1024 / (4 * 8) && width.max(height) <= 8192 {
+        2
+    } else {
+        1
+    }
+}
+
 impl Targets {
     fn new(device: &ID3D11Device, width: usize, height: usize) -> Result<Self> {
-        // During motion the viewport uses only the upper left quarter.
-        // This avoids reallocating targets at the start/end of every drag.
-        let ss = samples(width, height, false);
+        let ss = samples(width, height);
+        match Self::allocate(device, width, height, ss) {
+            Err(_) if ss > 1 => Self::allocate(device, width, height, 1),
+            result => result,
+        }
+    }
+
+    fn allocate(device: &ID3D11Device, width: usize, height: usize, ss: usize) -> Result<Self> {
         let full = D3D11_TEXTURE2D_DESC {
             Width: (width * ss) as u32,
             Height: (height * ss) as u32,
@@ -134,6 +150,7 @@ impl Targets {
         unsafe {
             Ok(Self {
                 size: (width, height),
+                ss,
                 color: create(|o| device.CreateRenderTargetView(&rgb, None, Some(o)))?,
                 depth: create(|o| device.CreateDepthStencilView(&z, Some(&write_depth), Some(o)))?,
                 inputs: [
@@ -248,6 +265,14 @@ impl Renderer {
                 if (1..255).contains(&(face.color >> 24)) != transparent {
                     continue;
                 }
+                // The panel shader replaces coplanar translucent wire strips.
+                // Reuse the otherwise empty thermal attribute on those panes.
+                let zone_or_wire = match (face.part, face.color) {
+                    (Part::Case, SIDE_WIRE | ROOF_WIRE) => continue,
+                    (Part::Case, SIDE_PANEL) => SIDE_WIRE,
+                    (Part::Case, ROOF_PANEL) => ROOF_WIRE,
+                    _ => face.zone.map_or(0, |z| z as u32 + 1),
+                };
                 if transparent {
                     glass.push((data.len() as u32, face.vertices, face.part));
                 } else {
@@ -260,7 +285,7 @@ impl Renderer {
                         color: face.color,
                         part: face.part as u32,
                         rotor: face.rotor.map_or(0, |i| u32::from(i) + 1),
-                        zone: face.zone.map_or(0, |z| z as u32 + 1),
+                        zone_or_wire,
                     });
                 }
             }
@@ -423,20 +448,23 @@ impl Renderer {
             selected: focus,
             width,
             height,
-            quick,
             frame,
             ..
         } = key;
-        let ss = samples(width, height, quick);
+        let resized = self.targets.as_ref().map(|t| t.size) != Some((width, height));
+        if resized {
+            self.targets = None;
+            self.targets = Some(Targets::new(&self.device, width, height)?);
+        }
+        let t = self
+            .targets
+            .as_ref()
+            .ok_or_else(|| Error::from_hresult(E_FAIL))?;
+        let ss = t.ss;
         let (w, h) = (width * ss, height * ss);
         let proj = Projection::new(cam, w, h);
         let full = Rect::full(width, height);
-        let dirty = if self
-            .targets
-            .as_ref()
-            .is_some_and(|t| t.size == (width, height))
-            && (image.width, image.height) == (width, height)
-        {
+        let dirty = if !resized && (image.width, image.height) == (width, height) {
             Sweep::changed(&self.sweeps, last, key, &proj, ss)
         } else {
             full
@@ -471,7 +499,7 @@ impl Renderer {
                 proj.perspective,
                 proj.spread.max(proj.clearance),
                 super::lens(cam).floor,
-                quick as u8 as f32,
+                0.,
             ],
             viewport: [WIDTH as f32, HEIGHT as f32, cam.zoom, proj.emphasis],
             shifts: PARTS.map(|p| {
@@ -497,14 +525,6 @@ impl Renderer {
             ..Default::default()
         };
         let indices = self.glass_order(&proj);
-        if self.targets.as_ref().map(|t| t.size) != Some((width, height)) {
-            self.targets = None;
-            self.targets = Some(Targets::new(&self.device, width, height)?);
-        }
-        let t = self
-            .targets
-            .as_ref()
-            .ok_or_else(|| Error::from_hresult(E_FAIL))?;
         let ctx = &self.context;
         unsafe {
             // The buffers match the exact sizes of params and indices. D3D11
@@ -682,6 +702,53 @@ mod tests {
     }
 
     #[test]
+    fn sample_budget_covers_common_windows_scales() {
+        for pair in [
+            (960, 632),
+            (1200, 790),
+            (1440, 948),
+            (1680, 1106),
+            (1920, 1264),
+        ] {
+            assert_eq!(samples(pair.0, pair.1), 2);
+        }
+        assert_eq!(samples(2400, 1580), 1);
+        assert_eq!(samples(8193, 32), 1);
+    }
+
+    #[test]
+    #[ignore = "requires a D3D11 adapter, no sensors or HID"]
+    fn dragging_and_resting_resolve_the_same_image() -> Result<()> {
+        let device = Device::new()?;
+        let mut renderer = Renderer::new(&device, &ch270::chassis::case())?;
+        let frame = live::Frame {
+            phases: [0.47; ROTORS],
+            ..Default::default()
+        };
+        for (w, h) in [(1200, 790), (1440, 948), (1920, 1264)] {
+            let cam = Camera {
+                yaw: 0.61,
+                pitch: 0.32,
+                ..Default::default()
+            };
+            let mut moving = renderer.render(cam, Part::Empty, w, h, true, frame)?;
+            assert_eq!(renderer.targets.as_ref().unwrap().ss, 2);
+            let mut still = renderer.render(cam, Part::Empty, w, h, false, frame)?;
+            assert!(!moving.spots.is_empty());
+            for img in [&mut moving, &mut still] {
+                img.update(Some([44, 36, 2, 1105]), false);
+            }
+            assert!(
+                moving.pixels == still.pixels,
+                "drag quality changed at {w}x{h}"
+            );
+            assert!(moving.ids == still.ids);
+            assert_eq!(moving.anchors, still.anchors);
+        }
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires a real D3D11 adapter, no sensors or HID"]
     fn spinning_regions_match_full_redraw_including_leds_and_hits() -> Result<()> {
         let scene = ch270::chassis::case();
@@ -734,7 +801,7 @@ mod tests {
                     _ => key.frame.tints[0] = Some(0xf8a529),
                 }
                 if width == 1200 && i == 0 {
-                    let ss = samples(width, height, false);
+                    let ss = renderer.targets.as_ref().unwrap().ss;
                     let proj = Projection::new(camera, width * ss, height * ss);
                     let r = Sweep::changed(&renderer.sweeps, Some(last), key, &proj, ss);
                     area = (r.x1 - r.x0) * (r.y1 - r.y0);

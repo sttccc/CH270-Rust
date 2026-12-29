@@ -7,7 +7,7 @@ cbuffer Camera : register(b0) {
     float4 horizontal, vertical, eye; // eye.w = PCB inspection light
     float4 projection; // centre in pixels, scale, eye distance
     float4 canvas;     // raster size, samples per axis, selected part
-    float4 mode;       // perspective, part separation, ground opacity, dragging
+    float4 mode;       // perspective, part separation, ground opacity, reserved
     float4 viewport;   // logical size, zoom, highlight strength
     float4 delta[16]; // translation and hidden flag, shared with the CPU renderer
     Spin spins[11];
@@ -20,12 +20,13 @@ struct Vertex {
     uint color : COLOR;
     uint part : PART;
     uint rotor : ROTOR;
-    uint zone : ZONE;
+    uint zoneOrWire : ZONE;
 };
 struct Fragment {
     float4 position : SV_Position;
     float3 local : TEXCOORD;
     noperspective float4 color : COLOR;
+    nointerpolation uint wire : TEXCOORD1;
 };
 
 float3 rotateBlade(float3 v, Spin s) {
@@ -69,9 +70,11 @@ Fragment geometry(Vertex v) {
         float3 peak = max(0, lit - 219);
         rgb = min(219, lit) + peak * 36 / (36 + peak);
     }
-    float4 tint = v.zone ? tints[v.zone - 1] : 0.0;
+    f.wire = v.zoneOrWire > 255u ? v.zoneOrWire : 0;
+    uint zone = f.wire ? 0 : v.zoneOrWire;
+    float4 tint = zone ? tints[zone - 1] : 0.0;
     if (tint.w && !a) {
-        float amount = (v.zone >= 3 ? 78 : 22) + rgb.g * (68.0 / 255) + (v.part == (uint)canvas.w ? 35 * viewport.w : 0);
+        float amount = (zone >= 3 ? 78 : 22) + rgb.g * (68.0 / 255) + (v.part == (uint)canvas.w ? 35 * viewport.w : 0);
         rgb = lerp(rgb, tint.rgb, amount / 256);
     }
     else if (v.part == (uint)canvas.w) rgb = lerp(rgb, float3(0, 212, 180), viewport.w * 100.0 / 256);
@@ -79,6 +82,12 @@ Fragment geometry(Vertex v) {
     // Opaque pixels store a part ID in alpha. Glass only writes RGB.
     f.color = float4(rgb, (a == 0 || a == 255) ? v.part : a) / 255;
     return f;
+}
+
+// Integral of a periodic wire cross-section. Differencing the endpoints
+// gives fractional area even when a tilted pixel spans several 8 mm cells.
+float2 wireIntegral(float2 t, float duty) {
+    return floor(t) * duty + min(frac(t), duty);
 }
 
 float4 surface(Fragment f) : SV_Target {
@@ -92,6 +101,23 @@ float4 surface(Fragment f) : SV_Target {
         c = lerp(c, float3(245, 254, 255) / 255, strength * white / 256);
         float shade = clamp((120 - f.local.z) * 0.22 + (240 - f.local.y) * 0.039, 0, 64);
         c = lerp(c, float3(15, 35, 49) / 255, strength * shade / 256);
+    }
+    [branch] if (f.wire != 0) {
+        bool roof = abs(f.local.y - 240) < 1;
+        float2 uv = roof ? f.local.xz : float2(f.local.z, f.local.y - 29);
+        float duty = (roof ? 1.26 : 1.10) / 8;
+        float2 t = uv / 8 + duty * 0.5;
+        float2 span = max(fwidth(t), 0.0001);
+        float2 area = saturate((wireIntegral(t + span * 0.5, duty)
+                              - wireIntegral(t - span * 0.5, duty)) / span);
+        // No extra wire along the border where the panel meets the frame.
+        float2 last = roof ? float2(17, 12) : float2(12, 25);
+        area *= saturate((last + 0.5 - abs(uv / 8)) / span + 0.5);
+        float2 opacity = area * ((f.wire >> 24) / 255.0);
+        float a = 1 - (1 - opacity.x) * (1 - opacity.y);
+        float3 wire = float3(f.wire >> 16 & 255, f.wire >> 8 & 255, f.wire & 255) / 255;
+        float total = a + f.color.a * (1 - a);
+        return float4(lerp(c, wire, a / total), total);
     }
     return float4(c, f.color.a);
 }
@@ -152,11 +178,11 @@ float3 shaded(int2 p, int ss) {
     return lerp(c.rgb, float3(15, 35, 49) / 255, shade / 256);
 }
 
-// Resolve color only. Exactly one depth and ID sample feeds both LED projection
-// and picking; averaging either value across silhouettes would invent hits.
-uint resolve(float4 pos : SV_Position) : SV_Target {
-    int ss = (int)canvas.z;
-    int2 p = int2(pos.xy) * ss;
+// A narrow reconstruction filter extends one subpixel beyond the central
+// 2x2 footprint. Only sample the outer ring in colour, keeping contact
+// shadows local. Four inner weights of 3/16 and eight outer weights of
+// 1/32 sum to one. Flat regions and the native GDI text stay sharp.
+float3 resolveColor(int2 p, int ss) {
     float3 c = shaded(p, ss);
     if (ss == 2) {
         c += shaded(p + int2(1,0), ss);
@@ -164,6 +190,32 @@ uint resolve(float4 pos : SV_Position) : SV_Target {
         c += shaded(p + int2(1,1), ss);
         c *= 0.25;
     }
+    if (all(p >= 1) && all(p + ss < canvas.xy)) {
+        if (ss == 2) {
+            float3 center = colors[p].rgb + colors[p + int2(1,0)].rgb
+                          + colors[p + int2(0,1)].rgb + colors[p + int2(1,1)].rgb;
+            float3 ring = colors[p + int2(-1,0)].rgb + colors[p + int2(-1,1)].rgb
+                        + colors[p + int2(2,0)].rgb + colors[p + int2(2,1)].rgb
+                        + colors[p + int2(0,-1)].rgb + colors[p + int2(1,-1)].rgb
+                        + colors[p + int2(0,2)].rgb + colors[p + int2(1,2)].rgb;
+            c += (ring - 2 * center) * (1.0 / 32);
+        } else {
+            // Native-resolution fallback for very large windows or limited VRAM.
+            float3 laplacian = colors[p + int2(-1,0)].rgb + colors[p + int2(1,0)].rgb
+                             + colors[p + int2(0,-1)].rgb + colors[p + int2(0,1)].rgb
+                             - 4 * colors[p].rgb;
+            c += laplacian * (1.0 / 12);
+        }
+    }
+    return c;
+}
+
+// Exactly one depth and ID sample feeds both LED projection and picking.
+// Averaging either value across silhouettes would invent hits.
+uint resolve(float4 pos : SV_Position) : SV_Target {
+    int ss = (int)canvas.z;
+    int2 p = int2(pos.xy) * ss;
+    float3 c = resolveColor(p, ss);
     uint4 b = (uint4)round(saturate(float4(c, colors[p].a)) * 255);
     // Only the front of the LED strip needs depth on the host. Encode a
     // plane flag with the picking ID instead of reading a second 32-bit image.

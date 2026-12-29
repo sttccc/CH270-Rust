@@ -637,12 +637,43 @@ fn spot(p: V, pixel: usize, base: u32) -> Option<Spot> {
     None
 }
 
-fn samples(width: usize, height: usize, quick: bool) -> usize {
+fn software_samples(width: usize, height: usize, quick: bool) -> usize {
     if quick || width * height > 1_350_000 {
         1
     } else {
         2
     }
+}
+
+// A small cross filter for native-resolution software frames. Read from the
+// raster buffer while resolving into Image, without another full-sized copy.
+fn soften_edge(pixels: &[u32], i: usize, stride: usize) -> u32 {
+    let center = pixels[i];
+    let neighbours = [
+        pixels[i - 1],
+        pixels[i + 1],
+        pixels[i - stride],
+        pixels[i + stride],
+    ];
+    // Mix 3/4 centre and 1/16 of each neighbour. Separate the packed
+    // channels during addition to prevent carries from bleeding into green.
+    let channel = |mask: u32| {
+        let sum = neighbours
+            .into_iter()
+            .fold(12 * (center & mask), |a, c| a + (c & mask));
+        ((sum + (0x080808 & mask)) >> 4) & mask
+    };
+    channel(0xff00ff) | channel(0x00ff00)
+}
+
+#[test]
+fn native_edge_filter_preserves_solid_colours_and_channel_boundaries() {
+    for color in [0, 0xffffff, 0x9f205c] {
+        assert_eq!(soften_edge(&[color; 9], 4, 3), color);
+    }
+    let mut pixels = [0x00ff00; 9];
+    pixels[4] = 0xff00ff;
+    assert_eq!(soften_edge(&pixels, 4, 3), 0xbf40bf);
 }
 
 // In the CPU fallback a stationary camera may have live rotors for hours.
@@ -732,7 +763,7 @@ impl Software {
         // Keep full shading at native resolution during continuous motion.
         // Restore supersampling once there are no animated inputs.
         let reuse = spinning && !quick;
-        let ss = samples(width, height, quick || reuse);
+        let ss = software_samples(width, height, quick || reuse);
         let (w, h) = (width * ss, height * ss);
         let proj = Projection::new(cam, w, h);
         let mut fixed = key;
@@ -775,7 +806,11 @@ impl Software {
         }
         finish(Image::default(), key, scene.layout, ss, &proj, |x, y| {
             let i = y * ss * w + x * ss;
-            let c = if ss == 1 {
+            // Only soften a moving camera. The cached rotor layer must
+            // never smear blade pixels into a different, stationary part.
+            let c = if quick && x > 0 && y > 0 && x + 1 < w && y + 1 < h {
+                soften_edge(&fb.color, i, w)
+            } else if ss == 1 {
                 fb.color[i]
             } else {
                 let p = mix(fb.color[i], fb.color[i + 1], 128);
