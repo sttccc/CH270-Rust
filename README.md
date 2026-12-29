@@ -1,14 +1,14 @@
 # CH270 Rust
 
-**v0.5.6 · Windows 10 / 11 x64 本地预览版**　[开始使用](#开始使用) · [风扇布局](#风扇布局) · [传感器来源](#传感器来源) · [测点管理](#测点管理) · [登录启动](#登录启动) · [开发历程](#开发历程) · [开发文档](#开发文档) · [English](#english)
+**v0.5.6 正式版 · Windows 10 / 11 x64**　[下载 ZIP](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip) · [SHA-256 校验文件](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip.sha256) · [发布说明](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.6) · [English](#english)
 
 CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显底座控制软件。你可以让实体底座一直显示 CPU 温度和风扇转速，同时在电脑上转动 3D 机箱，点开显卡看功耗，或翻到主板背面查看硬盘温度。
 
-**v0.5.6 支持按硬件选择传感器来源。** 可以让 PawnIO 读 CPU 和主板，让 NVIDIA 驱动直接提供显卡数据。按 `F5` 查看原始测点、设置别名或指定某一栏用哪个读数。
+**v0.5.6 支持按硬件选择传感器来源。** 可以让 PawnIO 读 CPU 和主板，让 NVIDIA 驱动直接提供显卡数据。按 `F5` 查看原始测点、设置别名或指定某一栏用哪个读数。旋转机箱时保留抗锯齿，查看硬件时可直接切换到设置，再按 `Esc` 回到原来的视角。
 
-**上一公开测试版 v0.5.4**　[单文件 EXE](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.4/ch270.exe) · [完整 ZIP](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.4/CH270-Rust-v0.5.4-Windows-x64.zip) · [版本说明和校验文件](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.4) · [19 秒风扇布局演示](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.4/CH270-v0.5.4.mp4)
+**解压 ZIP 后运行 `ch270.exe`。** 程序可单独运行，压缩包另附操作演示、使用说明、可编辑的 GLB 模型和第三方许可。可用 PawnIO 或 HWiNFO 独立采集，也可沿用 DeepCool 传感器服务。
 
-两种下载包含同一个程序。只想使用软件，下载 EXE 即可。ZIP 另附使用说明、演示、截图、可编辑的 GLB 模型和第三方许可。安装 **PawnIO** 或启用 **HWiNFO** 共享内存后即可独立采集，也可沿用 DeepCool 传感器服务。
+[开始使用](#开始使用) · [风扇布局](#风扇布局) · [传感器来源](#传感器来源) · [测点管理](#测点管理) · [登录启动](#登录启动) · [开发历程](#开发历程) · [开发文档](#开发文档)
 
 ## v0.5.6 操作入口
 
@@ -26,7 +26,7 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 面板打开时可直接点顶栏切换。在「设置」或「动态监测」中也能点数显底座。点“完成”、×、面板外空白处或按 `Esc` 返回原来的部件和视角。
 
-主界面与三个设置页截图来自 v0.5.6 的只读预览。使用公开版 v0.5.4 时，请在底座设置里选择数据来源。
+从 v0.5.4 升级后，数据来源和登录启动都在「设置」里。点击模型底座只调整数显。
 
 ## 软件特色
 
@@ -35,11 +35,11 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 - **直接点底座换屏。** 点击模型底座或按 `F2`，预览实体屏的四项读数，切换 CPU / GPU、温度单位或熄屏。CPU 的第四栏可固定为转速或主频，不轮播。[查看底座显示](docs/images/CH270-settings.png)
 - **关闭窗口后继续刷新。** 程序收进托盘后释放 3D 场景，继续每秒更新底座。支持登录启动、唤醒后重新采样和设备重连。[查看显示与启动](#显示与启动)
 
-![v0.5.5 的 19 秒演示，从视图菜单进入拆解视图，查看显卡、机箱、全局设置和底座，再回到显卡](docs/images/CH270-tour.webp)
+![v0.5.6 的 19 秒操作演示，查看显卡 PCB、硬件来源、测点管理、风扇布局和底座显示](docs/images/CH270-tour.webp)
 
 [查看拆解视图](docs/images/CH270-exploded.png) · [反馈兼容性](https://github.com/sttccc/CH270-Rust/issues/new/choose)
 
-上方动图来自 v0.5.5 的只读预览。打开显卡详情后，可以直接切换到机箱、设置或底座显示，关闭面板后会回到显卡。实际读数取决于当前电脑和数据来源。程序读取传感器并更新数显底座，不调节风扇、水泵或灯效。
+上方动图来自 v0.5.6 的只读预览。打开显卡详情后，可以直接切换到机箱、设置或底座显示，关闭面板后会回到显卡。实际读数取决于当前电脑和数据来源。程序读取传感器并更新数显底座，不调节风扇、水泵或灯效。
 
 > 想先试用 3D 界面，可以在下载目录打开 PowerShell，运行 `.\ch270.exe --preview`。只读预览可与旧版并行，不写底座、不保存设置。
 
@@ -62,7 +62,7 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 点显卡或在主界面按 `F4`，散热器会移开，显卡 PCB 转到横向。拖动可查看侧面和背面，滚轮缩放。右下角的 **查看整卡** 和 **拆开查看 PCB** 可以来回切换。[查看整卡截图](docs/images/CH270-gpu.png)
 
-![显卡 PCB 和四个实测数据标注](docs/images/CH270-pcb.png)
+![显卡 PCB 和 NVML 提供的温度、功耗与频率标注](docs/images/CH270-pcb.png)
 
 - 核心与四颗显存分别按 GPU 温度和显存结温着色。四颗显存共用驱动上报的一项结温。供电接口旁显示整卡功耗，金手指旁显示 PCIe 总线负载。
 - PCB 示意图用于定位读数。更换显卡后，右侧型号和读数随实际采集结果变化，模型外形与元件位置保持不变。
@@ -201,13 +201,13 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 | [v0.5.3 · 公开测试版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.3) | 汇总 v0.5 系列的改进。主板正面显示分区温度，点 CPU 可查看双 CCD 开盖模型，支持旋转、缩放和合盖。 |
 | [v0.5.4 · 公开测试版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.4) | 新增风扇布局。支持逐把增删、正反叶与正反装、侧面三把 120 mm 或两把 140 mm，以及独立转速绑定。点击底扇可从下方查看中空底座和进风网。 |
 | v0.5.5 · 本地预览版 | 顶栏精简为视图、机箱、设置。动态监测和风扇布局可直接切换。数据来源和登录启动移到设置，底座只保留数显控制。 |
-| v0.5.6 · 本地预览版 | 六类硬件独立选源，NVIDIA 显卡可直读 NVML。新增测点列表、别名和手动绑定。 |
+| [v0.5.6 · 正式版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.6) | 合入 v0.5.5 的导航改进。六类硬件独立选源，支持 NVML、测点别名和手动绑定。改进转场、旋转抗锯齿和风扇局部重绘。 |
 
 后续先完善 v0.5.x 的硬件兼容性和交互，再规划 v0.6.0。
 
 ## 开始使用
 
-1. 保存 `ch270.exe` 到固定目录，或解压完整 ZIP。两种方式任选其一。采集模块使用 Windows 的 .NET Framework 4.7.2 或更高版本，建议使用 Windows 10 / 11 x64 和 .NET Framework 4.8。
+1. 下载 Windows x64 ZIP 并解压到固定目录。从旧版升级时，请先在托盘菜单中退出旧版，关闭主窗口只会收进托盘。原有设置保存在用户目录。采集模块需要 .NET Framework 4.7.2 或更高版本。
 2. 如正在运行 DeepCool 桌面程序，请从托盘退出它。无需卸载或停服务。若原厂软件同时负责调速，先确认退出它不会影响你的调速方案。
 3. 打开 `ch270.exe`。未检测到 PawnIO、DeepCool 或可用的 HWiNFO 共享内存时，程序会显示“安装选项”。可以前往 [PawnIO 官网](https://pawnio.eu/) 安装标准签名版驱动，或访问 [DeepCool 下载中心](https://global.deepcool.com/downloadpage/)。也可跳过，之后从 **设置 → 常规 → 安装选项** 再打开。程序不会静默安装驱动。
 4. 按 `Ctrl+,` 打开 **设置 → 常规**，选择全局来源，需要时在 **硬件来源** 为个别硬件单独选择。使用 PawnIO 读取 CPU 和主板风扇时，推荐按下方[登录启动](#登录启动)设置一次。只想本次使用时，点击“以管理员身份重启”。HWiNFO、DeepCool 服务和 NVML 可按普通权限读取。
@@ -281,7 +281,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 
 `--check-renderer` 单独渲染一帧并检查底座位置，输出显卡型号。它不访问传感器或底座。硬件渲染失败时该命令返回非零退出码，主程序仍可用软件渲染。
 
-`--verify` 只校验内置采集文件，成功返回退出码 0。单独下载 EXE 的用户可在可写目录中执行 `.\ch270.exe --licenses | Out-Host`，将许可、来源说明和模块源码导出到新目录 `CH270-licenses-v<版本号>`。
+`--verify` 只校验内置采集文件，成功返回退出码 0。单独保留 EXE 的用户可在可写目录中执行 `.\ch270.exe --licenses | Out-Host`，将许可、来源说明和模块源码导出到新目录 `CH270-licenses-v<版本号>`。
 
 若需单独核对数字编码，先退出所有写屏程序，并确认有可用的实时来源，再执行 `.\ch270.exe --check --test | Out-Host`。该命令会向底座写入固定的 **44 °C、36 W、2%、1105 RPM** 共 20 秒。完成后按设置写入一帧实时数据，然后退出。需要持续刷新时重新打开主程序。
 
@@ -314,13 +314,13 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 
 ## English
 
-CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGITAL** case display (USB `3633:0016`). Inspect live temperatures in the 3D case while your physical display keeps showing the CPU or GPU page you chose. The app reads fan speeds without changing fan curves. [Download the previous public build, v0.5.4 for Windows x64](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.4/ch270.exe) or [watch its 19-second fan layout demo](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.4/CH270-v0.5.4.mp4).
+CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGITAL** case display (USB `3633:0016`). Inspect live temperatures in the 3D case while your physical display keeps showing the CPU or GPU page you chose. The app reads fan speeds without changing fan curves. [Download v0.5.6 for Windows x64](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip) · [SHA-256](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip.sha256) · [19-second demo](docs/images/CH270-tour.webp)
 
-In the **v0.5.6 local preview**, press `Ctrl+,` to open **设置 → 常规** and choose a global source. In [硬件来源 (Hardware sources)](docs/images/CH270-sources.png), each group can follow the global setting, use automatic selection or use a specific source. Automatic selection tries PawnIO, HWiNFO, DeepCool and then NVIDIA NVML (GPU index 0 only), skipping unsupported sources. Each group uses one source at a time. If a pinned source goes offline, that group reports the problem while the others continue.
+Press `Ctrl+,` to open **设置 → 常规** and choose a global source. In [硬件来源 (Hardware sources)](docs/images/CH270-sources.png), each group can follow the global setting, use automatic selection or use a specific source. Automatic selection tries PawnIO, HWiNFO, DeepCool and then NVIDIA NVML (GPU index 0 only), skipping unsupported sources. Each group uses one source at a time. If a pinned source goes offline, that group reports the problem while the others continue.
 
 Press `F5` to open [测点管理 (Sensor readings)](docs/images/CH270-points.png). Choose a group, scroll through the pages and click a row to set an alias or assign a compatible reading. If a reading disappears, the app keeps the assignment and temporarily uses automatic matching within the group. For a standalone GPU check run `ch270.exe --check --source nvml --mode gpu`. Specifying `--source` ignores group overrides and bindings for that run.
 
-The [general settings](docs/images/CH270-general.png) show v0.5.6. The [view menu](docs/images/CH270-view.png) and 19-second demo show v0.5.5. In the public v0.5.4 release, source and startup controls are still in the base panel.
+Upgrading from v0.5.4? Exit the old app from the tray before starting the new version. Sensor sources and startup options are now under [Settings](docs/images/CH270-general.png). The base panel controls the physical display.
 
 Drag with the left mouse button to orbit, right-drag to pan and scroll to zoom. Click a component to inspect it or select **视图 → 拆解视图** for an exploded view. Click the display base or press **F2** to open [display settings](docs/images/CH270-settings.png). Press **Esc** or click outside the panel to return to the previous view or component. Changes take effect immediately in normal mode. Run `ch270.exe --preview` for a read-only session alongside an older installation. The case interior is illustrative. The included `docs/CH270.glb` is a static model.
 
@@ -336,7 +336,7 @@ Open **机箱 → 动态监测** (`F3`) to control fan animation and thermal col
 
 The app renders the case on a Direct3D 11 GPU. Click a component to move the camera closer and reveal live details. Press Esc or click empty space to return to your earlier view. You can interrupt a transition by dragging. The app follows the Windows animation setting. Run `ch270.exe --check-renderer` for a standalone hardware test, or `ch270.exe --preview --software` to compare the CPU fallback. Minimizing the window releases the scene while monitoring continues.
 
-1. Run the included Windows x64 app or extract the ZIP for the same executable plus documentation and the GLB model. Run `ch270.exe --check` for diagnostics, `--verify` to check the bundled collector or `--licenses` to export license notices and module sources.
+1. Extract the ZIP and start `ch270.exe`. The executable can run on its own. Run `ch270.exe --check` for diagnostics, `--verify` to check the bundled collector or `--licenses` to export license notices and module sources.
 2. Install [PawnIO](https://pawnio.eu/) and run `ch270.exe` as administrator for CPU and motherboard readings. The app extracts its verified collector on demand. Alternatively, run HWiNFO64 with **Shared Memory Support** enabled. The DeepCool sensor service is optional.
 3. Exit other programs that write to the same case display. The Chinese UI defaults to CPU temperature, package power, usage and fan RPM. Select **频率** for clock speed or **转速** for RPM.
 4. **设置 → 常规 → 安装选项** opens the sensor setup choices. With PawnIO installed, select **自动** or **PawnIO** as the global source, enable **登录时自动启动** and approve elevation once. A per-user logon task starts the verified copy from Program Files at subsequent logins. Uncheck the option to remove the task. Non-GPU groups set to PawnIO or automatic selection can still require elevation when other groups use different sources.
