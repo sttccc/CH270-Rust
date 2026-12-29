@@ -2,6 +2,15 @@
 
 正式版和公开测试版可从 [GitHub Releases](https://github.com/sttccc/CH270-Rust/releases) 下载。文件名相同的构建可用 SHA-256 区分。
 
+## v0.5.8 · 本地材质与光照实验版
+
+[查看实验版窗口](docs/images/CH270-studio.png)。最新公开正式版仍为 [v0.5.6](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.6)。
+
+- 编译时生成摄影棚环境贴图，按不同材质的金属度和粗糙度绘制高光与前玻璃反光。随包 GLB 同步基础颜色、金属度和粗糙度。
+- CPU 温度提示集中在散热器通风孔点阵和饰条上，显卡采用局部着色，保留芯片和 PCB 温区。
+- 增加固定输入的 Direct3D 11 对照测试，导出三个视角并记录 P50、P95 帧耗时。
+- 沿用 Direct3D 11、软件回退和 GDI 界面合成。保留 v0.5.7 的硬件名称管理，采集和底座控制逻辑不变。
+
 ## v0.5.7 · 本地预览版
 
 新增[硬件名称管理](README.md#硬件名称管理)。本版仅供本地预览，当前公开正式版为 [v0.5.6](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.6)。

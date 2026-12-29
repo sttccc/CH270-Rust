@@ -44,7 +44,7 @@ struct Vertex {
     position: [f32; 3],
     normal: [f32; 3],
     color: u32,
-    part: u32,
+    surface: u32, // part ID, metalness, reflection layer, thermal weight
     rotor: u32,
     zone_or_wire: u32,
 }
@@ -278,12 +278,19 @@ impl Renderer {
                 } else {
                     opaque += 3;
                 }
+                let finish = face.finish();
+                let surface = u32::from_le_bytes([
+                    face.part as u8,
+                    finish.metal,
+                    finish.layer,
+                    face.thermal_weight(),
+                ]);
                 for (V(x, y, z), V(a, b, c)) in face.vertices.into_iter().zip(scene.normals(face)) {
                     data.push(Vertex {
                         position: [x, y, z],
                         normal: [a, b, c],
-                        color: face.color,
-                        part: face.part as u32,
+                        color: finish.base,
+                        surface,
                         rotor: face.rotor.map_or(0, |i| u32::from(i) + 1),
                         zone_or_wire,
                     });
@@ -330,7 +337,7 @@ impl Renderer {
             attr(s!("POSITION"), DXGI_FORMAT_R32G32B32_FLOAT, 0),
             attr(s!("NORMAL"), DXGI_FORMAT_R32G32B32_FLOAT, 12),
             attr(s!("COLOR"), DXGI_FORMAT_R32_UINT, 24),
-            attr(s!("PART"), DXGI_FORMAT_R32_UINT, 28),
+            attr(s!("SURFACE"), DXGI_FORMAT_R32_UINT, 28),
             attr(s!("ROTOR"), DXGI_FORMAT_R32_UINT, 32),
             attr(s!("ZONE"), DXGI_FORMAT_R32_UINT, 36),
         ];
@@ -371,6 +378,41 @@ impl Renderer {
             context.RSSetState(&state);
             context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             context.VSSetConstantBuffers(0, Some(&[Some(uniforms.clone())]));
+            // The context owns these immutable bindings until ClearState.
+            // Six vertically stacked maps, no runtime filtering passes.
+            let atlas = D3D11_TEXTURE2D_DESC {
+                Width: super::lighting::SIZE as u32,
+                Height: (super::lighting::SIZE * 6) as u32,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                Usage: D3D11_USAGE_IMMUTABLE,
+                ..Default::default()
+            };
+            let initial = D3D11_SUBRESOURCE_DATA {
+                pSysMem: super::lighting::PROBE.as_ptr().cast(),
+                SysMemPitch: atlas.Width * 4,
+                ..Default::default()
+            };
+            let probe = create(|o| device.CreateTexture2D(&atlas, Some(&initial), Some(o)))?;
+            let srv = create(|o| device.CreateShaderResourceView(&probe, None, Some(o)))?;
+            let sampler = D3D11_SAMPLER_DESC {
+                Filter: D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT,
+                AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+                ComparisonFunc: D3D11_COMPARISON_NEVER,
+                MaxAnisotropy: 1,
+                ..Default::default()
+            };
+            let linear = create(|o| device.CreateSamplerState(&sampler, Some(o)))?;
+            context.VSSetShaderResources(2, Some(&[Some(srv)]));
+            context.VSSetSamplers(0, Some(&[Some(linear)]));
             context.PSSetConstantBuffers(0, Some(&[Some(uniforms.clone())]));
             Ok(Self {
                 layout: create(|o| device.CreateInputLayout(&attributes, geometry_code, Some(o)))?,
@@ -1005,3 +1047,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod studio;

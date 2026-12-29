@@ -1,6 +1,6 @@
 //! Export the same millimetre mesh used by the Windows UI as an editable
 //! glTF 2.0 scene. No sensor samples, personal paths or photos are embedded.
-use ch270::chassis::{self, Face, Part, V};
+use ch270::chassis::{self, Face, Finish, Part, V};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -9,7 +9,8 @@ use std::{
     io::{self, Write},
 };
 
-fn material(color: u32) -> Value {
+fn material(finish: Finish) -> Value {
+    let color = finish.base;
     let linear = |shift: u32| {
         let channel = ((color >> shift) & 255) as f32 / 255.;
         if channel <= 0.04045 {
@@ -23,7 +24,7 @@ fn material(color: u32) -> Value {
     let alpha = if hi == 0 { 1. } else { hi as f32 / 255. };
     let mut m = json!({
         "doubleSided":true,
-        "pbrMetallicRoughness":{"baseColorFactor":[r,g,b,alpha],"metallicFactor":0.20,"roughnessFactor":0.38}
+        "pbrMetallicRoughness":{"baseColorFactor":[r,g,b,alpha],"metallicFactor":finish.metal as f32 / 255., "roughnessFactor":finish.roughness()}
     });
     if alpha < 1. {
         m["alphaMode"] = json!("BLEND");
@@ -46,12 +47,12 @@ fn bounds<'a>(faces: impl Iterator<Item = &'a Face>) -> (V, V) {
 
 fn scene() -> (Value, Vec<u8>) {
     let geometry = chassis::case();
-    let mut groups: BTreeMap<Part, BTreeMap<u32, Vec<&Face>>> = BTreeMap::new();
+    let mut groups: BTreeMap<Part, BTreeMap<Finish, Vec<&Face>>> = BTreeMap::new();
     for f in &geometry.faces {
         groups
             .entry(f.part)
             .or_default()
-            .entry(f.color)
+            .entry(f.finish())
             .or_default()
             .push(f);
     }
@@ -63,7 +64,7 @@ fn scene() -> (Value, Vec<u8>) {
         let (min, max) = bounds(colors.values().flatten().copied());
         let center = (min + max) * 0.5;
         let mut primitives = vec![];
-        for (color, faces) in colors {
+        for (finish, faces) in colors {
             let start = bin.len();
             for f in &faces {
                 for (p, V(nx, ny, nz)) in f.vertices.into_iter().zip(geometry.normals(f)) {
@@ -79,8 +80,8 @@ fn scene() -> (Value, Vec<u8>) {
             let count = faces.len() * 3;
             accessors.push(json!({"bufferView":index,"componentType":5126,"count":count,"type":"VEC3","min":meters(lo-center),"max":meters(hi-center)}));
             accessors.push(json!({"bufferView":index,"byteOffset":12,"componentType":5126,"count":count,"type":"VEC3"}));
-            let mat = *palette.entry(color).or_insert_with(|| {
-                materials.push(material(color));
+            let mat = *palette.entry(finish).or_insert_with(|| {
+                materials.push(material(finish));
                 materials.len() - 1
             });
             primitives.push(json!({"attributes":{"POSITION":pos,"NORMAL":pos+1},"material":mat}));

@@ -1,12 +1,16 @@
 # CH270 Rust
 
-**v0.5.7 本地预览版 · Windows 10 / 11 x64**　[硬件名称管理](#硬件名称管理) · [从源码构建](#从源码构建) · [English](#english)
+**v0.5.8 本地材质与光照实验版 · Windows 10 / 11 x64**　[硬件名称管理](#硬件名称管理) · [从源码构建](#从源码构建) · [English](#english)
 
 **最新正式版 v0.5.6**　[下载 ZIP](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip) · [SHA-256 校验文件](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip.sha256) · [发布说明](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.6)
 
 CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显底座控制软件。你可以让实体底座一直显示 CPU 温度和风扇转速，同时在电脑上转动 3D 机箱，点开显卡看功耗，或翻到主板背面查看硬盘温度。
 
-**v0.5.7 新增硬件名称管理。** 按 `F6` 给硬盘起名「系统盘」「游戏盘」，给机箱风扇标上「顶部排风」「显卡进风」。这个功能需要 v0.5.7 本地预览版，以上 v0.5.6 正式包仍使用默认硬件名称。
+**试用 v0.5.8**　解压本地实验包后，在程序目录运行 `.\ch270.exe --preview`。拖动机箱观察前玻璃的反光和金属、塑料的高光变化，按 `F3` 开关温度着色。预览可与旧版并行，不写入底座、设置或登录任务。
+
+![v0.5.8 实验版窗口，展示新材质、光照和局部温度提示](docs/images/CH270-studio.png)
+
+**硬件名称管理**　从 v0.5.7 起，可按 `F6` 给硬盘起名「系统盘」「游戏盘」，给机箱风扇标上「顶部排风」「显卡进风」。以上 v0.5.6 正式包仍使用默认硬件名称。
 
 **解压 ZIP 后运行 `ch270.exe`。** 程序可单独运行，压缩包另附操作演示、使用说明、可编辑的 GLB 模型和第三方许可。可用 PawnIO 或 HWiNFO 独立采集，也可沿用 DeepCool 传感器服务。
 
@@ -14,9 +18,9 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 ## 操作入口
 
-硬件名称管理截图来自 v0.5.7，其他截图和演示沿用 v0.5.6 或更早版本。
+页首为 v0.5.8 实验版窗口，硬件名称管理截图来自 v0.5.7，其余截图和演示沿用 v0.5.6 或更早版本。
 
-![CH270 Rust v0.5.6 主界面](docs/images/CH270.png)
+[对照查看 v0.5.6 正式版主界面](docs/images/CH270.png)
 
 | 入口 | 常用操作 | 快捷键 |
 | --- | --- | --- |
@@ -25,7 +29,7 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 | 设置 → [常规](docs/images/CH270-general.png) | 选择全局来源、打开安装选项、检查权限、管理登录启动或退出程序 | `Ctrl+,` |
 | 设置 → [硬件来源](docs/images/CH270-sources.png) | 为六类硬件分别选源，查看各组实际来源和异常提示 | — |
 | 设置 → [测点管理](docs/images/CH270-points.png) | 查看读数、修改别名、绑定测点 | `F5` |
-| 设置 → 常规 → [硬件名称管理](#硬件名称管理) | 给部件、风扇和硬盘改名，恢复默认名称（v0.5.7） | `F6` |
+| 设置 → 常规 → [硬件名称管理](#硬件名称管理) | 给部件、风扇和硬盘改名，恢复默认名称（v0.5.7 起） | `F6` |
 | [点击数显底座](docs/images/CH270-settings.png) | 预览四项读数，切换数显开关、显示模式、温度单位、第四栏和 CPU 风扇接口 | `F2` |
 | 点击硬件或标注 | 查看部件详情 | `F4` 依次查看 |
 
@@ -35,7 +39,7 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 ## 硬件名称管理
 
-在 **v0.5.7** 中按 `F6`，或打开 **设置 → 常规 → 硬件名称管理**。选择「核心硬件」「风扇」或「硬盘」，点击要改名的那一行，输入最多 30 个字符，点「保存」。也可以在硬件详情里点名称旁的「改名」，或在「机箱 → 风扇布局」选中已安装的风扇后点「改名」。
+按 `F6`，或打开 **设置 → 常规 → 硬件名称管理**。选择「核心硬件」「风扇」或「硬盘」，点击要改名的那一行，输入最多 30 个字符，点「保存」。也可以在硬件详情里点名称旁的「改名」，或在「机箱 → 风扇布局」选中已安装的风扇后点「改名」。
 
 ![v0.5.7 硬件名称管理](docs/images/CH270-names.png)
 
@@ -150,9 +154,11 @@ PawnIO 在查看硬盘详情、硬盘测点或「硬件名称管理 → 硬盘�
 
 为便于看清叶片，有读数的风扇按实际转速约 1/40 慢放，帧率较低或转速较高时会限制每帧转角。数字始终为传感器读数。系统关闭动画效果时停止旋转，温度和转速继续刷新。
 
-CPU 散热器、顶盖、两块 CCD、I/O 芯片、CPU 插座、GPU、显存、主板供电、芯片组、内存和已绑定的 M.2 硬盘分别按实测温度着色。内存有多个测点时用最高温度。蓝、青绿、橙、红分别对应 30、50、70、90 °C，超出范围时显示端点颜色。色带只用于比较温度变化，不代表硬件报警阈值。切换到华氏度只改变数字和刻度。传感器数据失效时模型恢复原色。
+v0.5.8 将 CPU 温度提示集中到散热器的通风孔点阵和饰条，显卡也采用局部着色，让大面积外壳保留材质原色。CPU 顶盖、两块 CCD、I/O 芯片、CPU 插座、GPU 核心、显存、主板供电、芯片组、内存和已绑定的 M.2 硬盘分别按实测温度着色。内存有多个测点时用最高温度。蓝、青绿、橙、红分别对应 30、50、70、90 °C，超出范围时显示端点颜色。色带只用于比较温度变化，不代表硬件报警阈值。切换到华氏度只改变数字和刻度。传感器数据失效时模型恢复原色。
 
 ## 3D 机箱
+
+**v0.5.8 材质与光照**　编译时生成摄影棚环境贴图，预计算漫反射和五档粗糙度的 GGX 反射。绘制时根据材质的金属度、粗糙度和观察角度调整高光。窗口沿用 Direct3D 11 和 GDI，保留软件渲染回退。传感器采集和实体底座控制保持不变。
 
 打开 **机箱 → 风扇布局** 可以近看叶尖、轮毂和进风口的曲面。使用 GPU 时，默认窗口在 100% 至 200% 的系统缩放下，拖动、惯性转动和静止均使用 2 × 2 超采样。顶板和侧板按网线覆盖面积绘制，减少斜视时的闪烁。窗口像素过多或显存分配失败时，回退到原生分辨率并平滑边缘。连续点选硬件时，镜头沿当前运动方向平滑转向新目标。
 
@@ -180,7 +186,7 @@ CPU 散热器、顶盖、两块 CCD、I/O 芯片、CPU 插座、GPU、显存、�
 
 常规视图的 FAN 读数来自选定的 CPU 风扇接口。主界面底栏显示底座连接状态，**设置 → 硬件来源** 显示各组的实际来源。
 
-应用已内置模型，无需联网加载。压缩包另附 `docs/CH270.glb`，可在 Blender 中查看和编辑 15 组部件。独立文件只含几何和材质。
+应用已内置模型，无需联网加载。压缩包另附 `docs/CH270.glb`，可在 Blender 中查看和编辑 15 组部件。静态模型同步了基础颜色、金属度和粗糙度。查看器的光照会影响外观，独立文件不含实时读数和动画。
 
 <details>
 <summary>建模参考资料</summary>
@@ -224,12 +230,13 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 | v0.5.5 · 本地预览版 | 顶栏精简为视图、机箱、设置。动态监测和风扇布局可直接切换。数据来源和登录启动移到设置，底座只保留数显控制。 |
 | [v0.5.6 · 正式版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.6) | 合入 v0.5.5 的导航改进。六类硬件独立选源，支持 NVML、测点别名和手动绑定。改进转场、旋转抗锯齿和风扇局部重绘。 |
 | v0.5.7 · 本地预览版 | 支持自定义硬件名称。按 `F6` 集中管理，或直接在硬件详情和风扇布局中改名。 |
+| v0.5.8 · 本地实验版 | 改进 3D 材质、摄影棚光照和前玻璃反光。改用局部温度提示，保留芯片和 PCB 温区。 |
 
 后续先完善 v0.5.x 的硬件兼容性和交互，再规划 v0.6.0。
 
 ## 开始使用
 
-1. 将 v0.5.7 本地预览包或 [v0.5.6 正式包](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.6) 解压到固定目录。从旧版升级时，请先在托盘菜单中退出旧版，关闭主窗口只会收进托盘。原有设置保存在用户目录。采集模块需要 .NET Framework 4.7.2 或更高版本。
+1. 将 v0.5.8 本地实验包或 [v0.5.6 正式包](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.6) 解压到固定目录。从旧版升级时，请先在托盘菜单中退出旧版，关闭主窗口只会收进托盘。原有设置保存在用户目录。采集模块需要 .NET Framework 4.7.2 或更高版本。
 2. 如正在运行 DeepCool 桌面程序，请从托盘退出它。无需卸载或停服务。若原厂软件同时负责调速，先确认退出它不会影响你的调速方案。
 3. 打开 `ch270.exe`。未检测到 PawnIO、DeepCool 或可用的 HWiNFO 共享内存时，程序会显示“安装选项”。可以前往 [PawnIO 官网](https://pawnio.eu/) 安装标准签名版驱动，或访问 [DeepCool 下载中心](https://global.deepcool.com/downloadpage/)。也可跳过，之后从 **设置 → 常规 → 安装选项** 再打开。程序不会静默安装驱动。
 4. 按 `Ctrl+,` 打开 **设置 → 常规**，选择全局来源，需要时在 **硬件来源** 为个别硬件单独选择。使用 PawnIO 读取 CPU 和主板风扇时，推荐按下方[登录启动](#登录启动)设置一次。只想本次使用时，点击“以管理员身份重启”。HWiNFO、DeepCool 服务和 NVML 可按普通权限读取。
@@ -325,6 +332,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 - 有完整依赖缓存时可加 `-Offline`。`sensors/packages.json` 列出了每个 NuGet 包的版本、文件及 SHA-256。第三方许可与源码说明随包附在 licenses 目录。
 - `src/chassis.rs` 生成三维网格，`src/ui/twin` 负责相机、拾取、深度缓冲和屏幕投影。独立导出可运行 `cargo run --locked --example export_glb -- CH270.glb`，需要指定尚不存在的输出文件。
 - `src/sensors` 管理来源选择、独立采集和 [HWiNFO 共享内存](https://www.hwinfo.com/forum/threads/shared-memory-interface-v2.1032/)。`src/bridge.rs` 只用于原厂兼容模式。USB 报文沿用 v0.2.0 已验证的大端格式，参见 [CH 系列第二代映射表](https://github.com/Nortank12/deepcool-digital-linux/blob/main/device-list/tables/ch-series-gen2.md)。
+- 在有 Direct3D 11 硬件和本地依赖缓存的开发机上运行 `.\tools\benchmark\studio.ps1 -Runs 3`，用模拟读数生成三个固定视角的 BMP，并报告单帧耗时的中位数（P50）和第 95 百分位（P95）。计时含像素回读与模拟底座画面更新，不含 GDI 界面合成和屏幕显示。
 - 有支持 Direct3D 11 的显卡时，执行 `cargo test --locked --release --bin ch270 hardware_matches_software -- --ignored --nocapture`，对照软硬件渲染结果并测量拖动场景的单帧耗时，计时包括回读，不包括 GDI 和显示器刷新。
 - `cargo test --locked` 运行单元测试。连接底座并运行 JZFS 服务时，可执行 `cargo test --locked --test hardware -- --ignored --test-threads=1` 进行只读集成测试。
 
@@ -340,9 +348,17 @@ CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGI
 
 **Latest stable release**　[Download v0.5.6 for Windows x64](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip) · [SHA-256](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip.sha256) · [19-second demo](docs/images/CH270-tour.webp)
 
-### Custom hardware names in the v0.5.7 local preview
+### Materials and lighting in the local v0.5.8 experiment
 
-Press `F6` or open **设置 → 常规 → 硬件名称管理** ([Hardware names](docs/images/CH270-names.png)). Choose **核心硬件** (components), **风扇** (fans) or **硬盘** (drives). Click a row, enter up to 30 characters and select **保存** (Save). You can also select **改名** (Rename) in a hardware detail panel or for an installed fan in the fan layout. Press `Esc` to return to General. Other screenshots and the demo show earlier versions.
+Run `.\ch270.exe --preview` to see the [new window](docs/images/CH270-studio.png) alongside your current version. Rotate the case to compare glass reflections, metal and plastic. Press `F3` to toggle temperature colors. The CPU cooler uses its vent pattern and trim for temperature cues. The graphics card uses local accents. Chip and PCB readings retain their individual color zones.
+
+The build generates a studio environment map with diffuse lighting and five GGX roughness levels. The included GLB shares the base colors, metallic and roughness values. Direct3D 11 rendering, the software fallback, GDI composition, sensor collection and physical display control follow the existing design.
+
+With a Direct3D 11 device and cached build dependencies, run `.\tools\benchmark\studio.ps1 -Runs 3` from the source tree. The benchmark uses simulated readings, exports three fixed-view BMPs and reports median and 95th-percentile frame times. Timing includes readback and simulated display updates. It excludes UI composition and screen presentation.
+
+### Custom hardware names since v0.5.7
+
+Press `F6` or open **设置 → 常规 → 硬件名称管理** ([Hardware names](docs/images/CH270-names.png)). Choose **核心硬件** (components), **风扇** (fans) or **硬盘** (drives). Click a row, enter up to 30 characters and select **保存** (Save). You can also select **改名** (Rename) in a hardware detail panel or for an installed fan in the fan layout. Press `Esc` to return to General. The hardware names screenshot shows v0.5.7. The other examples below and the demo use v0.5.6 or earlier.
 
 Your names appear in 3D labels and hardware details. The detail panel keeps the detected model visible when available. Hover over a shortened name to read it in full.
 

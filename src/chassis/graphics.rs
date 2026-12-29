@@ -260,6 +260,8 @@ impl Mesh {
         for z in [-39., -18., 3., 24.] {
             self.rod(SILVER, p(13., -157., z), p(13., 132., z), 3.);
         }
+        // Confine the overview temperature cue to the fin stack.
+        self.zone = Some(Zone::Gpu);
         for i in 0..88 {
             self.block(
                 EDGE,
@@ -267,6 +269,7 @@ impl Mesh {
                 V(18., 1.45, 109.),
             );
         }
+        self.zone = None;
         for y in [-160.5, 133.] {
             self.block(WHITE, p(25., y, -7.5), V(43., 7., 119.));
         }

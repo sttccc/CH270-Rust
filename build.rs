@@ -1,8 +1,14 @@
 use std::{collections::BTreeMap, env, fmt::Write, fs, path::PathBuf};
 
+#[path = "build/studio.rs"]
+mod studio;
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     embed_collector();
+    println!("cargo:rerun-if-changed=build/studio.rs");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    fs::write(out.join("studio.rgba"), studio::bake()).unwrap();
     compile_shaders();
     let path = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("base.ico");
     fs::write(&path, icon()).unwrap();

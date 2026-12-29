@@ -2,6 +2,7 @@
 //! an ID buffer supports mouse picking. The panes are composited afterwards.
 //! Rotor motion and thermal tint share the same state as the GPU path.
 pub(super) mod gpu;
+mod lighting;
 mod region;
 
 use super::{
@@ -344,45 +345,19 @@ impl Projection {
         if normal.dot(to_eye) < 0. {
             normal = normal * (-1.);
         }
-        let mut col = face.color & 0xffffff;
-        if face.color >> 24 == 0 {
-            let key = normal.dot(V(-0.4, 0.75, 0.52)).max(0.);
-            let rim = (1. - normal.dot(self.eye).abs()).clamp(0., 1.).powi(3);
-            let side = normal.dot(V(0.73, 0.38, -0.55)).max(0.);
-            let fill = (self.clearance + self.pcb + self.package)
-                * normal.dot(self.eye).abs().powi(3)
-                * (0.31 - 0.18 * normal.2);
-            let a = 0.48 + 0.87 * key + 0.17 * side + fill;
-            let spec = normal
-                .dot((self.eye + V(-0.4, 0.75, 0.52)).unit())
-                .clamp(0., 1.)
-                .powi(16);
-            let component = |n: u32, f: f32, r: f32, h: f32| {
-                let value = ((col >> n) & 255) as f32 * f + rim * r + spec * h;
-                let peak = (value - 219.).max(0.);
-                (value.min(219.) + peak * 36. / (36. + peak)) as u32
-            };
-            col = (component(16, a + 0.028, 22., 14.) << 16)
-                | (component(8, a + 0.046, 28., 16.) << 8)
-                | component(0, a + 0.052, 31., 17.);
-        }
-        let tint = face.zone.and_then(|zone| tints[zone as usize]);
-        if let Some(tint) = tint
+        let finish = face.finish();
+        let col = if face.color >> 24 == 0 {
+            self.illuminate(finish, normal, to_eye.unit(), face.vertices[0])
+        } else {
+            finish.base & 0xffffff
+        };
+        let weight = u32::from(face.thermal_weight());
+        if weight > 0
             && face.color >> 24 == 0
+            && let Some(tint) = face.zone.and_then(|zone| tints[zone as usize])
         {
-            // Preserve the shadow detail of the fins. Tint pale surfaces more.
-            let small = matches!(face.zone, Some(z) if z as u8 >= super::mesh::Zone::Vram as u8);
-            let amount = (if small { 78 } else { 22 }) + ((col >> 8) & 255) * 68 / 255;
-            return mix(
-                col,
-                tint,
-                amount
-                    + if face.part == focus {
-                        (35. * self.emphasis) as u32
-                    } else {
-                        0
-                    },
-            );
+            let amount = weight as f32 * (0.73 + ((col >> 8) & 255) as f32 / 765.);
+            return mix(col, tint, amount.round() as u32);
         }
         if face.part == focus {
             mix(col, 0x00d4b4, (100. * self.emphasis) as u32)
@@ -522,19 +497,12 @@ impl Buffer {
                         sum += (weight * occlusion) as u32;
                     }
                 }
-                // Soft reflections across the aluminium. Work in object
-                // space so the finish stays attached to moving parts.
+                // Recessed areas receive less light than the glass-side trim.
                 let p = proj.world(x as f32 + 0.5, y as f32 + 0.5, z) - offsets[part as usize];
-                let key = (p.0 + 0.31 * p.1 + 0.32 * p.2) * 0.006;
-                let sheen = (1. - (key + 0.52).abs() * 1.5).max(0.).powi(2);
-                let edge = (1. - (key - 0.63).abs() * 5.).max(0.).powi(2);
-                let lit = (self.color[i] >> 8) & 255;
-                if lit > 68 && lit < 246 {
-                    let white = ((sheen * 79. + edge * 71.) * (lit as f32 / 180.)) as u32;
-                    self.color[i] = mix(self.color[i], 0xf5feff, white);
-                    let falloff = ((120. - p.2) * 0.22 + (240. - p.1) * 0.039).clamp(0., 64.);
-                    sum += falloff as u32;
-                }
+                let broad = (0.5 + (p.0 * 0.75 - p.1 * 0.45) / 370.).clamp(0., 1.);
+                let paint = (((self.color[i] >> 8) & 255) as f32 / 255. - 0.52) * 2.5;
+                sum += (((110. - p.2) * 0.27 + (180. - p.1) * 0.032).clamp(0., 60.)
+                    + 16. * broad * paint.clamp(0., 1.)) as u32;
                 if sum > 0 {
                     self.color[i] = mix(self.color[i], 0x0f2331, sum);
                 }
@@ -550,16 +518,57 @@ impl Buffer {
     }
 }
 
+// Intersect a pixel ray with the horizontal plane underneath the feet.
+fn floor_contact(proj: &Projection, x: f32, y: f32) -> f32 {
+    let q =
+        proj.right * ((x - proj.width) / proj.scale) + proj.up * ((proj.height - y) / proj.scale);
+    let ray = proj.eye - q * (proj.perspective / DIST);
+    if ray.1 <= 0.001 {
+        return 0.;
+    }
+    let V(u, _, v) = q - ray * ((q.1 + 243.) / ray.1);
+    let (u, v) = (u.abs(), v.abs());
+    let broad = (u - 106.).max(0.).powi(2) + (v - 72.).max(0.).powi(2);
+    let pad = ((u - 128.5).abs() - 15.5).max(0.).powi(2) + ((v - 96.5).abs() - 12.).max(0.).powi(2);
+    0.31 * (1. - broad / (118. * 118.)).max(0.).powi(2)
+        + 0.45 * (1. - pad / (16. * 16.)).max(0.).powi(2)
+}
+
+#[test]
+fn contact_shadow_tracks_feet_and_excludes_the_floor_outside_the_case() {
+    for yaw in [0., 0.44, -0.62, 1.3, 2.7] {
+        let camera = Camera {
+            yaw,
+            pitch: 0.32,
+            zoom: 1.4,
+            offset: (34., -20.),
+            ..Default::default()
+        };
+        let p = Projection::new(camera, 1200, 790);
+        let contact = |x, z| {
+            let V(u, v, _) = p.point(V(x, -243., z));
+            floor_contact(&p, u, v)
+        };
+        for x in [-128.5, 128.5] {
+            for z in [-96.5, 96.5] {
+                assert!(contact(x, z) > 0.7);
+            }
+        }
+        assert_eq!(contact(340., 0.), 0.);
+        assert!(contact(0., 0.) < 0.4);
+    }
+}
+
 // A radial studio wash, faint registration grid and a projected floor.
-fn background(x: f32, y: f32, camera: Camera) -> u32 {
+fn background(x: f32, y: f32, camera: Camera, proj: &Projection, pixel: (usize, usize)) -> u32 {
     let dx = x - WIDTH as f32 * 0.5 - camera.offset.0;
     let dy = y - HEIGHT as f32 * super::CENTER_Y - camera.offset.1;
     let t = (1. - (dx / 481.).powi(2) - (dy / 412.).powi(2)).max(0.);
-    let mut c = mix(0xffffff, 0xe3f2f1, (t * 220.) as u32);
+    let mut c = mix(0xffffff, 0xe0eef0, (t * 220.) as u32);
     if y < 460. {
         let dot = ((x + 16.) % 32. - 16.).abs().max((y % 32. - 16.).abs());
         if dot < 0.94 {
-            c = mix(c, 0x7aaba9, 68);
+            c = mix(c, 0x7aaba9, 35);
         }
     } else {
         let d = (y - 460.) / (HEIGHT as f32 - 460.);
@@ -569,7 +578,7 @@ fn background(x: f32, y: f32, camera: Camera) -> u32 {
             c = mix(
                 c,
                 0x82ada9,
-                ((0.029 - line) * 1700. * d * (1. - d) * 3.) as u32,
+                ((0.029 - line) * 840. * d * (1. - d) * 3.) as u32,
             );
         }
     }
@@ -578,15 +587,12 @@ fn background(x: f32, y: f32, camera: Camera) -> u32 {
         .map_or(if camera.angle == Angle::Top { 0. } else { 1. }, |l| {
             l.floor
         });
-    if floor > 0. {
-        let spread = camera
-            .lens
-            .map_or(if camera.exploded { 1. } else { 0. }, |l| l.spread);
-        let ground = 267. - 18. * spread.max(camera.clearance);
-        let shadow =
-            (1. - (dx / camera.zoom / 258.).powi(2) - ((dy / camera.zoom - ground) / 45.).powi(2))
-                .max(0.);
-        c = mix(c, 0x4b7279, (shadow * shadow * 117. * floor) as u32);
+    if floor > 0. && proj.eye.1 > 0. && (dy > 0. || proj.eye.1 > 0.65) {
+        let fade = floor
+            * (1. - 3. * proj.spread.max(proj.clearance)).max(0.)
+            * (proj.eye.1 * 12.).min(1.);
+        let shadow = floor_contact(proj, pixel.0 as f32, pixel.1 as f32);
+        c = mix(c, 0x20323e, (shadow * fade * 256.) as u32);
     }
     c
 }
@@ -707,7 +713,6 @@ impl Layer {
             }
             let delta = proj.offset(face.part);
             let tri = face.vertices.map(|v| proj.point(v + delta));
-            let rgb = proj.light(face, key.selected, key.frame.tints);
             let alpha = face.color >> 24;
             if alpha == 0 || alpha == 255 {
                 let colors = if face.has_smooth_normals() {
@@ -719,11 +724,12 @@ impl Layer {
                         proj.light(&vertex, key.selected, key.frame.tints)
                     })
                 } else {
-                    [rgb; 3]
+                    [proj.light(face, key.selected, key.frame.tints); 3]
                 };
                 base.triangle(tri, face.part, colors, 0);
             } else {
-                glass.push((tri, rgb, alpha));
+                let rgb = proj.light(face, key.selected, key.frame.tints);
+                glass.push((tri, rgb, proj.opacity(face.color, face.finish())));
             }
         }
         let sx = WIDTH as f32 / w as f32;
@@ -732,7 +738,8 @@ impl Layer {
             for x in 0..w {
                 let i = y * w + x;
                 if base.id[i] == Part::Empty {
-                    base.color[i] = background(x as f32 * sx, y as f32 * sy, key.camera);
+                    base.color[i] =
+                        background(x as f32 * sx, y as f32 * sy, key.camera, proj, (x, y));
                 }
             }
         }

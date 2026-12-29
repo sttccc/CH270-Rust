@@ -18,7 +18,7 @@ struct Vertex {
     float3 position : POSITION;
     float3 normal : NORMAL;
     uint color : COLOR;
-    uint part : PART;
+    uint material : SURFACE;
     uint rotor : ROTOR;
     uint zoneOrWire : ZONE;
 };
@@ -27,6 +27,7 @@ struct Fragment {
     float3 local : TEXCOORD;
     noperspective float4 color : COLOR;
     nointerpolation uint wire : TEXCOORD1;
+    nointerpolation float gloss : TEXCOORD2;
 };
 
 float3 rotateBlade(float3 v, Spin s) {
@@ -34,53 +35,84 @@ float3 rotateBlade(float3 v, Spin s) {
     return v + cross(axis, v) * s.centerSin.w + (v - axis * dot(axis, v)) * s.axisDelta.w;
 }
 
+// Octahedral HDR studio maps. The last layer is irradiance / pi.
+// Sample texel centres over [0, 47] to avoid bleeding between layers.
+Texture2D<float4> probe : register(t2);
+SamplerState linearClamp : register(s0);
+float3 environment(float3 d, uint layer) {
+    float2 st = d.xy / dot(abs(d), 1.0.xxx);
+    if (d.z < 0)
+        st = (1 - abs(st.yx)) * float2(st.x < 0 ? -1 : 1, st.y < 0 ? -1 : 1);
+    float2 uv = (st * 0.5 + 0.5) * 47 + float2(0.5, 0.5 + layer * 48);
+    return probe.SampleLevel(linearClamp, uv / float2(48,288), 0).rgb * 6;
+}
+
+float3 illuminate(float3 rgb, float3 n, float3 view, float metal, uint layer) {
+    float ndv = saturate(dot(n, view));
+    float3 irradiance = environment(n, 5);
+    float3 reflection = environment(2 * ndv * n - view, layer);
+    float nl = saturate(dot(n, float3(-0.40,0.75,0.52)));
+    float3 fill = irradiance * 0.78 + 0.17 + 0.44 * nl
+                + eye.w * ndv * ndv * (0.22 - 0.12 * n.z);
+    // Approximate gamma 2 transfer and roughness-aware Schlick Fresnel.
+    float3 base = (rgb / 255) * (rgb / 255);
+    float rough = 0.18 + 0.16 * layer;
+    float3 f0 = lerp(0.04, base, metal);
+    float grazing = 1 - ndv;
+    float g2 = grazing * grazing;
+    float3 spec = f0 + max(0, 1 - rough - f0) * g2 * g2 * grazing;
+    float3 lit = base * fill * (1 - spec) * (1 - metal)
+               + spec * reflection * ((1 - 0.46 * rough) * (0.44 + 0.56 * metal));
+    // White enamel should retain gradations under the softbox.
+    float3 high = max(0, lit - 0.78);
+    return 255 * sqrt(min(lit, 0.78) + high * 0.22 / (0.22 + high));
+}
+
 Fragment geometry(Vertex v) {
+    uint part = v.material & 255;
+    float metal = ((v.material >> 8) & 255) / 255.0;
+    uint layer = (v.material >> 16) & 255;
+    float heat = (v.material >> 24) / 255.0;
     Fragment f;
     if (v.rotor) {
         Spin s = spins[v.rotor - 1];
         v.position = s.centerSin.xyz + rotateBlade(v.position - s.centerSin.xyz, s);
         v.normal = rotateBlade(v.normal, s);
     }
-    float3 p = v.position + delta[v.part].xyz;
+    float3 p = v.position + delta[part].xyz;
     float z = dot(p, eye.xyz) / projection.w;
     float w = 1 - mode.x * z;
     float2 origin = (2 * projection.xy / canvas.xy - 1) * float2(1, -1);
     float2 xy = float2(dot(p, horizontal.xyz), dot(p, vertical.xyz));
     f.position = float4(origin * w + xy * (2 * projection.z / canvas.xy),
                         0.5 * (1 + (1 - mode.x) * z), w);
-    if (delta[v.part].w) f.position = float4(-2, -2, 0, 1);
+    if (delta[part].w) f.position = float4(-2, -2, 0, 1);
     f.local = v.position;
 
     uint a = v.color >> 24;
     float3 rgb = float3(v.color >> 16 & 255, v.color >> 8 & 255, v.color & 255);
+    f.gloss = a ? 0 : metal * (1 - layer * 0.16);
     if (a == 0) {
-        float3 n = v.normal;
-        if (dot(n, eye.xyz * projection.w - p * mode.x) < 0) n = -n;
-        float key = max(0, dot(n, float3(-0.4, 0.75, 0.52)));
-        float side = max(0, dot(n, float3(0.73, 0.38, -0.55)));
-        float rim = saturate(1 - abs(dot(n, eye.xyz)));
-        float facing = abs(dot(n, eye.xyz));
-        float fill = (0.31 - 0.18 * n.z) * eye.w * facing * facing * facing;
-        // A broad studio reflection follows the normals on rolled edges,
-        // tubing and impellers. Avoid clipping the whites into a flat band.
-        float spec = saturate(dot(n, normalize(eye.xyz + float3(-0.4, 0.75, 0.52))));
-        spec *= spec; spec *= spec; spec *= spec; spec *= spec;
-        float3 lit = rgb * (0.48 + 0.87 * key + 0.17 * side + fill + float3(0.028, 0.046, 0.052))
-                    + rim * rim * rim * float3(22, 28, 31) + spec * float3(14, 16, 17);
-        float3 peak = max(0, lit - 219);
-        rgb = min(219, lit) + peak * 36 / (36 + peak);
+        float3 view = normalize(eye.xyz * projection.w - p * mode.x);
+        float3 n = dot(v.normal, view) < 0 ? -v.normal : v.normal;
+        rgb = illuminate(rgb, n, view, metal, layer);
+    }
+    if (v.color == 0x0bb7d8deu) {
+        // Front glass alone. Wire mesh remains a separate coverage integral.
+        f.gloss = -1;
+        float q = 1 - abs(eye.z);
+        a += (uint)(63 * q * q * q * q * q);
     }
     f.wire = v.zoneOrWire > 255u ? v.zoneOrWire : 0;
     uint zone = f.wire ? 0 : v.zoneOrWire;
     float4 tint = zone ? tints[zone - 1] : 0.0;
-    if (tint.w && !a) {
-        float amount = (zone >= 3 ? 78 : 22) + rgb.g * (68.0 / 255) + (v.part == (uint)canvas.w ? 35 * viewport.w : 0);
-        rgb = lerp(rgb, tint.rgb, amount / 256);
+    if (tint.w && !a && heat > 0) {
+        rgb = lerp(rgb, tint.rgb, heat * (0.73 + rgb.g / 765));
     }
-    else if (v.part == (uint)canvas.w) rgb = lerp(rgb, float3(0, 212, 180), viewport.w * 100.0 / 256);
+    else if (part == (uint)canvas.w) rgb = lerp(rgb, float3(0, 212, 180), viewport.w * 100.0 / 256);
     else if (canvas.w && !a) rgb = lerp(rgb, float3(193, 207, 214), viewport.w * 67.0 / 256);
     // Opaque pixels store a part ID in alpha. Glass only writes RGB.
-    f.color = float4(rgb, (a == 0 || a == 255) ? v.part : a) / 255;
+    f.color = float4(rgb, (a == 0 || a == 255) ? part : a) / 255;
     return f;
 }
 
@@ -92,16 +124,23 @@ float2 wireIntegral(float2 t, float duty) {
 
 float4 surface(Fragment f) : SV_Target {
     float3 c = f.color.rgb;
-    // Keep the same metal finish when a drag starts and ends.
-    float strength = smoothstep(55, 85, c.g * 255) * (1 - smoothstep(226, 254, c.g * 255));
-    if (strength > 0) {
-        float key = dot(f.local, float3(1, 0.31, 0.32)) * 0.006;
-        float2 stripes = saturate(1 - abs(key + float2(0.52, -0.63)) * float2(1.5, 5));
-        float white = dot(stripes * stripes, float2(79, 71)) * (c.g * 255 / 180);
-        c = lerp(c, float3(245, 254, 255) / 255, strength * white / 256);
-        float shade = clamp((120 - f.local.z) * 0.22 + (240 - f.local.y) * 0.039, 0, 64);
-        c = lerp(c, float3(15, 35, 49) / 255, strength * shade / 256);
+    if (f.gloss < 0) {
+        // Faint moving softbox on the glass, no change to depth or picks.
+        float slant = f.local.x - 0.38*f.local.y + 210*eye.x;
+        float beam = saturate(1 - abs(slant) / 54);
+        beam = max(beam, 0.53*saturate(1 - abs(slant + 64) / 8));
+        return float4(lerp(c, 1, beam), f.color.a + beam*beam*0.088);
     }
+    if (f.gloss > 0) {
+        float t = dot(f.local, float3(1, 0.31, 0.32)) * 0.006;
+        float2 bands = saturate(1 - abs(t + float2(0.52,-0.63) + eye.x * 0.46) * float2(1.5,5));
+        c = lerp(c, float3(0.96, 0.99, 1), dot(bands*bands,float2(0.22,0.13)) * f.gloss);
+    }
+    // Enamel picks up a softer gradient than the narrow highlights on metal.
+    float broad = saturate(0.5 + (f.local.x * 0.75 - f.local.y * 0.45) / 370);
+    float shade = clamp((110 - f.local.z) * 0.27 + (180 - f.local.y) * 0.032, 0, 60)
+                + 16 * broad * saturate((c.g - 0.52) * 2.5);
+    c = lerp(c, float3(0.05,0.08,0.115), shade / 256);
     [branch] if (f.wire != 0) {
         bool roof = abs(f.local.y - 240) < 1;
         float2 uv = roof ? f.local.xz : float2(f.local.z, f.local.y - 29);
@@ -127,27 +166,40 @@ float4 screen(uint i : SV_VertexID) : SV_Position {
     return float4(i == 1u ? 3 : -1, i == 2u ? 3 : -1, 0, 1);
 }
 
+// Intersect the view ray with the actual plane of the four pads.
+// Fade out on approach to a disassembled or isolated component view.
+float floorContact(float2 px) {
+    float2 uv = (px - projection.xy) * float2(1,-1) / projection.z;
+    float3 q = uv.x * horizontal.xyz + uv.y * vertical.xyz;
+    float3 ray = eye.xyz - q * (mode.x / projection.w);
+    if (ray.y <= 0.001) return 0;
+    float2 pos = abs(q.xz - ray.xz * ((q.y + 243) / ray.y));
+    float2 b = max(pos - float2(106,72),0);
+    float2 foot = max(abs(pos - float2(128.5,96.5)) - float2(15.5,12),0);
+    float penumbra = saturate(1 - dot(b,b) / (118*118));
+    float contact = saturate(1 - dot(foot,foot) / (16*16));
+    float fade = mode.z * (1 - saturate(mode.y * 3)) * saturate(eye.y * 12);
+    return fade * (0.31 * penumbra * penumbra + 0.45 * contact * contact);
+}
+
 float4 studio(float4 pos : SV_Position) : SV_Target {
     float2 px = floor(pos.xy);
     float2 xy = px * viewport.xy / canvas.xy;
     float2 d = (px - projection.xy) * viewport.xy / canvas.xy;
     float2 r = d / float2(481, 412);
-    float3 c = lerp(255, float3(227, 242, 241), saturate(1 - dot(r, r)) * (220.0 / 256));
+    float3 c = lerp(255, float3(224, 238, 240), saturate(1 - dot(r, r)) * (220.0 / 256));
     if (xy.y < 460) {
         float2 points = abs(frac((xy + float2(16, 0)) / 32) * 32 - 16);
-        if (max(points.x, points.y) < 0.94) c = lerp(c, float3(122, 171, 169), 68.0 / 256);
+        if (max(points.x, points.y) < 0.94) c = lerp(c, float3(122, 171, 169), 35.0 / 256);
     } else {
         float t = (xy.y - 460) / (viewport.y - 460);
         float2 grid = float2(d.x / (22 + 70 * t), 38 / (1 + 2.8 * t));
         float2 dist = abs(grid - round(grid));
-        float strength = max(0, 0.029 - min(dist.x, dist.y * 0.5)) * 1700 * t * (1-t) * 3;
+        float strength = max(0, 0.029 - min(dist.x, dist.y * 0.5)) * 840 * t * (1-t) * 3;
         c = lerp(c, float3(130, 173, 169), strength / 256);
     }
-    if (mode.z) {
-        float2 g = (d / viewport.z - float2(0, 267 - mode.y * 18)) / float2(258, 45);
-        float shadow = saturate(1 - dot(g, g));
-        c = lerp(c, float3(75, 114, 121), shadow * shadow * mode.z * (117.0 / 256));
-    }
+    if (mode.z && eye.y > 0 && (d.y > 0 || eye.y > 0.65))
+        c = lerp(c, float3(32, 50, 62), floorContact(px));
     return float4(c / 255, 0);
 }
 

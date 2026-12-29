@@ -3,6 +3,8 @@
 use crate::model::{FanLayout, FanSlot, SideSize};
 pub mod board;
 mod fans;
+mod finish;
+pub use finish::Finish;
 pub mod graphics;
 pub mod processor;
 
@@ -238,6 +240,7 @@ const LILAC: u32 = 0xffbeb2ff;
 
 // The software renderer and GLB use individual wires. A hardware renderer
 // can integrate their coverage over each pixel of the underlying panel.
+pub const FRONT_GLASS: u32 = 0x1299dafa;
 pub const SIDE_PANEL: u32 = 0x3379aacf;
 pub const SIDE_WIRE: u32 = 0x327995b0;
 pub const ROOF_PANEL: u32 = 0x3e95bad0;
@@ -293,8 +296,7 @@ impl Mesh {
                     color: c,
                     part: self.part,
                     zone: self.zone.or(match self.part {
-                        Part::Cpu | Part::CpuLid => Some(Zone::Cpu),
-                        Part::Gpu => Some(Zone::Gpu),
+                        Part::CpuLid => Some(Zone::Cpu),
                         Part::Memory => Some(Zone::Memory),
                         _ => None,
                     }),
@@ -416,7 +418,7 @@ impl Mesh {
             }
         }
         // Translucent panels remain pick-through surfaces.
-        self.plane(0x1299dafa, V(-22., 29., 111.), X * 118., Y * 206.);
+        self.plane(FRONT_GLASS, V(-22., 29., 111.), X * 118., Y * 206.);
         self.plane(0x456286a7, V(0., 29., -111.), X * 140., Y * 206.);
         for x in [-146., 146.] {
             self.plane(SIDE_PANEL, V(x, 29., 0.), Z * 104., Y * 206.);
@@ -584,6 +586,8 @@ impl Mesh {
         }
         self.shell(DARK, V(-26., -50., 86.), V(128., 72., 5.), 3.);
         self.shell(WHITE, V(-26., -50., 89.), V(124., 68., 3.), 2.);
+        // Only the vent dots and trim carry the package reading in the overview.
+        self.zone = Some(Zone::Cpu);
         for i in 0..39 {
             for j in 0..7 {
                 self.plane(
@@ -603,6 +607,7 @@ impl Mesh {
         ] {
             self.plane(0x007973, V(x, y, 91.), X * (sx * 0.5), Y * (sy * 0.5));
         }
+        self.zone = None;
         self.part = Part::Fan;
         self.fan(V(-26., -100., 23.), X, Z, (122., 24.), 0.25, Drive::Cpu);
     }

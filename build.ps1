@@ -64,7 +64,7 @@ try {
         'docs\architecture\架构说明.md', 'docs\protocol\底座通信.md', 'docs\development\工作区.md'
     )
     $screens = @(
-        'CH270.png', 'CH270-tour.webp', 'CH270-settings.png', 'CH270-general.png', 'CH270-names.png',
+        'CH270.png', 'CH270-studio.png', 'CH270-tour.webp', 'CH270-settings.png', 'CH270-general.png', 'CH270-names.png',
         'CH270-sources.png', 'CH270-points.png', 'CH270-view.png', 'CH270-dynamics.png',
         'CH270-gpu.png', 'CH270-pcb.png', 'CH270-cpu.png', 'CH270-lid.png',
         'CH270-intake.png', 'CH270-fans.png', 'CH270-side-120.png', 'CH270-side-140.png',
