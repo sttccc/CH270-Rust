@@ -17,10 +17,17 @@ pub(super) struct Lens {
 fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
+
+// Interpolate the ratio, so travelling from 1x to the 8.42x CPU close-up
+// covers the same relative magnification during each half of the flight.
+fn magnify(a: f32, b: f32, t: f32) -> f32 {
+    if a == b { a } else { a * (b / a).powf(t) }
+}
+
 impl Lens {
     fn interpolate(self, b: Self, t: f32) -> Self {
         Self {
-            scale: mix(self.scale, b.scale, t),
+            scale: magnify(self.scale, b.scale, t),
             perspective: mix(self.perspective, b.perspective, t),
             spread: mix(self.spread, b.spread, t),
             floor: mix(self.floor, b.floor, t),
@@ -35,11 +42,51 @@ pub(super) struct Flight {
     to: Camera,
     old: Part,
     next: Part,
+    lenses: [Lens; 2],
+    inspector_from: (Part, f32),
     progress: f32,
-    ease_out: bool,
+    start_slope: f32,
+    slope: f32,
 }
 
 impl Flight {
+    fn inspector(&self) -> (Part, f32) {
+        let (old, visibility) = self.inspector_from;
+        if super::DETAILS.contains(&self.next) {
+            (self.next, mix(visibility, 1., self.progress))
+        } else {
+            (old, visibility * (1. - self.progress))
+        }
+    }
+
+    // Carry only the component of the old velocity along the new path.
+    // A reversal starts from rest. Slopes in [0, 3] keep the cubic monotone.
+    fn carry(&self, current: Camera, target: Camera, duration: Duration) -> f32 {
+        let delta = |a: Camera, b: Camera| {
+            [
+                (b.yaw - a.yaw + PI).rem_euclid(TAU) - PI,
+                b.pitch - a.pitch,
+                (b.zoom / a.zoom).ln(),
+                (b.offset.0 - a.offset.0) / 300.,
+                (b.offset.1 - a.offset.1) / 300.,
+                b.clearance - a.clearance,
+                b.pcb - a.pcb,
+                b.package - a.package,
+                b.lid_lift - a.lid_lift,
+            ]
+        };
+        let outgoing = delta(self.from, self.to);
+        let incoming = delta(current, target);
+        let mut dot = 0.;
+        let mut length_sq = 0.;
+        for (u, v) in outgoing.into_iter().zip(incoming) {
+            dot += u * v;
+            length_sq += v * v;
+        }
+        let ratio = duration.as_secs_f32() / self.duration.as_secs_f32();
+        (self.slope * ratio * dot / length_sq.max(1e-6)).clamp(0., 3.)
+    }
+
     pub(super) fn frame(&self) -> (Camera, Part) {
         let t = self.progress;
         let a = self.from;
@@ -50,8 +97,7 @@ impl Flight {
         if t >= 1. {
             return (b, self.next);
         }
-        let l = raster::lens(a);
-        let r = raster::lens(b);
+        let [l, r] = self.lenses;
         let turn = (b.yaw - a.yaw + PI).rem_euclid(TAU) - PI;
         let (part, emphasis) = if self.old == self.next {
             (self.next, mix(a.emphasis, 1., t))
@@ -74,7 +120,7 @@ impl Flight {
             angle: if t < 0.5 { a.angle } else { b.angle },
             yaw: a.yaw + turn * t,
             pitch: mix(a.pitch, b.pitch, t),
-            zoom: mix(a.zoom, b.zoom, t),
+            zoom: magnify(a.zoom, b.zoom, t),
             offset: (
                 mix(a.offset.0, b.offset.0, t),
                 mix(a.offset.1, b.offset.1, t),
@@ -132,11 +178,11 @@ impl View {
             if t >= 1. {
                 self.flight = None;
             } else {
-                f.progress = if f.ease_out {
-                    1. - (1. - t).powi(3)
-                } else {
-                    t * t * (3. - 2. * t)
-                };
+                // Cubic Hermite curve with zero terminal velocity. Evaluate
+                // from elapsed time directly, even if a timer tick was missed.
+                let u = 1. - t;
+                f.progress = t * t * (3. - 2. * t) + f.start_slope * t * u * u;
+                f.slope = u * (6. * t + f.start_slope * (1. - 3. * t));
             }
         }
     }
@@ -144,18 +190,36 @@ impl View {
     fn transition(&mut self, from: (Camera, Part), to: (Camera, Part), ms: u64) {
         // A second click starts at the pose currently on screen, without
         // snapping to the previous destination or queuing a second flight.
-        let (camera, part) = self.flight.take().map_or(from, |f| f.frame());
+        let previous = self.flight.take();
+        let (camera, part) = previous.as_ref().map_or(from, Flight::frame);
         self.over_base = false;
         if self.animations && (camera, part) != to {
+            let duration = Duration::from_millis(ms);
+            let start_slope = if ms <= 200 {
+                3. // Release inertia and mouse wheel zoom respond immediately.
+            } else {
+                previous
+                    .as_ref()
+                    .map_or(0., |f| f.carry(camera, to.0, duration))
+            };
+            let visible = if super::DETAILS.contains(&part) {
+                1.
+            } else {
+                0.
+            };
+            let inspector_from = previous.as_ref().map_or((part, visible), Flight::inspector);
             self.flight = Some(Flight {
                 start: Instant::now(),
-                duration: Duration::from_millis(ms),
+                duration,
                 from: camera,
                 to: to.0,
                 old: part,
                 next: to.1,
+                lenses: [raster::lens(camera), raster::lens(to.0)],
+                inspector_from,
                 progress: 0.,
-                ease_out: ms <= 200,
+                start_slope,
+                slope: start_slope,
             });
         }
     }
@@ -181,14 +245,12 @@ impl View {
     }
     /// Slide on open/close, keeping the tabs in place across devices.
     pub fn inspector_pose(&self) -> Option<(Part, i32)> {
-        let (previous, t) = self.detail_slide().unwrap_or((Part::Empty, 1.));
-        let (part, hidden) = match (super::DETAILS.contains(&previous), self.details()) {
-            (false, false) => return None,
-            (false, true) => (self.selected, 1. - t),
-            (true, false) => (previous, t),
-            (true, true) => (self.selected, 0.),
-        };
-        Some((part, (384. * hidden).round() as i32))
+        let (part, visible) = self
+            .flight
+            .as_ref()
+            .map_or((self.selected, 1.), Flight::inspector);
+        (super::DETAILS.contains(&part) && visible > 0.)
+            .then(|| (part, (384. * (1. - visible)).round() as i32))
     }
     pub fn dismiss(&mut self) -> bool {
         if self.selected == Part::Empty {
@@ -406,9 +468,17 @@ impl View {
         if (x, y) == (px, py) {
             return;
         }
-        let dt = now.saturating_duration_since(last).as_secs_f32().max(0.008);
+        // Time-weighted low-pass filter, independent of pointer polling rate.
+        // exp_m1 retains sub-millisecond movement and supports batched messages.
+        const TAU_S: f32 = 0.028;
+        let dt = now.saturating_duration_since(last).as_secs_f32();
+        let alpha = -(-dt / TAU_S).exp_m1();
+        let gain = if dt == 0. { TAU_S.recip() } else { alpha / dt };
         self.last_move = Some((now, x, y));
-        self.velocity = ((px - x) as f32 / dt, (y - py) as f32 / dt);
+        self.velocity = (
+            (1. - alpha) * self.velocity.0 + (px - x) as f32 * gain,
+            (1. - alpha) * self.velocity.1 + (y - py) as f32 * gain,
+        );
     }
 
     pub(super) fn glide(&mut self, now: Instant) {
@@ -417,16 +487,20 @@ impl View {
         }
         let mut end = self.camera;
         end.lens = None;
-        let flick = !self.pan
-            && self.last_move.is_some_and(|(t, _, _)| {
-                now.saturating_duration_since(t) < Duration::from_millis(65)
-            });
-        // Ease to rest over 165 ms. Cap travel even for a very fast flick.
-        let travel = |speed: f32| (speed * 0.009 * 0.055).clamp(-0.22, 0.22);
-        let (dx, dy) = end.orbit_delta(travel(self.velocity.0), travel(self.velocity.1));
-        if flick && dx.abs() + dy.abs() >= 0.022 {
-            end.yaw += dx;
-            end.pitch = (end.pitch + dy).clamp(-1.45, 1.45);
+        if !self.pan
+            && let Some((last, _, _)) = self.last_move
+        {
+            // A short pause before release progressively suppresses inertia.
+            // Cap the total angle, preserving direction on diagonal flicks.
+            let age = now.saturating_duration_since(last).as_secs_f32();
+            let fade = ((0.065 - age) / 0.049).clamp(0., 1.);
+            let (vx, vy) = end.orbit_delta(self.velocity.0, self.velocity.1);
+            let speed = vx.hypot(vy);
+            let travel = (speed * 0.009 * 0.055).min(0.22) * fade;
+            if travel >= 0.022 {
+                end.yaw += vx * (travel / speed);
+                end.pitch = (end.pitch + vy * (travel / speed)).clamp(-1.45, 1.45);
+            }
         }
         self.goto(end, self.selected, 165);
     }
@@ -439,6 +513,117 @@ mod tests {
     fn step(view: &mut View, ms: u64) {
         let start = view.flight.as_ref().unwrap().start;
         view.advance(start + Duration::from_millis(ms));
+    }
+
+    #[test]
+    fn interrupted_inspector_never_jumps_to_either_edge() {
+        let mut v = View::default();
+        v.enable_motion(true);
+        v.inspect(Part::Cpu, 0, 0);
+        step(&mut v, 140);
+        let (_, partial) = v.inspector_pose().unwrap();
+        assert!((1..384).contains(&partial));
+        v.inspect(Part::Gpu, 0, 0);
+        assert_eq!(v.inspector_pose(), Some((Part::Gpu, partial)));
+        step(&mut v, 180);
+        let current = v.inspector_pose().unwrap();
+        assert!(current.1 < partial);
+        v.dismiss();
+        assert_eq!(v.inspector_pose(), Some(current));
+        step(&mut v, 150);
+        let closing = v.inspector_pose().unwrap().1;
+        assert!(closing > current.1);
+        v.inspect(Part::Board, 0, 0);
+        assert_eq!(v.inspector_pose(), Some((Part::Board, closing)));
+        step(&mut v, 380);
+        assert_eq!(v.inspector_pose(), Some((Part::Board, 0)));
+    }
+
+    #[test]
+    fn retarget_keeps_forward_angular_velocity_and_cannot_overshoot() {
+        let mut v = View::default();
+        v.enable_motion(true);
+        let start = v.camera;
+        v.goto(
+            Camera {
+                yaw: start.yaw + 1.,
+                ..start
+            },
+            Part::Empty,
+            500,
+        );
+        step(&mut v, 249);
+        let before = v.flight.as_ref().unwrap().frame().0.yaw;
+        step(&mut v, 250);
+        let at = v.flight.as_ref().unwrap().frame().0.yaw;
+        let target = start.yaw + 1.5;
+        v.goto(
+            Camera {
+                yaw: target,
+                ..start
+            },
+            Part::Empty,
+            420,
+        );
+        step(&mut v, 1);
+        let after = v.flight.as_ref().unwrap().frame().0.yaw;
+        assert!(((after - at) - (at - before)).abs() < 0.00002);
+        let mut last = after;
+        for ms in 2..420 {
+            step(&mut v, ms);
+            let yaw = v.flight.as_ref().unwrap().frame().0.yaw;
+            assert!(yaw >= last && yaw <= target);
+            last = yaw;
+        }
+    }
+
+    #[test]
+    fn detail_zoom_tracks_elapsed_time_at_any_frame_cadence() {
+        let mut v = View::default();
+        v.enable_motion(true);
+        let start = v.camera;
+        v.inspect(Part::Cpu, 0, 0);
+        let target = v.camera;
+        for cadence in [4, 8, 16, 33, 80, 280] {
+            let mut trial = View::default();
+            trial.enable_motion(true);
+            trial.inspect(Part::Cpu, 0, 0);
+            for ms in (0..280).step_by(cadence) {
+                step(&mut trial, ms);
+            }
+            step(&mut trial, 280);
+            let mid = trial.flight.as_ref().unwrap().frame().0;
+            assert!((mid.zoom.powi(2) - start.zoom * target.zoom).abs() < 1e-5);
+            let expected = raster::lens(start).scale * raster::lens(target).scale;
+            assert!((raster::lens(mid).scale.powi(2) - expected).abs() < 1e-5);
+            step(&mut trial, 640);
+            assert!(!trial.animating());
+            assert_eq!(trial.camera, target);
+        }
+    }
+
+    #[test]
+    fn pointer_rate_does_not_change_release_distance() {
+        let flick = |stride: u64, pause: u64| {
+            let mut v = View::default();
+            v.enable_motion(true);
+            v.down(0, 0, false);
+            let start = v.last_move.unwrap().0;
+            // One pixel every four milliseconds, coalesced at slower rates.
+            for ms in (stride..=160).step_by(stride as usize) {
+                v.track_motion((ms / 4) as i32, 0, start + Duration::from_millis(ms));
+            }
+            let yaw = v.camera.yaw;
+            v.glide(start + Duration::from_millis(160 + pause));
+            yaw - v.camera.yaw
+        };
+        let fast = flick(1, 0);
+        assert!((0.12..0.13).contains(&fast));
+        for stride in [4, 8, 16, 32, 40] {
+            assert!((fast - flick(stride, 0)).abs() < 1e-5);
+        }
+        assert!((0.01..fast).contains(&flick(8, 40)));
+        assert_eq!(flick(8, 70), 0.);
     }
 
     #[test]

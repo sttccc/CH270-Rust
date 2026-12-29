@@ -23,31 +23,113 @@ fn color(c: u32) -> u32 {
     c.swap_bytes() >> 8
 }
 
-struct Canvas {
-    dc: HDC,
-    dpi: u32,
+// Reuse the window surface and typefaces while it is visible. Child
+// buttons only repaint on interaction and use a temporary small surface.
+pub(super) struct Surface {
+    size: (i32, i32),
+    canvas: Canvas,
+    bitmap: HBITMAP,
+    old: HGDIOBJ,
 }
 
-fn buffered(hwnd: HWND, target: HDC, w: i32, h: i32, render: impl FnOnce(&Canvas)) {
-    unsafe {
-        let dc = CreateCompatibleDC(target);
-        let image = CreateCompatibleBitmap(target, w, h);
-        if !dc.is_null() && !image.is_null() {
-            let previous = SelectObject(dc, image);
-            SetBkMode(dc, TRANSPARENT as i32);
-            render(&Canvas {
-                dc,
-                dpi: scale(hwnd),
-            });
-            BitBlt(target, 0, 0, w, h, dc, 0, 0, SRCCOPY);
-            SelectObject(dc, previous);
+impl Surface {
+    fn new(dc: HDC, w: i32, h: i32, dpi: u32) -> Option<Self> {
+        if w <= 0 || h <= 0 {
+            return None;
         }
-        DeleteObject(image);
-        DeleteDC(dc);
+        unsafe {
+            let mem = CreateCompatibleDC(dc);
+            if mem.is_null() {
+                return None;
+            }
+            let bitmap = CreateCompatibleBitmap(dc, w, h);
+            if bitmap.is_null() {
+                DeleteDC(mem);
+                return None;
+            }
+            let old = SelectObject(mem, bitmap);
+            if old.is_null() {
+                DeleteObject(bitmap);
+                DeleteDC(mem);
+                return None;
+            }
+            SetBkMode(mem, TRANSPARENT as i32);
+            Some(Self {
+                size: (w, h),
+                canvas: Canvas {
+                    dc: mem,
+                    dpi,
+                    fonts: Default::default(),
+                },
+                bitmap,
+                old,
+            })
+        }
+    }
+    fn present(&self, target: HDC) {
+        unsafe {
+            BitBlt(
+                target,
+                0,
+                0,
+                self.size.0,
+                self.size.1,
+                self.canvas.dc,
+                0,
+                0,
+                SRCCOPY,
+            );
+        }
+    }
+}
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.canvas.dc, self.old);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.canvas.dc);
+            for (_, font) in self.canvas.fonts.get_mut().drain() {
+                DeleteObject(font);
+            }
+        }
     }
 }
 
+struct Canvas {
+    dc: HDC,
+    dpi: u32,
+    fonts: RefCell<std::collections::HashMap<(i32, bool, bool), HFONT>>,
+}
+
 impl Canvas {
+    fn font(&self, sz: i32, bold: bool, latin: bool) -> HFONT {
+        *self
+            .fonts
+            .borrow_mut()
+            .entry((sz, bold, latin))
+            .or_insert_with(|| unsafe {
+                CreateFontW(
+                    -self.s(sz),
+                    0,
+                    0,
+                    0,
+                    if bold { 600 } else { 400 },
+                    0,
+                    0,
+                    0,
+                    DEFAULT_CHARSET as u32,
+                    0,
+                    0,
+                    CLEARTYPE_QUALITY as u32,
+                    0,
+                    if latin {
+                        w!("Segoe UI")
+                    } else {
+                        w!("Microsoft YaHei UI")
+                    },
+                )
+            })
+    }
     fn s(&self, n: i32) -> i32 {
         px(self.dpi, n)
     }
@@ -86,26 +168,7 @@ impl Canvas {
         let mut rect = self.rect(area.0, area.1, area.2, area.3);
         let utf = wide(text);
         unsafe {
-            let font = CreateFontW(
-                -self.s(sz),
-                0,
-                0,
-                0,
-                if bold { 600 } else { 400 },
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET as u32,
-                0,
-                0,
-                CLEARTYPE_QUALITY as u32,
-                0,
-                if text.is_ascii() {
-                    w!("Segoe UI")
-                } else {
-                    w!("Microsoft YaHei UI")
-                },
-            );
+            let font = self.font(sz, bold, text.is_ascii());
             let prev = SelectObject(self.dc, font);
             SetTextColor(self.dc, color(tint));
             DrawTextW(
@@ -116,7 +179,6 @@ impl Canvas {
                 DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX | align,
             );
             SelectObject(self.dc, prev);
-            DeleteObject(font);
         }
     }
     fn poly(&self, points: &[(i32, i32)], tint: u32) {
@@ -173,7 +235,9 @@ impl Canvas {
     }
 
     fn window(&self, a: &App) {
-        self.block(0, 0, WIDTH + 2, HEIGHT + 2, 0, BACK);
+        // The model fills the entire centre of the client area.
+        self.block(0, 0, WIDTH + 2, twin::TOP, 0, BACK);
+        self.block(0, HEIGHT - 52, WIDTH + 2, 54, 0, BACK);
         self.block(0, twin::TOP - 1, WIDTH, 1, 0, RULE);
         for (x, h) in [(29, 12), (38, 23), (47, 17)] {
             self.block(x, 41 - h, 5, h, 1, ACCENT);
@@ -1049,22 +1113,7 @@ impl Canvas {
     fn wrap(&self, x: i32, y: i32, w: i32, h: i32, text: &str, tint: u32) {
         let mut rect = self.rect(x, y, w, h);
         unsafe {
-            let font = CreateFontW(
-                -self.s(13),
-                0,
-                0,
-                0,
-                400,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET as u32,
-                0,
-                0,
-                CLEARTYPE_QUALITY as u32,
-                0,
-                w!("Microsoft YaHei UI"),
-            );
+            let font = self.font(13, false, false);
             let prev = SelectObject(self.dc, font);
             SetTextColor(self.dc, color(tint));
             DrawTextW(
@@ -1075,7 +1124,6 @@ impl Canvas {
                 DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
             SelectObject(self.dc, prev);
-            DeleteObject(font);
         }
     }
 
@@ -1322,12 +1370,24 @@ pub(super) fn window(hwnd: HWND, dc: HDC, a: &App) {
     unsafe {
         GetClientRect(hwnd, &mut r);
     }
-    buffered(hwnd, dc, r.right, r.bottom, |cv| cv.window(a));
+    let dpi = scale(hwnd);
+    let mut surface = a.surface.borrow_mut();
+    if surface
+        .as_ref()
+        .is_none_or(|s| s.size != (r.right, r.bottom) || s.canvas.dpi != dpi)
+    {
+        *surface = Surface::new(dc, r.right, r.bottom, dpi);
+    }
+    if let Some(s) = surface.as_ref() {
+        s.canvas.window(a);
+        s.present(dc);
+    }
 }
 pub(super) fn button_face(hwnd: HWND, di: &DRAWITEMSTRUCT, app: &App) {
-    if let Some(b) = BUTTONS.iter().find(|b| b.id == di.CtlID as usize) {
-        buffered(hwnd, di.hDC, di.rcItem.right, di.rcItem.bottom, |cv| {
-            cv.button(*b, app, di.itemState)
-        });
+    if let Some(b) = BUTTONS.iter().find(|b| b.id == di.CtlID as usize)
+        && let Some(s) = Surface::new(di.hDC, di.rcItem.right, di.rcItem.bottom, scale(hwnd))
+    {
+        s.canvas.button(*b, app, di.itemState);
+        s.present(di.hDC);
     }
 }

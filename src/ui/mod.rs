@@ -306,6 +306,7 @@ const BUTTONS: &[Button] = &[
 
 struct App {
     view: twin::View,
+    surface: RefCell<Option<paint::Surface>>,
     disk_index: usize,
     last_disk: Option<DiskKey>,
     panel: Panel,
@@ -1022,6 +1023,7 @@ fn suspend_view(hwnd: HWND) {
     change_app(|a| {
         a.worker.watch_storage(false);
         a.view.suspend();
+        *a.surface.get_mut() = None;
     });
 }
 
@@ -1431,6 +1433,7 @@ pub fn run() -> io::Result<()> {
         view.enable_motion(motion_enabled());
         let app = App {
             view,
+            surface: RefCell::default(),
             disk_index: 0,
             last_disk: None,
             panel: Panel::Closed,

@@ -4,10 +4,7 @@ impl Mesh {
     // +Z in the editor always points into the case. The actual assembly uses
     // a different pair of in-plane axes at the top, side and bottom.
     pub fn fan_preview(layout: FanLayout, slot: FanSlot) -> Self {
-        let mut mesh = Self {
-            layout,
-            ..Default::default()
-        };
+        let mut mesh = Self::for_layout(layout, true);
         if layout.installed(slot) {
             mesh.case_fan(slot, V::default(), X, Y);
         }
@@ -49,73 +46,145 @@ impl Mesh {
         let h = thickness * 0.5;
         let ray = |theta: f32| u * theta.cos() + v * theta.sin();
         let at = |dir: V, z: f32| center + dir * r + n * z;
-        let edge = |q: V| {
-            let (x, y) = (q.dot(u).abs(), q.dot(v).abs());
-            q * (1. / x.max(y).max((x + y) / 1.87))
-        };
-        // Chamfered corner pads, a stepped wall and a rolled inlet lip.
-        for i in 0..64 {
-            let (a, b) = (ray(TAU * i as f32 / 64.), ray(TAU * (i + 1) as f32 / 64.));
-            let (s, t) = (edge(a), edge(b));
-            for (p, q, z1, z2, c) in [
-                (s, t, -h + 1.9, h - 1.9, SILVER),
-                (a * 0.918, b * 0.918, -h + 1.9, h - 1.9, EDGE),
-                (a * 0.293, b * 0.293, -h * 0.75, h * 0.72, SILVER),
-            ] {
-                self.quad(c, at(p, z1), at(q, z1), at(q, z2), at(p, z2));
+        // Use fine angular sampling around the intake, but only a handful of
+        // vertices on each straight side. The tangent corner has a 9 mm radius
+        // on a 120 mm frame. The same ring closes exactly at the quadrant seams.
+        const STEPS: usize = 80;
+        let circle: [V; STEPS] = std::array::from_fn(|i| ray(TAU * i as f32 / STEPS as f32));
+        let edge = |i: usize| {
+            let q = i % (STEPS / 4);
+            if (8..=12).contains(&q) {
+                let k = i - q;
+                (circle[k] + circle[(k + 20) % STEPS]) * 0.85
+                    + circle[(k + 5 * (q - 8)) % STEPS] * 0.15
+            } else {
+                let d = circle[i % STEPS];
+                d * d.dot(u).abs().max(d.dot(v).abs()).recip()
             }
+        };
+        let mut s = edge(0);
+        for i in 0..STEPS {
+            let (a, b) = (circle[i], circle[(i + 1) % STEPS]);
+            let shoulder = h - 1.9;
+            let next = i + 1;
+            let advance = matches!(next % 20, 0 | 3 | 6 | 8..=12 | 14 | 17);
+            let t = if advance { edge(next) } else { s };
+            if (8..12).contains(&(i % 20)) {
+                let corner = i - i % 20 + (i % 20 - 8) * 5;
+                let (ns, nt) = (circle[corner], circle[(corner + 5) % STEPS]);
+                self.smooth_quad(
+                    SILVER,
+                    [
+                        (at(s, -shoulder), ns),
+                        (at(t, -shoulder), nt),
+                        (at(t, shoulder), nt),
+                        (at(s, shoulder), ns),
+                    ],
+                );
+            } else if advance {
+                self.quad(
+                    SILVER,
+                    at(s, -shoulder),
+                    at(t, -shoulder),
+                    at(t, shoulder),
+                    at(s, shoulder),
+                );
+            }
+            self.smooth_quad(
+                EDGE,
+                [
+                    (at(a * 0.918, -shoulder), a),
+                    (at(b * 0.918, -shoulder), b),
+                    (at(b * 0.918, shoulder), b),
+                    (at(a * 0.918, shoulder), a),
+                ],
+            );
             for side in [-1., 1.] {
                 let lip = side * (h - 0.6);
-                let shoulder = side * (h - 1.9);
-                let cap = side * h * 0.83;
+                let step = side * shoulder;
+                if advance {
+                    self.quad(
+                        WHITE,
+                        at(s, step),
+                        at(t, step),
+                        at(t * 0.986, lip),
+                        at(s * 0.986, lip),
+                    );
+                }
+                // Mid-span sectors are triangles. The second triangle only
+                // exists where the square perimeter advances to the next vertex.
                 self.quad(
                     WHITE,
-                    at(s, shoulder),
-                    at(t, shoulder),
-                    at(t * 0.986, lip),
-                    at(s * 0.986, lip),
-                );
-                self.quad(
-                    WHITE,
-                    at(s * 0.986, lip),
-                    at(t * 0.986, lip),
                     at(b * 0.949, lip),
                     at(a * 0.949, lip),
+                    at(s * 0.986, lip),
+                    at(t * 0.986, lip),
                 );
-                self.quad(
+                let normal = |dir: V| (n * (0.031 * r) - dir * (1.3 * side)).unit();
+                let (na, nb) = (normal(a), normal(b));
+                self.smooth_quad(
                     0xb0d5dc,
-                    at(a * 0.949, lip),
-                    at(b * 0.949, lip),
-                    at(b * 0.918, shoulder),
-                    at(a * 0.918, shoulder),
+                    [
+                        (at(a * 0.949, lip), na),
+                        (at(b * 0.949, lip), nb),
+                        (at(b * 0.918, step), nb),
+                        (at(a * 0.918, step), na),
+                    ],
                 );
+            }
+            s = t;
+        }
+
+        // A smaller radius permits coarser tessellation with the same sub-mm
+        // silhouette error. Smooth the motor barrel and bevel independently.
+        for i in (0..STEPS).step_by(2) {
+            let (a, b) = (circle[i], circle[(i + 2) % STEPS]);
+            self.smooth_quad(
+                SILVER,
+                [
+                    (at(a * 0.293, -h * 0.75), a),
+                    (at(b * 0.293, -h * 0.75), b),
+                    (at(b * 0.293, h * 0.72), b),
+                    (at(a * 0.293, h * 0.72), a),
+                ],
+            );
+            for side in [-1., 1.] {
+                let cap = side * h * 0.83;
                 let motor = if side > 0. { h * 0.72 } else { -h * 0.75 };
-                self.quad(
+                let normal = |dir: V| (dir * (cap - motor) + n * (r * 0.039)).unit();
+                let (na, nb) = (normal(a), normal(b));
+                self.smooth_quad(
                     EDGE,
-                    at(a * 0.293, motor),
-                    at(b * 0.293, motor),
-                    at(b * 0.254, cap),
-                    at(a * 0.254, cap),
+                    [
+                        (at(a * 0.293, motor), na),
+                        (at(b * 0.293, motor), nb),
+                        (at(b * 0.254, cap), nb),
+                        (at(a * 0.254, cap), na),
+                    ],
                 );
+                let radius = if side > 0. {
+                    self.quad(
+                        0xd3e5ea,
+                        at(a * 0.254, cap),
+                        at(b * 0.254, cap),
+                        at(b * 0.216, cap),
+                        at(a * 0.216, cap),
+                    );
+                    0.216
+                } else {
+                    0.254
+                };
+                let p = at(V::default(), cap);
                 self.quad(
                     if side > 0. { WHITE } else { DARK },
-                    at(V::default(), cap),
-                    at(a * 0.254, cap),
-                    at(b * 0.254, cap),
-                    at(V::default(), cap),
+                    p,
+                    at(a * radius, cap),
+                    at(b * radius, cap),
+                    p,
                 );
             }
         }
-        // Open-side enamel mark and a small stationary motor label on the back.
-        let front = center + n * (h * 0.83 + 0.06);
-        for d in [-1., 1.] {
-            self.plane(
-                if reverse { 0x5678b5 } else { 0x008d82 },
-                front + u * (d * r * 0.044),
-                (u + v * 0.24) * (r * 0.024),
-                (v - u * 0.24) * (r * 0.085),
-            );
-        }
+        // The motor label belongs to the fixed back plate.
         for i in -1..=1 {
             self.plane(
                 if i == 1 { MINT } else { SILVER },
@@ -175,50 +244,63 @@ impl Mesh {
             }
         }
 
-        // Invert axial pitch and sweep for reverse blades. Keep the open face,
-        // frame, tachometer and hub stationary when changing blade type.
+        // Reverse blades mirror the sweep and axial pitch. Derive the local
+        // surface normal analytically, sharing it along each chord and radial
+        // edge. More samples near the tip preserve the outline during motion.
         let start = self.faces.len();
         let hand = if reverse { -1. } else { 1. };
         for i in 0..9 {
             let phase = seed + TAU * i as f32 / 9.;
-            let blade = |t: f32, k: f32| {
-                let d = 0.284 + 0.618 * t - 0.038 * (k - 0.52).powi(2) * t.powi(4);
-                let theta =
-                    phase + hand * (0.46 * t * t - 0.06 * t) - (k - 0.5) * (0.41 + 0.17 * t);
-                let pitch = (0.5 - k) * (1.07 - 0.33 * t) + 0.105 * (1. - (2. * k - 1.).powi(2));
-                ray(theta) * (d * r) + n * (hand * h * pitch)
-            };
-            // Sample the same tangents on both sides of every shared edge.
-            // Use blade-local coordinates for derivatives to avoid loss of precision.
-            let grid: [[(V, V); 5]; 10] = std::array::from_fn(|j| {
-                let t = j as f32 / 9.;
-                [0., 0.08, 0.46, 0.92, 1.].map(|k| {
-                    let dt = blade(t + 0.005, k) - blade(t - 0.005, k);
-                    let dk = blade(t, k + 0.005) - blade(t, k - 0.005);
-                    (center + blade(t, k), dt.cross(dk).unit())
+            const SPANS: usize = 8;
+            let grid: [[(V, V); 5]; SPANS + 1] = std::array::from_fn(|j| {
+                let f = j as f32 / SPANS as f32;
+                let t = f * (1.32 - 0.32 * f);
+                let width = 0.41 + 0.17 * t;
+                let pitch = 1.07 - 0.33 * t;
+                let sweep = hand * (0.46 * t * t - 0.06 * t);
+                [-0.5, -0.36, -0.02, 0.36, 0.5].map(|k| {
+                    let radius = r * (0.284 + 0.618 * t - 0.072 * k * k * t.powi(5));
+                    let radial = ray(phase + sweep - k * width);
+                    let tangent = n.cross(radial);
+                    let height = hand * h * (-k * pitch + 0.105 * (1. - 4. * k * k));
+                    let dt = radial * (r * (0.618 - 0.36 * k * k * t.powi(4)))
+                        + tangent * (radius * (hand * (0.92 * t - 0.06) - 0.17 * k))
+                        + n * (hand * h * 0.33 * k);
+                    let dk = radial * (-0.144 * r * k * t.powi(5))
+                        - tangent * (radius * width)
+                        - n * (hand * h * (pitch + 0.84 * k));
+                    (center + radial * radius + n * height, dt.cross(dk).unit())
                 })
             });
+            let bevel = n * (0.68 * hand);
             for rows in grid.windows(2) {
                 for (k, col) in [0xd1e4ec, 0xb8d0df, 0xb8d0df, 0x93afc4]
                     .into_iter()
                     .enumerate()
                 {
-                    let [(a, na), (b, nb), (c, nc), (d, nd)] =
-                        [rows[0][k], rows[1][k], rows[1][k + 1], rows[0][k + 1]];
-                    let first = self.faces.len();
-                    self.quad(col, a, b, c, d);
-                    for (face, normals) in self.faces[first..]
-                        .iter_mut()
-                        .zip([[na, nb, nc], [nc, nd, na]])
-                    {
-                        face.smooth = Some(self.vertex_normals.len());
-                        self.vertex_normals.push(normals);
-                    }
+                    self.smooth_quad(
+                        col,
+                        [rows[0][k], rows[1][k], rows[1][k + 1], rows[0][k + 1]],
+                    );
                 }
                 let (a, b) = (rows[0][0].0, rows[1][0].0);
-                let bevel = n * (0.68 * hand);
                 self.quad(WHITE, a, b, b - bevel, a - bevel);
             }
+            for edge in grid[SPANS].windows(2) {
+                let (a, b) = (edge[0].0, edge[1].0);
+                self.quad(SILVER, a, b, b - bevel, a - bevel);
+            }
+        }
+        // The enamel on the front cap turns with the impeller. The surface
+        // underneath is rotationally symmetric and stays in the static layer.
+        let front = center + n * (h * 0.83 + 0.06);
+        for d in [-1., 1.] {
+            self.plane(
+                if reverse { 0x5678b5 } else { 0x008d82 },
+                front + u * (d * r * 0.044),
+                (u + v * 0.24) * (r * 0.024),
+                (v - u * 0.24) * (r * 0.085),
+            );
         }
         let id = self.rotors.len() as u8;
         self.rotors.push(super::Rotor {
@@ -229,5 +311,66 @@ impl Mesh {
         for face in &mut self.faces[start..] {
             face.rotor = Some(id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chassis::{Face, case};
+    use crate::model::SideSize;
+
+    #[test]
+    fn fan_surfaces_follow_their_winding_and_rotors_clear_the_inlet() {
+        let slot = FanSlot::SideUpper;
+        for side in [SideSize::Mm120, SideSize::Mm140] {
+            for flipped in [true, false] {
+                for reverse_blade in [true, false] {
+                    let mut layout = FanLayout {
+                        side,
+                        ..Default::default()
+                    };
+                    let spec = &mut layout.positions[slot as usize];
+                    spec.flipped = flipped;
+                    spec.reverse_blade = reverse_blade;
+                    let mesh = Mesh::fan_preview(layout, slot);
+                    let r = f32::from(layout.diameter(slot)) / 2.;
+                    let mut mark = false;
+                    let mut tip = 0_f32;
+                    for f in &mesh.faces {
+                        for (p, n) in f.vertices.into_iter().zip(mesh.normals(f)) {
+                            assert!(n.dot(f.normal) > 0.75, "{n:?} {:?}", f.normal);
+                            assert!((n.dot(n) - 1.).abs() < 1e-4);
+                            assert!(p.0.abs().max(p.1.abs()) <= r + 1e-4 && p.2.abs() <= 12.501);
+                            if f.rotor.is_some() {
+                                let radial = p.0.hypot(p.1);
+                                mark |= radial < 0.2 * r;
+                                tip = tip.max(radial);
+                            }
+                        }
+                    }
+                    assert!(mark && (0.90 * r..0.918 * r - 0.8).contains(&tip));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn extra_detail_stays_within_the_previous_triangle_and_memory_budgets() {
+        let mesh = case();
+        let fan = Mesh::fan_preview(FanLayout::default(), FanSlot::TopLeft);
+        let rotating = fan.faces.iter().filter(|f| f.rotor.is_some()).count();
+        let bytes = mesh.faces.capacity() * size_of::<Face>()
+            + mesh.vertex_normals.capacity() * size_of::<[V; 3]>();
+        println!(
+            "Case {} triangles; fan {} triangles ({} moving); {} bytes reserved for triangles and normals",
+            mesh.faces.len(),
+            fan.faces.len(),
+            rotating,
+            bytes
+        );
+        assert!(mesh.faces.len() <= 55_463);
+        assert!(fan.faces.len() <= 2852 && rotating <= 810);
+        assert!(bytes <= 65_536 * 72 + 8192 * 36);
     }
 }

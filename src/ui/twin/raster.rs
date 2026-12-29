@@ -2,6 +2,7 @@
 //! an ID buffer supports mouse picking. The panes are composited afterwards.
 //! Rotor motion and thermal tint share the same state as the GPU path.
 pub(super) mod gpu;
+mod region;
 
 use super::{
     Angle, Camera, HEIGHT, Part, WIDTH, live,
@@ -17,6 +18,8 @@ pub(in crate::ui) struct Image {
     pub height: usize,
     pub pixels: Vec<u32>,
     ids: Vec<Part>,
+    // Conservative mask, cleared on the next full render.
+    visible: u16,
     spots: Vec<Spot>,
     base_edge: Vec<(usize, u32)>,
     pub anchors: [Option<(i32, i32)>; 4],
@@ -54,6 +57,63 @@ impl Image {
             + x as usize * self.width / WIDTH as usize]
             .selection()
     }
+    // Locate the closest visible pixel of each part. Visit the rows nearest
+    // the projection first, narrowing the search as soon as a match is found.
+    // This also works when multiple fans share a picking ID or a pin is hidden.
+    fn locate_labels(&mut self, proj: &Projection, ss: usize) {
+        let step = ss as f32;
+        for (j, tag) in self.labels.iter().enumerate() {
+            if self.visible & (1 << tag.part as u8) == 0 {
+                self.anchors[j] = None;
+                continue;
+            }
+            let screen = proj.point(tag.pin + proj.offset(tag.part));
+            let x = (screen.0 - 0.5) / step;
+            let y = (screen.1 - 0.5) / step;
+            let mid = (y.round() as usize).min(self.height - 1);
+            let mut best = f32::INFINITY;
+            let mut found = None;
+            for d in 0..=mid.max(self.height - 1 - mid) {
+                if (d as f32 - 0.51).max(0.).powi(2) > best {
+                    break;
+                }
+                for row in [
+                    mid.checked_sub(d),
+                    (d != 0 && mid + d < self.height).then_some(mid + d),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    let dy = (row as f32 - y).powi(2);
+                    if dy > best {
+                        continue;
+                    }
+                    let radius = (best - dy).sqrt() + 1.;
+                    let left = ((x - radius) as usize).min(self.width);
+                    let right = ((x + radius + 1.) as usize).min(self.width);
+                    let line = &self.ids[row * self.width..(row + 1) * self.width];
+                    for (offset, &part) in line[left..right].iter().enumerate() {
+                        if part != tag.part {
+                            continue;
+                        }
+                        let col = left + offset;
+                        let dist = (col as f32 - x).powi(2) + dy;
+                        if dist < best || (dist == best && Some((row, col)) < found) {
+                            best = dist;
+                            found = Some((row, col));
+                        }
+                    }
+                }
+            }
+            self.anchors[j] = found.map(|(row, col)| {
+                (
+                    ((col as f32 + 0.5 / step) * WIDTH as f32 / self.width as f32) as i32,
+                    ((row as f32 + 0.5 / step) * HEIGHT as f32 / self.height as f32) as i32,
+                )
+            });
+        }
+    }
+
     pub(super) fn update(&mut self, values: Option<[u16; 4]>, highlight: bool) {
         for &(pixel, original) in &self.base_edge {
             self.pixels[pixel] = if highlight {
@@ -293,11 +353,18 @@ impl Projection {
                 * normal.dot(self.eye).abs().powi(3)
                 * (0.31 - 0.18 * normal.2);
             let a = 0.48 + 0.87 * key + 0.17 * side + fill;
-            let component =
-                |n: u32, f: f32, r: f32| (((col >> n) & 255) as f32 * f + rim * r).min(255.) as u32;
-            col = (component(16, a + 0.028, 22.) << 16)
-                | (component(8, a + 0.046, 28.) << 8)
-                | component(0, a + 0.052, 31.);
+            let spec = normal
+                .dot((self.eye + V(-0.4, 0.75, 0.52)).unit())
+                .clamp(0., 1.)
+                .powi(16);
+            let component = |n: u32, f: f32, r: f32, h: f32| {
+                let value = ((col >> n) & 255) as f32 * f + rim * r + spec * h;
+                let peak = (value - 219.).max(0.);
+                (value.min(219.) + peak * 36. / (36. + peak)) as u32
+            };
+            col = (component(16, a + 0.028, 22., 14.) << 16)
+                | (component(8, a + 0.046, 28., 16.) << 8)
+                | component(0, a + 0.052, 31., 17.);
         }
         let tint = face.zone.and_then(|zone| tints[zone as usize]);
         if let Some(tint) = tint
@@ -424,11 +491,20 @@ impl Buffer {
             }
         }
     }
-    fn shade(&mut self, ss: usize, focus: Part, proj: &Projection) {
+    fn shade(&mut self, ss: usize, focus: Part, proj: &Projection, quick: bool) {
+        let offsets = std::array::from_fn::<_, 16, _>(|i| proj.offset(gpu::PARTS[i]));
         // Contact shadows on the interior. Sample neighbouring depths at
         // two radii; distant silhouettes should not shadow the whole case.
         let r = (self.h / 200).max(2);
         let outer = 2 * r;
+        let taps = [
+            r,
+            r * self.w,
+            outer + outer * self.w,
+            outer * self.w - outer,
+        ];
+        let steps = if quick { &taps[..2] } else { &taps[..] };
+        let weight = if quick { 38. } else { 19. };
         for y in outer..self.h.saturating_sub(outer) {
             for x in outer..self.w.saturating_sub(outer) {
                 let i = y * self.w + x;
@@ -438,22 +514,17 @@ impl Buffer {
                 }
                 let z = self.depth[i];
                 let mut sum = 0;
-                for step in [
-                    r,
-                    r * self.w,
-                    outer + outer * self.w,
-                    outer * self.w - outer,
-                ] {
+                for &step in steps {
                     for j in [i - step, i + step] {
                         let d = self.depth[j] - z;
-                        if d > 0.003 && d < 0.055 {
-                            sum += 19;
-                        }
+                        let occlusion =
+                            ((d - 0.0018) * 340.).clamp(0., 1.) * ((0.065 - d) * 46.).clamp(0., 1.);
+                        sum += (weight * occlusion) as u32;
                     }
                 }
                 // Soft reflections across the aluminium. Work in object
                 // space so the finish stays attached to moving parts.
-                let p = proj.world(x as f32, y as f32, z) - proj.offset(part);
+                let p = proj.world(x as f32 + 0.5, y as f32 + 0.5, z) - offsets[part as usize];
                 let key = (p.0 + 0.31 * p.1 + 0.32 * p.2) * 0.006;
                 let sheen = (1. - (key + 0.52).abs() * 1.5).max(0.).powi(2);
                 let edge = (1. - (key - 0.63).abs() * 5.).max(0.).powi(2);
@@ -608,7 +679,18 @@ impl Layer {
             let rgb = proj.light(face, key.selected, key.frame.tints);
             let alpha = face.color >> 24;
             if alpha == 0 || alpha == 255 {
-                base.triangle(tri, face.part, [rgb; 3], 0);
+                let colors = if face.has_smooth_normals() {
+                    let normals = scene.normals(face);
+                    std::array::from_fn(|i| {
+                        let mut vertex = *face;
+                        vertex.normal = normals[i];
+                        vertex.vertices[0] = face.vertices[i];
+                        proj.light(&vertex, key.selected, key.frame.tints)
+                    })
+                } else {
+                    [rgb; 3]
+                };
+                base.triangle(tri, face.part, colors, 0);
             } else {
                 glass.push((tri, rgb, alpha));
             }
@@ -687,31 +769,21 @@ impl Software {
             });
             fb.triangle(tri, face.part, rgb, 0);
         }
-        if !quick {
-            fb.shade(ss, focus, &proj);
-        }
+        fb.shade(ss, focus, &proj, quick);
         for &(tri, rgb, alpha) in glass {
             fb.triangle(tri, Part::Case, [rgb; 3], alpha);
         }
-        finish(
-            cam,
-            (width, height),
-            scene.layout,
-            quick,
-            ss,
-            &proj,
-            |x, y| {
-                let i = y * ss * w + x * ss;
-                let c = if ss == 1 {
-                    fb.color[i]
-                } else {
-                    let p = mix(fb.color[i], fb.color[i + 1], 128);
-                    let q = mix(fb.color[i + w], fb.color[i + w + 1], 128);
-                    mix(p, q, 128)
-                };
-                (c, fb.id[i], fb.depth[i])
-            },
-        )
+        finish(Image::default(), key, scene.layout, ss, &proj, |x, y| {
+            let i = y * ss * w + x * ss;
+            let c = if ss == 1 {
+                fb.color[i]
+            } else {
+                let p = mix(fb.color[i], fb.color[i + 1], 128);
+                let q = mix(fb.color[i + w], fb.color[i + w + 1], 128);
+                mix(p, q, 128)
+            };
+            (c, fb.id[i], fb.depth[i])
+        })
     }
 }
 
@@ -742,44 +814,58 @@ fn render(
 // Both paths resolve RGB, part and depth at the same sample locations.
 // Build only the small dynamic overlays here. A tick reuses the projected image.
 fn finish(
-    cam: Camera,
-    (width, height): (usize, usize),
+    mut reuse: Image,
+    key: super::RenderKey,
     layout: ch270::model::FanLayout,
-    quick: bool,
     ss: usize,
     proj: &Projection,
     sample: impl Fn(usize, usize) -> (u32, Part, f32),
 ) -> Image {
+    let super::RenderKey {
+        width,
+        height,
+        camera: cam,
+        quick,
+        ..
+    } = key;
     let sx = WIDTH as f32 / (width * ss) as f32;
     let sy = HEIGHT as f32 / (height * ss) as f32;
+    // Dimensions are unchanged for almost every frame of a camera move.
+    reuse.pixels.resize(width * height, 0);
+    reuse.ids.resize(width * height, Part::Empty);
+    reuse.spots.clear();
+    reuse.base_edge.clear();
     let mut out = Image {
         angle: cam.angle,
         labels: cam.angle.labels(layout),
         width,
         height,
-        pixels: Vec::with_capacity(width * height),
-        ids: Vec::with_capacity(width * height),
+        pixels: reuse.pixels,
+        ids: reuse.ids,
+        spots: reuse.spots,
+        base_edge: reuse.base_edge,
         ..Default::default()
     };
-    let mut best = [f32::INFINITY; 4];
     // Cache the visible outline while the ID buffer is
     // available. Hovering shouldn't trigger another 3D render.
     let edge = (2 * width / WIDTH as usize).max(1);
-    let targets: Vec<_> = out
-        .labels
-        .iter()
-        .map(|tag| (tag.part, proj.point(tag.pin + proj.offset(tag.part))))
-        .collect();
-    for y in 0..height {
-        for x in 0..width {
+    let display_shift = proj.offset(Part::Display);
+    for (y, (pixels, ids)) in out
+        .pixels
+        .chunks_exact_mut(width)
+        .zip(out.ids.chunks_exact_mut(width))
+        .enumerate()
+    {
+        for (x, (pixel, id)) in pixels.iter_mut().zip(ids).enumerate() {
             let (c, part, depth) = sample(x, y);
-            if part == Part::Empty {
-                out.pixels.push(c);
-                out.ids.push(part);
+            *pixel = c;
+            *id = part;
+            out.visible |= 1u16 << (part as u8);
+            if part != Part::Display {
                 continue;
             }
-            if part == Part::Display
-                && !quick
+            let index = y * width + x;
+            if !quick
                 && x >= edge
                 && x + edge < width
                 && y >= edge
@@ -788,32 +874,17 @@ fn finish(
                     .into_iter()
                     .any(|(x, y)| sample(x, y).1 != Part::Display)
             {
-                out.base_edge.push((out.pixels.len(), c));
+                out.base_edge.push((index, c));
             }
             let (u, v) = (x as f32 * ss as f32 + 0.5, y as f32 * ss as f32 + 0.5);
-            if part == Part::Display
-                && let Some(s) = spot(
-                    proj.world(u, v, depth) - proj.offset(part),
-                    out.pixels.len(),
-                    c,
-                )
+            if depth.is_finite()
+                && let Some(s) = spot(proj.world(u, v, depth) - display_shift, index, c)
             {
                 out.spots.push(s);
             }
-            for (j, &(target_part, target)) in targets.iter().enumerate() {
-                if target_part != part {
-                    continue;
-                }
-                let d = (target.0 - u).powi(2) + (target.1 - v).powi(2);
-                if d < best[j] {
-                    best[j] = d;
-                    out.anchors[j] = Some(((u * sx) as i32, (v * sy) as i32));
-                }
-            }
-            out.pixels.push(c);
-            out.ids.push(part);
         }
     }
+    out.locate_labels(proj, ss);
     // Use the exact projection and ID buffer behind the visible surface.
     // Do not draw through the PCB or allow foreshortened labels to overlap.
     if proj.clearance == 1. && proj.eye.2.abs() > 0.48 {

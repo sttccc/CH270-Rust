@@ -76,6 +76,7 @@ impl Part {
 }
 use std::{
     f32::consts::TAU,
+    num::NonZeroU32,
     ops::{Add, Mul, Sub},
 };
 
@@ -203,11 +204,17 @@ pub const ROTORS: usize = Drive::Psu.channel() + 1;
 pub struct Face {
     pub vertices: [V; 3],
     pub normal: V,
-    smooth: Option<usize>,
+    // One-based index into the mesh's sparse array. Flat surfaces use zero.
+    smooth: Option<NonZeroU32>,
     pub color: u32,
     pub part: Part,
     pub zone: Option<Zone>,
     pub rotor: Option<u8>,
+}
+impl Face {
+    pub fn has_smooth_normals(&self) -> bool {
+        self.smooth.is_some()
+    }
 }
 #[derive(Default)]
 pub struct Mesh {
@@ -230,9 +237,42 @@ const MINT: u32 = 0xff36ffdd;
 const LILAC: u32 = 0xffbeb2ff;
 
 impl Mesh {
+    // Reserve the fixed case and the selected fan count separately. Avoid
+    // allocating a full enclosure for a single-fan close-up or repeated growth
+    // while rebuilding a layout. These are capacity estimates, not limits.
+    fn for_layout(layout: FanLayout, preview: bool) -> Self {
+        let (base, smooth, fans) = if preview {
+            (0, 0, 1)
+        } else {
+            (26_000, 1024, 5 + layout.count())
+        };
+        Self {
+            layout,
+            faces: Vec::with_capacity(base + 2700 * fans),
+            vertex_normals: Vec::with_capacity(smooth + 1344 * fans),
+            rotors: Vec::with_capacity(fans),
+            ..Default::default()
+        }
+    }
+
     pub fn normals(&self, face: &Face) -> [V; 3] {
-        face.smooth
-            .map_or([face.normal; 3], |i| self.vertex_normals[i])
+        face.smooth.map_or([face.normal; 3], |i| {
+            self.vertex_normals[i.get() as usize - 1]
+        })
+    }
+    // Maintain the same corner order in the GPU, CPU and glTF paths.
+    fn smooth_quad(&mut self, color: u32, corners: [(V, V); 4]) {
+        let [(a, na), (b, nb), (c, nc), (d, nd)] = corners;
+        let start = self.faces.len();
+        self.quad(color, a, b, c, d);
+        debug_assert_eq!(self.faces.len() - start, 2);
+        for (face, normals) in self.faces[start..]
+            .iter_mut()
+            .zip([[na, nb, nc], [nc, nd, na]])
+        {
+            self.vertex_normals.push(normals);
+            face.smooth = NonZeroU32::new(self.vertex_normals.len() as u32);
+        }
     }
     fn quad(&mut self, c: u32, a: V, b: V, d: V, e: V) {
         for vertices in [[a, b, d], [d, e, a]] {
@@ -285,21 +325,35 @@ impl Mesh {
             let (u, v) = corners[(i + 1) % 8];
             let (l, k) = (p + V(x, y, 0.), p + V(u, v, 0.));
             self.quad(c, l - d, k - d, k + d, l + d);
-            self.quad(c, p + d, l + d, k + d, p + d);
-            self.quad(c, p - d, l - d, k - d, p - d);
+            // A convex octagon needs six triangles per end. Share an
+            // existing corner instead of introducing a centre vertex.
+            if (1..7).contains(&i) {
+                let root = p + V(corners[0].0, corners[0].1, 0.);
+                self.quad(c, root + d, l + d, k + d, root + d);
+                self.quad(c, root - d, k - d, l - d, root - d);
+            }
         }
     }
     fn rod(&mut self, c: u32, p: V, end: V, r: f32) {
         let w = (end - p).unit();
         let u = w.cross(if w.1.abs() < 0.9 { Y } else { Z }).unit() * r;
         let v = w.cross(u);
+        let steps = if r >= 3. { 12 } else { 8 };
         let ray = |i| {
-            let (sin, cos) = (TAU * i as f32 / 8.).sin_cos();
+            let (sin, cos) = (TAU * (i % steps) as f32 / steps as f32).sin_cos();
             u * cos + v * sin
         };
-        for i in 0..8 {
+        for i in 0..steps {
             let (a, b) = (ray(i), ray(i + 1));
-            self.quad(c, p + a, end + a, end + b, p + b);
+            self.smooth_quad(
+                c,
+                [
+                    (p + a, a * r.recip()),
+                    (p + b, b * r.recip()),
+                    (end + b, b * r.recip()),
+                    (end + a, a * r.recip()),
+                ],
+            );
         }
     }
     fn screw(&mut self, p: V) {
@@ -418,11 +472,12 @@ impl Mesh {
         let d = depth * 4.;
         let arc = |i: usize| {
             let (s, c) = (TAU * i as f32 / 32.).sin_cos();
-            corner + inward * (8. * (1. - c)) - Y * (8. * (1. - s))
+            let p = corner + inward * (8. * (1. - c)) - Y * (8. * (1. - s));
+            (p, depth.cross(inward * s + Y * c))
         };
         for i in 0..8 {
-            let (a, b) = (arc(i), arc(i + 1));
-            self.quad(SILVER, a - d, a + d, b + d, b - d);
+            let ((a, na), (b, nb)) = (arc(i), arc(i + 1));
+            self.smooth_quad(SILVER, [(a - d, na), (a + d, na), (b + d, nb), (b - d, nb)]);
             for offset in [d, d * -1.] {
                 let p = corner + offset;
                 self.quad(WHITE, p, a + offset, b + offset, p);
@@ -552,10 +607,7 @@ pub fn case() -> Mesh {
     case_with(FanLayout::default())
 }
 pub fn case_with(layout: FanLayout) -> Mesh {
-    let mut m = Mesh {
-        layout,
-        ..Default::default()
-    };
+    let mut m = Mesh::for_layout(layout, false);
     m.enclosure();
     m.base();
     m.board();

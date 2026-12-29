@@ -1,16 +1,20 @@
 //! Hardware Direct3D 11 scene. The native window composites GDI labels over a
 //! cached DIB. Blade angles and temperature colors update the constant buffer.
+use super::{
+    super::RenderKey,
+    region::{Rect, Sweep},
+};
 use super::{Camera, DIST, HEIGHT, Image, Mesh, Part, Projection, V, WIDTH, finish, live, samples};
 use ch270::chassis::{ROTORS, Rotor, ZONES};
 use windows::{
     Win32::{
-        Foundation::{E_FAIL, HMODULE},
+        Foundation::{E_FAIL, HMODULE, RECT},
         Graphics::{Direct3D::*, Direct3D11::*, Dxgi::Common::*},
     },
     core::{Error, Result, s},
 };
 
-const PARTS: [Part; 16] = [
+pub(super) const PARTS: [Part; 16] = [
     Part::Empty,
     Part::Case,
     Part::Board,
@@ -87,7 +91,7 @@ impl Targets {
         let single = D3D11_TEXTURE2D_DESC {
             Width: width as u32,
             Height: height as u32,
-            Format: DXGI_FORMAT_R32G32_UINT,
+            Format: DXGI_FORMAT_R32_UINT,
             ..full
         };
         let texture = |desc: D3D11_TEXTURE2D_DESC| unsafe {
@@ -193,6 +197,7 @@ pub(in crate::ui::twin) struct Renderer {
     indices: ID3D11Buffer,
     opaque: u32,
     rotors: Vec<Rotor>,
+    sweeps: Vec<Sweep>,
     fan_layout: ch270::model::FanLayout,
     glass: Vec<(u32, [V; 3], Part)>,
     uniforms: ID3D11Buffer,
@@ -333,6 +338,7 @@ impl Renderer {
             CullMode: D3D11_CULL_NONE,
             FillMode: D3D11_FILL_SOLID,
             DepthClipEnable: true.into(),
+            ScissorEnable: true.into(),
             ..Default::default()
         };
         unsafe {
@@ -355,6 +361,7 @@ impl Renderer {
                 indices,
                 opaque,
                 rotors: scene.rotors.clone(),
+                sweeps: Sweep::collect(scene),
                 fan_layout: scene.layout,
                 glass,
                 uniforms,
@@ -388,9 +395,64 @@ impl Renderer {
         quick: bool,
         frame: live::Frame,
     ) -> Result<Image> {
+        let mut image = Image::default();
+        self.draw(
+            RenderKey {
+                camera: cam,
+                selected: focus,
+                width,
+                height,
+                quick,
+                spinning: false,
+                frame,
+            },
+            None,
+            &mut image,
+        )?;
+        Ok(image)
+    }
+
+    pub(in crate::ui::twin) fn draw(
+        &mut self,
+        key: RenderKey,
+        last: Option<RenderKey>,
+        image: &mut Image,
+    ) -> Result<()> {
+        let RenderKey {
+            camera: cam,
+            selected: focus,
+            width,
+            height,
+            quick,
+            frame,
+            ..
+        } = key;
         let ss = samples(width, height, quick);
         let (w, h) = (width * ss, height * ss);
         let proj = Projection::new(cam, w, h);
+        let full = Rect::full(width, height);
+        let dirty = if self
+            .targets
+            .as_ref()
+            .is_some_and(|t| t.size == (width, height))
+            && (image.width, image.height) == (width, height)
+        {
+            Sweep::changed(&self.sweeps, last, key, &proj, ss)
+        } else {
+            full
+        };
+        if dirty.empty() {
+            return Ok(());
+        }
+        // Depth is cleared every frame. Draw a halo beyond the resolve box
+        // so every offset sampled by the contact shadows has current depth.
+        let rect = |r: Rect, scale: usize| RECT {
+            left: (r.x0 * scale) as i32,
+            top: (r.y0 * scale) as i32,
+            right: (r.x1 * scale) as i32,
+            bottom: (r.y1 * scale) as i32,
+        };
+        let guard = dirty.expand(Sweep::guard(h).div_ceil(ss), width, height);
         let axis = |V(x, y, z): V| [x, y, z, 0.];
         let params = Uniforms {
             axes: [
@@ -456,6 +518,7 @@ impl Renderer {
                 0,
             );
             ctx.RSSetViewports(Some(&[viewport(w, h)]));
+            ctx.RSSetScissorRects(Some(&[rect(guard, ss)]));
             let color = [Some(t.color.clone())];
             ctx.OMSetRenderTargets(Some(&color), None);
             ctx.IASetInputLayout(None);
@@ -488,6 +551,7 @@ impl Renderer {
             }
 
             ctx.RSSetViewports(Some(&[viewport(width, height)]));
+            ctx.RSSetScissorRects(Some(&[rect(dirty, 1)]));
             ctx.OMSetRenderTargets(Some(&[Some(t.resolved.clone())]), None);
             ctx.IASetInputLayout(None);
             ctx.VSSetShader(&self.screen, None);
@@ -496,37 +560,106 @@ impl Renderer {
             ctx.Draw(3, 0);
             ctx.PSSetShaderResources(0, Some(&[None, None]));
             ctx.OMSetRenderTargets(None, None);
-            ctx.CopyResource(&t.staging, &t.output);
+            let area = D3D11_BOX {
+                left: dirty.x0 as u32,
+                top: dirty.y0 as u32,
+                front: 0,
+                right: dirty.x1 as u32,
+                bottom: dirty.y1 as u32,
+                back: 1,
+            };
+            ctx.CopySubresourceRegion(
+                &t.staging,
+                0,
+                area.left,
+                area.top,
+                0,
+                &t.output,
+                0,
+                Some(&area),
+            );
 
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             ctx.Map(&t.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
             // RowPitch may include padding between rows. Use only the valid
             // texels of each row, never the padding at the end of a texture.
             let stride = mapped.RowPitch as usize;
-            if mapped.pData.is_null() || stride < width * 8 {
+            if mapped.pData.is_null() || stride < width * 4 {
                 ctx.Unmap(&t.staging, 0);
                 return Err(Error::from_hresult(E_FAIL));
             }
-            let image = finish(
-                cam,
-                (width, height),
-                self.fan_layout,
-                quick,
-                ss,
-                &proj,
-                |x, y| {
-                    let pixel = mapped.pData.byte_add(y * stride + x * 8).cast::<[u32; 2]>();
-                    let [packed, z] = pixel.read_unaligned();
-                    let part = PARTS
-                        .get((packed >> 24) as usize)
-                        .copied()
-                        .unwrap_or_default();
-                    (packed & 0xffffff, part, f32::from_bits(z))
-                },
-            );
+            // A staging texture retains the last complete frame outside the
+            // copied rectangle. Never assume RowPitch is exactly width * 4.
+            let sample = |x: usize, y: usize| {
+                mapped
+                    .pData
+                    .byte_add(y * stride + x * 4)
+                    .cast::<u32>()
+                    .read_unaligned()
+            };
+            let mut rebuild = dirty == full;
+            if !rebuild {
+                // With a fixed camera the digit/outline masks are invariant
+                // unless a blade actually covers or uncovers a display pixel.
+                'rows: for y in dirty.y0..dirty.y1 {
+                    for x in dirty.x0..dirty.x1 {
+                        let word = sample(x, y);
+                        let part = PARTS[((word >> 24) & 15) as usize];
+                        let i = y * width + x;
+                        if (image.ids[i] == Part::Display) != (part == Part::Display) {
+                            rebuild = true;
+                            break 'rows;
+                        }
+                        image.ids[i] = part;
+                        image.visible |= 1u16 << (part as u8);
+                        image.pixels[i] = word & 0xffffff;
+                    }
+                }
+            }
+            if rebuild {
+                // Intersect a marked pixel ray with the front LED plane only.
+                // The renderer needs no CPU depth buffer for any other pixel.
+                let plane = 111.8 + proj.offset(Part::Display).2;
+                let denominator = proj.eye.2 * DIST - proj.perspective * plane;
+                *image = finish(
+                    std::mem::take(image),
+                    key,
+                    self.fan_layout,
+                    ss,
+                    &proj,
+                    |x, y| {
+                        let word = sample(x, y);
+                        let part = PARTS[((word >> 24) & 15) as usize];
+                        let depth = if word & (16 << 24) != 0 && denominator.abs() > 0.0001 {
+                            let u = (x as f32 * ss as f32 + 0.5 - proj.width) / proj.scale;
+                            let v = (proj.height - y as f32 * ss as f32 - 0.5) / proj.scale;
+                            1. + (plane - proj.right.2 * u - proj.up.2 * v) / denominator
+                        } else {
+                            f32::NAN
+                        };
+                        (word & 0xffffff, part, depth)
+                    },
+                );
+            } else {
+                // The prior image may already contain lit digits. Read mask
+                // base colours from the clean resolved texture, not image.pixels.
+                let restore = |i: usize, base: &mut u32| {
+                    let (x, y) = (i % width, i / width);
+                    if (dirty.x0..dirty.x1).contains(&x) && (dirty.y0..dirty.y1).contains(&y) {
+                        *base = sample(x, y) & 0xffffff;
+                    }
+                };
+                for s in &mut image.spots {
+                    restore(s.pixel, &mut s.base);
+                }
+                for (i, c) in &mut image.base_edge {
+                    restore(*i, c);
+                }
+                image.locate_labels(&proj, ss);
+            }
             ctx.Unmap(&t.staging, 0);
             self.device.GetDeviceRemovedReason()?;
-            Ok(image)
+            Ok(())
         }
     }
 }
@@ -546,6 +679,89 @@ mod tests {
         for (i, part) in PARTS.iter().enumerate() {
             assert_eq!(*part as usize, i);
         }
+    }
+
+    #[test]
+    #[ignore = "requires a real D3D11 adapter, no sensors or HID"]
+    fn spinning_regions_match_full_redraw_including_leds_and_hits() -> Result<()> {
+        let scene = ch270::chassis::case();
+        let adapter = Device::new()?;
+        let mut renderer = Renderer::new(&adapter, &scene)?;
+        let mut area = 0;
+        for (width, height, angle, yaw, pitch, exploded) in [
+            (1200, 790, Angle::Orbit, 0.44, 0.25, false),
+            (697, 459, Angle::Orbit, -1.2, -0.83, false),
+            (697, 459, Angle::Orbit, 0.96, 0.22, true),
+            (
+                697,
+                459,
+                Angle::Left,
+                -std::f32::consts::FRAC_PI_2,
+                0.,
+                false,
+            ),
+            (697, 459, Angle::Top, 0., std::f32::consts::FRAC_PI_2, false),
+            (1440, 948, Angle::Orbit, -0.16, 0.5, false),
+        ] {
+            let camera = Camera {
+                angle,
+                yaw,
+                pitch,
+                exploded,
+                ..Default::default()
+            };
+            let mut key = RenderKey {
+                camera,
+                selected: Part::Empty,
+                width,
+                height,
+                quick: false,
+                spinning: true,
+                frame: Default::default(),
+            };
+            let mut image = Image::default();
+            renderer.draw(key, None, &mut image)?;
+            image.update(Some([38, 34, 7, 1030]), true);
+            for i in 0..4 {
+                let last = key;
+                match i {
+                    0 => {
+                        key.frame.phases[0] = 0.28;
+                        key.frame.phases[ROTORS - 1] = 0.52;
+                    }
+                    1 => key.frame.phases[4] = 1.3,
+                    2 => key.frame.phases.fill(2.14),
+                    _ => key.frame.tints[0] = Some(0xf8a529),
+                }
+                if width == 1200 && i == 0 {
+                    let ss = samples(width, height, false);
+                    let proj = Projection::new(camera, width * ss, height * ss);
+                    let r = Sweep::changed(&renderer.sweeps, Some(last), key, &proj, ss);
+                    area = (r.x1 - r.x0) * (r.y1 - r.y0);
+                    assert!(area > 0 && area < width * height / 4);
+                }
+                renderer.draw(key, Some(last), &mut image)?;
+                let mut reference =
+                    renderer.render(camera, Part::Empty, width, height, false, key.frame)?;
+                let digits = (i % 2 == 0).then_some([44, 39, 2, 1105]);
+                image.update(digits, i % 2 != 0);
+                reference.update(digits, i % 2 != 0);
+                assert_eq!(image.anchors, reference.anchors);
+                assert!(
+                    image.ids == reference.ids,
+                    "{width} / {angle:?} / {i}: different picking surfaces"
+                );
+                let mismatch = image
+                    .pixels
+                    .iter()
+                    .zip(&reference.pixels)
+                    .filter(|(a, b)| a != b)
+                    .count();
+                assert_eq!(mismatch, 0, "{width} / {angle:?} / {i}: stale pixels");
+            }
+        }
+        println!("Fan-only transfer: {} bytes at 1200x790", area * 4);
+        Ok(())
     }
 
     #[test]

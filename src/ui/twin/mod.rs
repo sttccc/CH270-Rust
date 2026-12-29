@@ -450,33 +450,29 @@ impl View {
             image,
         } = &mut *cache;
         if *last != Some(key) {
-            let scene = mesh.get_or_insert_with(|| match self.sample_slot() {
+            let build = || match self.sample_slot() {
                 Some(slot) => Mesh::fan_preview(self.layout, slot),
                 None => mesh::case_with(self.layout),
-            });
-            let accelerated = if self.prefer_gpu && !*gpu_failed {
-                if renderer.is_none() {
-                    if device.is_none() {
-                        *device = raster::gpu::Device::new().ok();
-                    }
-                    *renderer = device
-                        .as_ref()
-                        .and_then(|d| raster::gpu::Renderer::new(d, scene).ok());
-                }
-                renderer
-                    .as_mut()
-                    .and_then(|r| r.render(camera, selected, width, height, quick, frame).ok())
-            } else {
-                None
             };
-            *image = accelerated.unwrap_or_else(|| {
-                // Device creation, resize and Map can all fail, including
-                // partway through a drag. Finish the same frame in software.
+            if self.prefer_gpu && !*gpu_failed && renderer.is_none() {
+                if device.is_none() {
+                    *device = raster::gpu::Device::new().ok();
+                }
+                // D3D owns immutable vertex data once uploaded. Keep a second
+                // mesh in system RAM only if software rasterization is needed.
+                *renderer = device
+                    .as_ref()
+                    .and_then(|d| raster::gpu::Renderer::new(d, &build()).ok());
+            }
+            if !renderer
+                .as_mut()
+                .is_some_and(|r| r.draw(key, *last, image).is_ok())
+            {
                 *renderer = None;
                 *device = None;
                 *gpu_failed = self.prefer_gpu;
-                software.render(scene, key)
-            });
+                *image = software.render(mesh.get_or_insert_with(build), key);
+            }
             *last = Some(key);
         }
         image.update(led, self.over_base && preview_center.is_none());

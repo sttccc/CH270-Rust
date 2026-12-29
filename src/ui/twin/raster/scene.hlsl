@@ -60,8 +60,14 @@ Fragment geometry(Vertex v) {
         float rim = saturate(1 - abs(dot(n, eye.xyz)));
         float facing = abs(dot(n, eye.xyz));
         float fill = (0.31 - 0.18 * n.z) * eye.w * facing * facing * facing;
-        rgb = min(255, rgb * (0.48 + 0.87 * key + 0.17 * side + fill + float3(0.028, 0.046, 0.052))
-                    + rim * rim * rim * float3(22, 28, 31));
+        // A broad studio reflection follows the normals on rolled edges,
+        // tubing and impellers. Avoid clipping the whites into a flat band.
+        float spec = saturate(dot(n, normalize(eye.xyz + float3(-0.4, 0.75, 0.52))));
+        spec *= spec; spec *= spec; spec *= spec; spec *= spec;
+        float3 lit = rgb * (0.48 + 0.87 * key + 0.17 * side + fill + float3(0.028, 0.046, 0.052))
+                    + rim * rim * rim * float3(22, 28, 31) + spec * float3(14, 16, 17);
+        float3 peak = max(0, lit - 219);
+        rgb = min(219, lit) + peak * 36 / (36 + peak);
     }
     float4 tint = v.zone ? tints[v.zone - 1] : 0.0;
     if (tint.w && !a) {
@@ -77,13 +83,15 @@ Fragment geometry(Vertex v) {
 
 float4 surface(Fragment f) : SV_Target {
     float3 c = f.color.rgb;
-    if (!mode.w && c.g > 68.0 / 255 && c.g < 246.0 / 255) {
+    // Keep the same metal finish when a drag starts and ends.
+    float strength = smoothstep(55, 85, c.g * 255) * (1 - smoothstep(226, 254, c.g * 255));
+    if (strength > 0) {
         float key = dot(f.local, float3(1, 0.31, 0.32)) * 0.006;
         float2 stripes = saturate(1 - abs(key + float2(0.52, -0.63)) * float2(1.5, 5));
         float white = dot(stripes * stripes, float2(79, 71)) * (c.g * 255 / 180);
-        c = lerp(c, float3(245, 254, 255) / 255, white / 256);
+        c = lerp(c, float3(245, 254, 255) / 255, strength * white / 256);
         float shade = clamp((120 - f.local.z) * 0.22 + (240 - f.local.y) * 0.039, 0, 64);
-        c = lerp(c, float3(15, 35, 49) / 255, shade / 256);
+        c = lerp(c, float3(15, 35, 49) / 255, strength * shade / 256);
     }
     return float4(c, f.color.a);
 }
@@ -122,7 +130,7 @@ Texture2D<float> depths : register(t1);
 
 float3 shaded(int2 p, int ss) {
     float4 c = colors[p];
-    if (mode.w || c.a == 0) return c.rgb;
+    if (c.a == 0) return c.rgb;
     int r = max(2, (int)(canvas.y / 200.0));
     if (any(p < 2*r) || any(p + 2*r >= canvas.xy)) return c.rgb;
     int2 offsets[4] = { int2(1,0), int2(0,1), int2(2,2), int2(-2,2) };
@@ -131,8 +139,10 @@ float3 shaded(int2 p, int ss) {
     [unroll] for (int i = 0; i < 4; ++i) {
         int2 o = offsets[i] * r;
         float2 d = 2 * (float2(depths[p-o], depths[p+o]) - z);
-        shade += (d.x > 0.003 && d.x < 0.055) ? 19 : 0;
-        shade += (d.y > 0.003 && d.y < 0.055) ? 19 : 0;
+        // Gradual depth rejection prevents a dark pixel popping in and
+        // out as a blade passes over a fin or the user rotates the case.
+        float2 contact = saturate((d - 0.0018) * 340) * saturate((0.065 - d) * 46);
+        shade += 19 * (contact.x + contact.y);
     }
     if (round(c.a * 255) == canvas.w) {
         int2 x = int2(ss, 0), y = int2(0, ss);
@@ -144,7 +154,7 @@ float3 shaded(int2 p, int ss) {
 
 // Resolve color only. Exactly one depth and ID sample feeds both LED projection
 // and picking; averaging either value across silhouettes would invent hits.
-uint2 resolve(float4 pos : SV_Position) : SV_Target {
+uint resolve(float4 pos : SV_Position) : SV_Target {
     int ss = (int)canvas.z;
     int2 p = int2(pos.xy) * ss;
     float3 c = shaded(p, ss);
@@ -155,5 +165,14 @@ uint2 resolve(float4 pos : SV_Position) : SV_Target {
         c *= 0.25;
     }
     uint4 b = (uint4)round(saturate(float4(c, colors[p].a)) * 255);
-    return uint2((b.a << 24) | (b.r << 16) | (b.g << 8) | b.b, asuint(depths[p] * 2));
+    // Only the front of the LED strip needs depth on the host. Encode a
+    // plane flag with the picking ID instead of reading a second 32-bit image.
+    if (b.a == 11u) {
+        float2 uv = (p + 0.5 - projection.xy) * float2(1, -1) / projection.z;
+        float z = depths[p] * 2 - 1;
+        float localZ = (dot(uv, float2(horizontal.z, vertical.z)) + eye.z*z*projection.w)
+                     / (1 + mode.x*z) - delta[11].z;
+        if (abs(localZ - 111.8) <= 0.18) b.a |= 16u;
+    }
+    return (b.a << 24) | (b.r << 16) | (b.g << 8) | b.b;
 }
