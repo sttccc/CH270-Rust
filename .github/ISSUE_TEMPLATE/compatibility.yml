@@ -5,13 +5,13 @@ body:
   - type: markdown
     attributes:
       value: |
-        v0.5.6 在“设置 → 硬件来源”核对各组实际来源，按 F5 检查测点。权限见“设置 → 常规”（Ctrl+,）。v0.5.5 请看“设置”，v0.5.4 请看底座设置（F2）。公开提交前，请删除用户名、序列号和本地路径。
-        In v0.5.6, check Hardware sources in Settings, press F5 for sensor readings and use Ctrl+, for permissions. In v0.5.5 use Settings, and in v0.5.4 use the base panel (F2). Remove personal information from screenshots and logs.
+        v0.5.6 及更新版本在“设置 → 硬件来源”核对各组实际来源，按 F5 检查测点。权限见“设置 → 常规”（Ctrl+,）。v0.5.5 请看“设置”，v0.5.4 请看底座设置（F2）。公开提交前，请删除用户名、序列号和本地路径。
+        In v0.5.6 and later, check Hardware sources in Settings, press F5 for sensor readings and use Ctrl+, for permissions. In v0.5.5 use Settings, and in v0.5.4 use the base panel (F2). Remove personal information from screenshots and logs.
   - type: input
     id: version
     attributes:
       label: 软件与系统版本 / App and OS versions
-      placeholder: CH270 Rust v0.5.6, Windows 11 x64
+      placeholder: CH270 Rust v0.5.9, Windows 11 x64
     validations:
       required: true
   - type: textarea

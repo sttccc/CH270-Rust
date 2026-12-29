@@ -59,6 +59,7 @@ jobs:
             'docs/development/工作区.md', 'docs/CH270.glb', 'docs/images/CH270.png', 'docs/images/CH270-studio.png', 'docs/images/CH270-tour.webp',
             'docs/images/CH270-settings.png', 'docs/images/CH270-general.png', 'docs/images/CH270-names.png', 'docs/images/CH270-sources.png',
             'docs/images/CH270-points.png', 'docs/images/CH270-view.png', 'docs/images/CH270-dynamics.png',
+            'docs/images/CH270-card.png', 'docs/images/CH270-fan-detail.png', 'docs/images/CH270-closeup.png',
             'docs/images/CH270-gpu.png', 'docs/images/CH270-pcb.png', 'docs/images/CH270-cpu.png',
             'docs/images/CH270-lid.png', 'docs/images/CH270-intake.png', 'docs/images/CH270-fans.png',
             'docs/images/CH270-side-120.png', 'docs/images/CH270-side-140.png', 'docs/images/CH270-board.png',
