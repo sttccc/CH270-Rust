@@ -141,7 +141,7 @@ fn fixed_scene() {
     if let Some(dir) = std::env::var_os("CH270_STUDIO_DIR") {
         let dir = Path::new(&dir);
         for name in [
-            "case", "oblique", "pcb", "cpu", "board", "psu", "intake", "cooler", "zoom",
+            "case", "oblique", "card", "pcb", "cpu", "board", "psu", "intake", "cooler", "zoom",
         ] {
             view.reset();
             match name {
@@ -152,7 +152,11 @@ fn fixed_scene() {
                         ..front
                     }
                 }
-                "pcb" => view.inspect(Part::Gpu, 0, 0),
+                "card" => view.inspect(Part::Gpu, 0, 0),
+                "pcb" => {
+                    view.inspect(Part::Gpu, 0, 0);
+                    view.toggle_gpu();
+                }
                 "cpu" => view.inspect(Part::Cpu, 0, 0),
                 "board" => view.inspect(Part::Board, 0, 0),
                 "psu" => view.inspect(Part::Psu, 0, 0),

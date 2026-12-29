@@ -69,6 +69,7 @@ const STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
 const TRAY: u32 = WM_APP + 1;
 const OPEN: u32 = WM_APP + 2;
 const ANIMATION: usize = 3;
+const FAN_HOVER: usize = 4;
 const SHOW: usize = 100;
 const POWER: usize = 101;
 const CPU: usize = 102;
@@ -789,6 +790,7 @@ fn show_panel(hwnd: HWND, next: Panel) {
         }
         change_app(|a| {
             a.view.cancel();
+            a.view.clear_fan_hover();
             if a.panel.sheet() != next.sheet() {
                 a.view.panel(next.sheet(), PANEL.left / 2);
             }
@@ -1105,6 +1107,7 @@ fn suspend_view(hwnd: HWND) {
     tips(name_tips::NameTips::clear);
     unsafe {
         KillTimer(hwnd, ANIMATION);
+        KillTimer(hwnd, FAN_HOVER);
     }
     change_app(|a| {
         a.worker.watch_storage(false);
@@ -1157,7 +1160,75 @@ fn assign_disk(hwnd: HWND, slot: Option<usize>) -> io::Result<()> {
     })
 }
 
+// A fan inspector edits the same channel as the existing layout controls.
+// The CPU channel is shared with the base, regardless of the visible page.
+// Never change the selected base mode when choosing a tachometer.
+fn bind_fan(hwnd: HWND, drive: ch270::chassis::Drive) -> io::Result<()> {
+    use ch270::chassis::Drive;
+    let id = match drive {
+        Drive::Cpu => FAN,
+        Drive::Header(i) => {
+            let Some(index) = FanSlot::ORDER.iter().position(|&s| s as usize == i) else {
+                return Ok(());
+            };
+            HEADER_FIRST + index
+        }
+        _ => return Ok(()),
+    };
+    let mut pt = POINT::default();
+    unsafe {
+        GetCursorPos(&mut pt);
+    }
+    let Some(name) = tray::choose_header(hwnd, id, pt.x, pt.y) else {
+        return Ok(());
+    };
+    change_app(|a| {
+        if a.view.active_fan != Some(drive) {
+            return Ok(());
+        }
+        if id == FAN {
+            let mut s = a.settings.clone();
+            s.fan = name;
+            a.apply_settings(s)
+        } else {
+            a.change(id, Some(name))
+        }
+    })
+}
+
 fn inspect_action(hwnd: HWND, action: Action) {
+    if let Some(drive) = with_app(|a| a.view.active_fan) {
+        match action {
+            Action::FanConfigure => {
+                if let Some(slot) = drive.slot() {
+                    change_app(|a| {
+                        a.fan_slot = slot;
+                        a.fan_view = if a.view.fan_pose().3 < 0. {
+                            twin::FanView::Outside
+                        } else {
+                            twin::FanView::Inside
+                        };
+                    });
+                    show_panel(hwnd, Panel::Fans);
+                }
+                return;
+            }
+            Action::FanRename => {
+                if let Some(slot) = drive.slot() {
+                    names::edit(hwnd, NameKey::Fan(slot));
+                } else if drive == ch270::chassis::Drive::Cpu {
+                    names::edit(hwnd, NameKey::CpuFan);
+                }
+                return;
+            }
+            Action::FanBinding => {
+                if let Err(e) = bind_fan(hwnd, drive) {
+                    error(hwnd, &format!("保存转速接口失败，已保留原绑定。\n{e}"));
+                }
+            }
+            _ => {}
+        }
+    }
     if action == Action::Rename {
         if let Some(key) = with_app(App::inspector_key) {
             names::edit(hwnd, key);
@@ -1174,6 +1245,10 @@ fn inspect_action(hwnd: HWND, action: Action) {
             a.view.inspect(part, 0, 0);
             a.follow_disk();
         }
+        Action::InspectFan(drive) => a.view.inspect_fan(drive),
+        Action::FanPrevious => a.view.cycle_fan(-1),
+        Action::FanNext => a.view.cycle_fan(1),
+        Action::FanFlip => a.view.flip_fan(),
         Action::ToggleGpu => a.view.toggle_gpu(),
         Action::ToggleLid => a.view.toggle_lid(),
         Action::Locate(index) => {
@@ -1238,6 +1313,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 }) else {
                     return 0;
                 };
+                if with_app(|a| a.view.hover_fan.is_some()) {
+                    SetTimer(hwnd, FAN_HOVER, 24, None);
+                }
                 if over {
                     TrackMouseEvent(&mut TRACKMOUSEEVENT {
                         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -1250,6 +1328,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             WM_MOUSELEAVE => {
                 if change_app(|a| a.view.hover(None)).is_some() {
+                    if with_app(|a| a.view.hover_fan.is_some()) {
+                        SetTimer(hwnd, FAN_HOVER, 24, None);
+                    }
                     InvalidateRect(hwnd, null(), 0);
                 }
             }
@@ -1375,6 +1456,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     command(hwnd, wp & 0xffff);
                 }
             }
+            WM_TIMER if wp == FAN_HOVER => {
+                if !change_app(|a| a.view.hover_tick(std::time::Instant::now())) {
+                    KillTimer(hwnd, FAN_HOVER);
+                }
+                InvalidateRect(hwnd, null(), 0);
+                return 0;
+            }
             WM_TIMER if wp == ANIMATION => {
                 let reschedule = change_app(|a| {
                     let camera = a.view.animating();
@@ -1453,6 +1541,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 tips(name_tips::NameTips::clear);
                 KillTimer(hwnd, 1);
                 KillTimer(hwnd, ANIMATION);
+                KillTimer(hwnd, FAN_HOVER);
                 tray::remove(hwnd);
                 PostQuitMessage(0);
             }
@@ -1626,12 +1715,22 @@ pub fn run() -> io::Result<()> {
                 }
             } else if msg.message == WM_KEYDOWN
                 && matches!(msg.wParam as u16, VK_LEFT | VK_RIGHT)
-                && with_app(|a| a.panel == Panel::Closed && a.view.selected == twin::Part::Storage)
+                && with_app(|a| {
+                    a.panel == Panel::Closed
+                        && (a.view.active_fan.is_some() || a.view.selected == twin::Part::Storage)
+                })
             {
-                inspect_action(
-                    hwnd,
-                    Action::Disk(if msg.wParam as u16 == VK_LEFT { -1 } else { 1 }),
-                );
+                let left = msg.wParam as u16 == VK_LEFT;
+                let action = if with_app(|a| a.view.active_fan.is_some()) {
+                    if left {
+                        Action::FanPrevious
+                    } else {
+                        Action::FanNext
+                    }
+                } else {
+                    Action::Disk(if left { -1 } else { 1 })
+                };
+                inspect_action(hwnd, action);
             } else if msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE as usize {
                 if msg.lParam & (1 << 30) != 0 {
                     continue;

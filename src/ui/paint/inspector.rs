@@ -1,11 +1,11 @@
 //! Hardware inspection follows the view selection, never the base's page.
 use super::*;
-use ch270::model::{Metrics, Snapshot};
+use ch270::model::{GroupStatus, Metrics, Snapshot};
 
-const LEFT: i32 = 584;
-const X: i32 = LEFT + 21;
-const W: i32 = 310;
-const RIGHT: i32 = X + W;
+pub(super) const LEFT: i32 = 584;
+pub(super) const X: i32 = LEFT + 21;
+pub(super) const W: i32 = 310;
+pub(super) const RIGHT: i32 = X + W;
 const TAB: i32 = W / 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +19,13 @@ pub(in crate::ui) enum Action {
     ToggleGpu,
     ToggleLid,
     FlipBoard,
+    InspectFan(Drive),
+    FanPrevious,
+    FanNext,
+    FanFlip,
+    FanConfigure,
+    FanBinding,
+    FanRename,
     Body,
 }
 
@@ -96,7 +103,27 @@ fn hit_at(part: Part, disks: usize, x: i32, y: i32) -> Option<Action> {
 }
 
 pub(in crate::ui) fn hit(a: &App, x: i32, y: i32) -> Option<Action> {
+    if let Some(drive) = a.view.active_fan {
+        let action = fan_info::hit(drive, a.view.fan_pose().3 < 0., x, y + twin::TOP)?;
+        if action == Action::FanBinding
+            && a.status.snapshot.fans.is_empty()
+            && drive
+                .slot()
+                .and_then(|slot| a.settings.dynamics.header(slot))
+                .is_none()
+        {
+            return Some(Action::Body);
+        }
+        return Some(action);
+    }
     let (part, shift) = a.view.inspector_pose()?;
+    if part == Part::Gpu
+        && !a.view.pcb()
+        && !a.view.animating()
+        && let Some(action) = fan_info::gpu_hit(a.view.gpu_pins(), x, y + twin::TOP)
+    {
+        return Some(action);
+    }
     if part == Part::Board
         && !a.view.animating()
         && let Some(target) = a.view.board_target(x, y)
@@ -141,8 +168,23 @@ fn pct(v: Option<f32>) -> String {
 fn clock(v: Option<u32>) -> String {
     show(v, |mhz| format!("{mhz} MHz"))
 }
-fn rpm(v: Option<u16>) -> String {
+pub(super) fn rpm(v: Option<u16>) -> String {
     show(v, |n| format!("{n} RPM"))
+}
+pub(super) fn watts(m: Option<Metrics>, package: Option<f32>) -> String {
+    show(package.or_else(|| m.map(|v| v.watts.into())), |v| {
+        format!("{v:.1} W")
+    })
+}
+pub(super) fn source(group: &GroupStatus) -> &'static str {
+    group.source.map_or(
+        if group.issue.is_some() {
+            "暂无读数"
+        } else {
+            "等待采样"
+        },
+        Source::label,
+    )
 }
 fn gib(v: Option<f32>) -> String {
     show(v, |n| format!("{n:.1} GiB"))
@@ -304,22 +346,10 @@ impl Canvas {
             Part::Storage => Hardware::Storage,
             _ => return,
         });
-        let source = group.source.map_or(
-            if group.issue.is_some() {
-                "暂无读数"
-            } else {
-                "等待采样"
-            },
-            Source::label,
-        );
-        self.block(LEFT - 5, 85, 362, 601, 20, 0xeff5f5);
-        self.block(LEFT - 1, 85, 354, 594, 17, 0xd8e6e5);
-        self.block(LEFT, 86, 352, 592, 16, BACK);
-        self.text((X, 95, 102, 40), "硬件详情", 18, true, INK, DT_LEFT);
+        self.inspector_frame("硬件详情");
         self.block(710, 103, 86, 24, 6, TINT);
-        self.text((710, 103, 86, 24), source, 12, true, TEAL, DT_CENTER);
+        self.text((710, 103, 86, 24), source(group), 12, true, TEAL, DT_CENTER);
         self.text((800, 100, 78, 30), "F4 切换", 12, false, SOFT, DT_CENTER);
-        self.text((883, 96, 38, 38), "×", 23, false, SOFT, DT_CENTER);
         self.block(X, 143, W, 34, 8, FILL);
         for (i, (part, label)) in twin::DETAILS
             .into_iter()
@@ -403,6 +433,14 @@ impl Canvas {
         );
     }
 
+    pub(super) fn inspector_frame(&self, title: &str) {
+        self.block(LEFT - 5, 85, 362, 601, 20, 0xeff5f5);
+        self.block(LEFT - 1, 85, 354, 594, 17, 0xd8e6e5);
+        self.block(LEFT, 86, 352, 592, 16, BACK);
+        self.text((X, 95, 102, 40), title, 18, true, INK, DT_LEFT);
+        self.text((883, 96, 38, 38), "×", 23, false, SOFT, DT_CENTER);
+    }
+
     fn inspector_name(&self, a: &App, part: Part, key: Option<&NameKey>, original: &str) {
         let names = &a.settings.names;
         let (bx, by, bw, bh) = rename_area(part);
@@ -453,19 +491,14 @@ impl Canvas {
             );
         }
     }
-    fn processor(&self, s: &Settings, m: Option<Metrics>, watts: Option<f32>) {
+    fn processor(&self, s: &Settings, m: Option<Metrics>, package: Option<f32>) {
         self.summary([
             ("温度", temp(s, m.map(|m| m.temp_c))),
-            (
-                "功耗",
-                show(watts.or_else(|| m.map(|v| v.watts as f32)), |v| {
-                    format!("{v:.1} W")
-                }),
-            ),
+            ("功耗", watts(m, package)),
             ("占用率", show(m, |v| format!("{}%", v.usage))),
         ]);
     }
-    fn title(&self, y: i32, name: &str, right: &str) {
+    pub(super) fn title(&self, y: i32, name: &str, right: &str) {
         self.block(X, y + 8, 3, 14, 1, ACCENT);
         self.text((X + 11, y, 139, 30), name, 14, true, INK, DT_LEFT);
         self.text((X + 148, y, 162, 30), right, 12, false, SOFT, DT_RIGHT);
@@ -477,7 +510,7 @@ impl Canvas {
             self.text((x + 60, y, 87, 31), &text, 14, true, INK, DT_RIGHT);
         }
     }
-    fn item(&self, y: i32, name: &str, text: &str) {
+    pub(super) fn item(&self, y: i32, name: &str, text: &str) {
         self.text((X, y, 160, 30), name, 14, false, SOFT, DT_LEFT);
         self.text((X + 134, y, 176, 30), text, 15, true, INK, DT_RIGHT);
     }
@@ -526,10 +559,19 @@ impl Canvas {
             456,
             [("视频引擎", pct(d.video_load)), ("总线", pct(d.bus_load))],
         );
-        self.title(498, "显卡风扇", "模型从上到下排列");
+        self.title(
+            498,
+            "显卡风扇",
+            if a.view.pcb() {
+                "按传感器通道排列"
+            } else {
+                "点击查看单扇详情"
+            },
+        );
         for (i, n) in d.rpm.into_iter().enumerate() {
+            let n = snap.gpu.and(n);
             let x = X + 106 * i as i32;
-            self.block(x, 534, 98, 68, 8, FILL);
+            self.block(x, 534, 98, 68, 8, if a.view.pcb() { FILL } else { TINT });
             self.fan_icon(
                 x + 20,
                 553,

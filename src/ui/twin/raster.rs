@@ -1,6 +1,7 @@
 //! Software triangle rasterizer. A depth buffer resolves opaque geometry and
 //! an ID buffer supports mouse picking. The panes are composited afterwards.
 //! Rotor motion and thermal tint share the same state as the GPU path.
+mod fan_pick;
 pub(super) mod gpu;
 mod lighting;
 mod region;
@@ -19,6 +20,7 @@ pub(in crate::ui) struct Image {
     pub height: usize,
     pub pixels: Vec<u32>,
     ids: Vec<Part>,
+    fan_map: fan_pick::FanMap,
     // Conservative mask, cleared on the next full render.
     visible: u16,
     spots: Vec<Spot>,
@@ -26,6 +28,7 @@ pub(in crate::ui) struct Image {
     pub anchors: [Option<(i32, i32)>; 4],
     pub board_tags: Vec<(&'static str, i32, i32)>,
     pub pcb_pins: [Option<(i32, i32)>; 4],
+    pub gpu_pins: [Option<(i32, i32)>; 4],
     pub cpu_pins: [Option<(i32, i32)>; 4],
     pub board_pins: [Option<(i32, i32)>; 4],
 }
@@ -38,15 +41,14 @@ struct Spot {
     coverage: u32,
 }
 impl Image {
-    pub(super) fn pick(&self, x: i32, y: i32, labels: bool) -> Part {
-        if labels {
-            for label in &self.labels {
-                let (l, t) = label.pos;
-                if (l..l + 132).contains(&x) && (t..t + 81).contains(&y) {
-                    return label.part;
-                }
-            }
-        }
+    fn label_at(&self, x: i32, y: i32) -> Option<&super::Label> {
+        self.labels.iter().find(|label| {
+            let (l, t) = label.pos;
+            (l..l + 132).contains(&x) && (t..t + 81).contains(&y)
+        })
+    }
+    // Keep the ungrouped surface ID for picking fans and backplates.
+    fn surface(&self, x: i32, y: i32) -> Part {
         if self.width == 0
             || self.height == 0
             || !(0..WIDTH).contains(&x)
@@ -56,7 +58,12 @@ impl Image {
         }
         self.ids[y as usize * self.height / HEIGHT as usize * self.width
             + x as usize * self.width / WIDTH as usize]
-            .selection()
+    }
+    pub(super) fn pick(&self, x: i32, y: i32, labels: bool) -> Part {
+        if labels && let Some(label) = self.label_at(x, y) {
+            return label.part;
+        }
+        self.surface(x, y).selection()
     }
     // Locate the closest visible pixel of each part. Visit the rows nearest
     // the projection first, narrowing the search as soon as a match is found.
@@ -197,7 +204,9 @@ struct Projection {
     scale: f32,
     spread: f32,
     clearance: f32,
+    card: f32,
     pcb: f32,
+    cooler_opacity: f32,
     package: f32,
     lid_lift: f32,
 }
@@ -210,14 +219,18 @@ impl Projection {
         let fit = h as f32 / 560. * camera.zoom;
         // Both the graphics card and AM5 package sit a quarter turn from
         // their usual orientation in the I/O-down case.
-        let (sin, cos) = ((camera.pcb + camera.package) * std::f32::consts::FRAC_PI_2).sin_cos();
+        let graphics = camera.card + camera.pcb;
+        // Give the heatsink time to lift away from the board before it
+        // fades. Use the same weight for reassembly and interrupted flights.
+        let fade = ((camera.pcb - 0.20) / 0.66).clamp(0., 1.);
+        let (sin, cos) = ((graphics + camera.package) * std::f32::consts::FRAC_PI_2).sin_cos();
         let right = V(c, 0., -s);
         let up = V(-s * a, b, -c * a);
         let mut projection = Self {
             perspective: if camera.angle == Angle::Orbit { 1. } else { 0. },
             // Keep the titanium finish visible while inspecting the whole PCB.
             emphasis: camera.emphasis
-                * (1. - 0.76 * camera.clearance - camera.pcb - camera.package).max(0.),
+                * (1. - 0.76 * camera.clearance - graphics - camera.package).max(0.),
             right: right * cos + up * sin,
             up: up * cos - right * sin,
             eye: V(s * b, a, c * b),
@@ -226,7 +239,9 @@ impl Projection {
             scale: fit * if camera.exploded { 0.694 } else { 0.91 },
             spread: if camera.exploded { 1. } else { 0. },
             clearance: camera.clearance,
+            card: camera.card,
             pcb: camera.pcb,
+            cooler_opacity: 1. - fade * fade * (3. - 2. * fade),
             package: camera.package,
             lid_lift: camera.lid_lift,
         };
@@ -234,7 +249,7 @@ impl Projection {
             projection.scale = lens.scale * k;
             projection.perspective = lens.perspective;
             projection.spread = lens.spread;
-            if camera.clearance == 1. || camera.pcb == 1. || camera.package == 1. {
+            if camera.clearance == 1. || graphics == 1. || camera.package == 1. {
                 return projection;
             }
             // A tilted case can occupy more height than either endpoint.
@@ -258,7 +273,7 @@ impl Projection {
                 }
             }
             // Relax the case fit continuously as the board leaves the chassis.
-            projection.scale += (camera.clearance + camera.pcb + camera.package.powi(2))
+            projection.scale += (camera.clearance + graphics + camera.package.powi(2))
                 * (lens.scale * k - projection.scale);
             return projection;
         }
@@ -282,7 +297,7 @@ impl Projection {
                 ..projection
             };
         }
-        if camera.clearance == 1. || camera.pcb == 1. || camera.package == 1. {
+        if camera.clearance == 1. || graphics == 1. || camera.package == 1. {
             return projection;
         }
         // Keep all eight corners in view when orbiting at normal zoom.
@@ -314,18 +329,30 @@ impl Projection {
         if self.lid_lift == 1. && part == Part::CpuLid {
             return true;
         }
+        if self.cooler_opacity == 0. && part == Part::Gpu {
+            return true;
+        }
         // In a direct flight between isolated views the weights still sum
         // to one. Do not bring the case fans back between those two views.
-        let isolated = self.clearance + self.pcb + self.package;
+        let isolated = self.isolation();
         if isolated >= 1. - f32::EPSILON {
             return match part {
                 Part::CpuLid | Part::CpuPackage => self.package == 0. && self.clearance == 0.,
                 Part::Board | Part::Storage | Part::Memory => self.clearance == 0.,
-                Part::GpuPcb => self.pcb == 0.,
+                Part::GpuPcb => self.card == 0. && self.pcb == 0.,
+                Part::Gpu => self.card == 0.,
                 _ => true,
             };
         }
         part == Part::Case && self.spread.max(isolated) > 0.01
+    }
+    fn isolation(&self) -> f32 {
+        self.clearance + self.card + self.pcb + self.package
+    }
+    fn fading_cooler(&self) -> bool {
+        self.card + self.pcb >= 1. - f32::EPSILON
+            && self.cooler_opacity > 0.
+            && self.cooler_opacity < 1.
     }
     fn offset(&self, part: Part) -> V {
         // Centre the PCB itself on the orbit axis so the underside can be
@@ -340,7 +367,9 @@ impl Projection {
         };
         let separate = match part {
             Part::GpuPcb => V::default(),
-            Part::Gpu => V(105., 0., -315.),
+            // Lift the cooler off the PCB before sliding it below the
+            // board. The same curve runs backwards during reassembly.
+            Part::Gpu => V(95., 0., -244. * self.pcb),
             Part::Top | Part::Psu => V(0., 255., 0.),
             Part::Display | Part::Bottom => V(0., -280., 0.),
             _ => V(-285., 0., 260.),
@@ -357,8 +386,14 @@ impl Projection {
         } else {
             V::default()
         };
+        let card = if matches!(part, Part::Gpu | Part::GpuPcb) {
+            V::default()
+        } else {
+            separate
+        };
         part.shift() * self.spread
             + (shift - board::CENTER) * self.clearance
+            + (card - graphics::ASSEMBLY) * self.card
             + (separate - graphics::CENTER) * self.pcb
             + (lift - processor::CENTER) * self.package
             + cap
@@ -631,7 +666,7 @@ fn background(x: f32, y: f32, camera: Camera, proj: &Projection, pixel: (usize, 
         });
     if floor > 0. && proj.eye.1 > 0. && (dy > 0. || proj.eye.1 > 0.65) {
         let fade = floor
-            * (1. - 3. * proj.spread.max(proj.clearance)).max(0.)
+            * (1. - 3. * proj.spread.max(proj.isolation())).max(0.)
             * (proj.eye.1 * 12.).min(1.);
         let shadow = floor_contact(proj, pixel.0 as f32, pixel.1 as f32);
         c = mix(c, 0x20323e, (shadow * fade * 256.) as u32);
@@ -854,6 +889,23 @@ impl Software {
         for &(tri, rgb, alpha) in glass {
             fb.triangle(tri, Part::Case, [rgb; 3], alpha);
         }
+        if proj.fading_cooler() {
+            // Fade the entire depth-tested assembly as a single layer.
+            // Blending each fin separately would make the stack opaque.
+            let under = Projection {
+                cooler_opacity: 0.,
+                ..proj
+            };
+            let mut pcb = Layer::bake(scene, &under, fixed, ss).base;
+            pcb.shade(ss, focus, &under, quick);
+            let alpha = (proj.cooler_opacity * 256.).round() as u32;
+            for (i, part) in fb.id.iter_mut().enumerate() {
+                if *part == Part::Gpu {
+                    fb.color[i] = mix(pcb.color[i], fb.color[i], alpha);
+                    *part = pcb.id[i];
+                }
+            }
+        }
         finish(Image::default(), key, scene.layout, ss, &proj, |x, y| {
             let i = y * ss * w + x * ss;
             // Only soften a moving camera. The cached rotor layer must
@@ -945,6 +997,7 @@ fn prepare(mut reuse: Image, key: super::RenderKey, layout: ch270::model::FanLay
     reuse.base_edge.clear();
     Image {
         angle: cam.angle,
+        fan_map: fan_pick::FanMap::new(layout, cam),
         labels: cam.angle.labels(layout),
         width,
         height,
@@ -1000,6 +1053,10 @@ fn annotate(mut out: Image, proj: &Projection, ss: usize) -> Image {
     if proj.pcb == 1. && proj.eye.0 > 0.3 {
         out.pcb_pins = graphics::landmarks().map(|p| pin(&out, p, Part::GpuPcb));
     }
+    if proj.card == 1. && proj.eye.0 > 0.3 {
+        out.gpu_pins = graphics::cooler_landmarks()
+            .map(|p| pin(&out, p, Part::Gpu).filter(|&(x, y)| out.surface(x, y) == Part::Gpu));
+    }
     if proj.package == 1. && proj.eye.2 > 0.3 {
         if proj.lid_lift == 1. {
             out.cpu_pins = processor::contacts().map(|p| pin(&out, p, Part::CpuPackage));
@@ -1028,6 +1085,83 @@ fn annotate(mut out: Image, proj: &Projection, ss: usize) -> Image {
         out.board_pins = pins;
     }
     out
+}
+
+#[test]
+fn horizontal_card_keeps_the_case_hidden_through_disassembly() {
+    let mut view = super::View::default();
+    view.inspect(Part::Gpu, 0, 0);
+    let card = view.camera;
+    let (w, h) = (WIDTH as usize, HEIGHT as usize);
+    let front = Projection::new(card, w, h);
+    assert!(front.eye.0 > 0.98);
+    let center = graphics::ASSEMBLY + front.offset(Part::Gpu);
+    for x in [-25., 25.] {
+        for y in [-150.25, 150.25] {
+            for z in [-60., 60.] {
+                let p = front.point(center + V(x, y, z));
+                assert!(
+                    (10.0..574.).contains(&p.0) && (150.0..480.).contains(&p.1),
+                    "{p:?}"
+                );
+            }
+        }
+    }
+    let mut opacity = 1.;
+    for frame in 0..=40 {
+        let t = frame as f32 / 40.;
+        let proj = Projection::new(
+            Camera {
+                card: 1. - t,
+                pcb: t,
+                ..card
+            },
+            w,
+            h,
+        );
+        assert!(proj.hidden(Part::Side) && proj.hidden(Part::Fan));
+        assert!(!proj.hidden(Part::GpuPcb));
+        assert_eq!(proj.hidden(Part::Gpu), proj.cooler_opacity == 0.);
+        assert!(proj.cooler_opacity <= opacity);
+        opacity = proj.cooler_opacity;
+        let separation = proj.offset(Part::Gpu) - proj.offset(Part::GpuPcb);
+        assert!((separation.0 - 95. * t).abs() < 1e-4);
+        assert!((separation.2 + 244. * t * t).abs() < 1e-4);
+    }
+    assert_eq!(opacity, 0.);
+}
+
+#[test]
+fn moving_cooler_blends_as_a_group_over_the_bare_board() {
+    let mut view = super::View::default();
+    view.inspect(Part::Gpu, 0, 0);
+    let cam = Camera {
+        card: 0.5,
+        pcb: 0.5,
+        ..view.camera
+    };
+    let mesh = ch270::chassis::case();
+    let (w, h) = (480, 316);
+    let frame = live::Frame::default();
+    let image = render(&mesh, cam, Part::Gpu, w, h, true, frame);
+    assert!(image.ids.contains(&Part::GpuPcb));
+    assert!(!image.ids.contains(&Part::Gpu));
+    assert!(
+        image
+            .ids
+            .iter()
+            .all(|id| matches!(id, Part::Empty | Part::GpuPcb))
+    );
+    assert_eq!(image.gpu_pins, [None; 4]);
+    assert_eq!(image.pcb_pins, [None; 4]);
+    // Blended fins must remain visible in front of the empty background.
+    assert!(
+        image
+            .pixels
+            .iter()
+            .zip(&image.ids)
+            .any(|(&c, &id)| { id == Part::Empty && (c & 255) < 190 })
+    );
 }
 
 #[test]

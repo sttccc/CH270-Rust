@@ -92,7 +92,6 @@ fn changing_temperature_and_fan_motion_do_not_retain_stale_pixels() {
 fn one_tachometer_moves_only_its_own_visible_gpu_fan() {
     let mut view = View::default();
     view.inspect(Part::Gpu, 0, 0);
-    view.toggle_gpu();
     let mesh = mesh::case();
     let mut renderer = raster::Software::default();
     let mut key = RenderKey {
@@ -106,25 +105,29 @@ fn one_tachometer_moves_only_its_own_visible_gpu_fan() {
         frame: Default::default(),
     };
     let base = renderer.render(&mesh, key);
-    let mut last_y = 0;
+    let mut right_edge = key.width;
     for i in 0..3 {
         key.frame.phases.fill(0.);
         key.frame.phases[mesh::Drive::Gpu(i).channel()] = 0.26;
         let spun = renderer.render(&mesh, key);
-        let rows: Vec<_> = base
+        let columns: Vec<_> = base
             .pixels
             .iter()
             .zip(&spun.pixels)
             .enumerate()
             .filter(|(_, (a, b))| a != b)
-            .map(|(idx, _)| idx / key.width)
+            .map(|(idx, _)| idx % key.width)
             .collect();
-        assert!(rows.len() > 100, "GPU fan {} has no visible motion", i + 1);
         assert!(
-            rows[0] > last_y,
+            columns.len() > 100,
+            "GPU fan {} has no visible motion",
+            i + 1
+        );
+        assert!(
+            *columns.iter().max().unwrap() < right_edge,
             "GPU rotor masks overlap or are out of order"
         );
-        last_y = *rows.last().unwrap();
+        right_edge = *columns.iter().min().unwrap();
     }
 }
 
@@ -150,6 +153,9 @@ fn each_temperature_changes_visible_geometry_on_its_inspection_page() {
     ] {
         let mut view = View::default();
         view.inspect(part, 0, 0);
+        if part == Part::Gpu {
+            view.toggle_gpu();
+        }
         if zone == M2_4 {
             view.flip_board();
         }
@@ -223,11 +229,17 @@ fn processor_contacts_track_the_visible_face_and_the_lid() {
 }
 
 #[test]
-fn inspecting_a_card_opens_a_pickable_pcb_and_restores_the_camera() {
+fn inspecting_a_card_opens_the_fans_before_the_pcb_and_restores_both_cameras() {
     let mut v = View::default();
     v.toggle_explode();
     let original = v.camera;
     v.inspect(Part::Gpu, 0, 0);
+    assert!(!v.pcb());
+    assert_eq!(v.camera.card, 1.);
+    v.down(302, 310, false);
+    v.up(344, 290);
+    let card = v.camera;
+    v.toggle_gpu();
     assert!(v.pcb());
     for (w, h) in [(480, 316), (960, 632), (1200, 790)] {
         v.draw(w, h, None, None, |img| {
@@ -254,7 +266,94 @@ fn inspecting_a_card_opens_a_pickable_pcb_and_restores_the_camera() {
     v.toggle_gpu();
     assert_eq!(v.camera, front);
     assert!(v.dismiss());
+    assert_eq!(v.camera, card);
+    assert!(v.dismiss());
     assert_eq!(v.camera, original);
+}
+
+#[test]
+fn individual_gpu_fans_keep_their_channel_and_parent_view() {
+    let mut view = View::default();
+    view.align(Angle::Left);
+    let home = view.camera;
+    view.inspect(Part::Gpu, 0, 0);
+    let card = view.camera;
+    view.draw(480, 316, None, None, |_| {});
+    let (x, y) = view.gpu_pins()[1].unwrap();
+    view.down(x, y, false);
+    assert!(!view.up(x, y));
+    assert_eq!(view.active_fan, Some(Drive::Gpu(1)));
+    let settings = Settings::default();
+    let mut snap = fixture();
+    snap.gpu_detail.rpm = [Some(1111), Some(0), None];
+    view.enable_motion(true);
+    for i in [1, 2, 0, 1] {
+        view.finish_motion();
+        view.synchronize(&settings, &snap, true);
+        view.draw(480, 316, None, None, |_| {});
+        assert_eq!(view.cache.borrow().sample, Some(Drive::Gpu(i)));
+        assert_eq!(view.spinning(), i == 0);
+        view.cycle_fan(1);
+    }
+    view.enable_motion(false);
+    assert!(view.dismiss());
+    assert_eq!(view.camera, card);
+    assert_eq!(view.selected, Part::Gpu);
+    assert!(view.dismiss());
+    assert_eq!(view.camera, home);
+}
+
+#[test]
+fn case_fan_hint_stops_repainting_and_layout_reconciles_the_selection() {
+    use std::time::Duration;
+    let mut v = View::default();
+    let snap = fixture();
+    let mut s = Settings::default();
+    s.dynamics.fans.positions[FanSlot::SideMiddle as usize].installed = true;
+    v.synchronize(&s, &snap, true);
+    v.align(Angle::Left);
+    let origin = v.camera;
+    v.draw(480, 316, None, None, |_| {});
+    let point = (815, 274);
+    v.enable_motion(true);
+    assert_eq!(v.hover(Some(point)), Some(true));
+    assert_eq!(
+        v.hover_fan,
+        Some(Drive::Header(FanSlot::SideMiddle as usize))
+    );
+    assert_eq!(v.fan_hint(), None);
+    assert!(v.hover_tick(Instant::now() + Duration::from_millis(90)));
+    assert!(!v.hover_tick(Instant::now() + Duration::from_millis(310)));
+    assert_eq!(v.fan_hint(), Some(point));
+    assert_eq!(v.hover(None), Some(false));
+    assert_eq!(v.fan_hint(), None);
+    assert!(!v.hover_tick(Instant::now() + Duration::from_millis(150)));
+    assert_eq!(v.hover_fan, None);
+    v.enable_motion(false);
+    v.down(point.0, point.1, false);
+    assert!(!v.up(point.0, point.1));
+    for slot in [FanSlot::SideMiddle, FanSlot::SideLower, FanSlot::Bottom] {
+        assert_eq!(v.active_fan.and_then(Drive::slot), Some(slot));
+        v.cycle_fan(1);
+    }
+    assert_eq!(v.active_fan, Some(Drive::Cpu));
+    v.cycle_fan(-3);
+    v.flip_fan();
+    assert!(v.fan_pose().3 < 0.);
+    v.panel(true, 265);
+    v.fan_editor(Some((FanSlot::SideMiddle, FanView::Inside)));
+    v.fan_editor(None);
+    v.panel(false, 265);
+    assert_eq!(
+        v.active_fan.and_then(Drive::slot),
+        Some(FanSlot::SideMiddle)
+    );
+    s.dynamics.fans.side = ch270::model::SideSize::Mm140;
+    v.synchronize(&s, &snap, true);
+    assert_eq!(v.active_fan, None);
+    assert_eq!(v.camera, origin);
+    v.inspect_fan(Drive::Header(FanSlot::SideMiddle as usize));
+    assert_eq!(v.active_fan, None);
 }
 
 #[test]
@@ -419,8 +518,12 @@ fn labels_and_gestures_only_change_the_view() {
         v.down(x + 8, y + 8, false);
         v.up(x + 8, y + 8);
         assert_eq!(v.selected, tag.part);
-        assert_eq!(v.labels_visible(), !DETAILS.contains(&tag.part));
+        assert_eq!(
+            v.labels_visible(),
+            !DETAILS.contains(&tag.part) && v.active_fan.is_none()
+        );
     }
+    v.dismiss();
     let selected = v.selected;
     v.down(300, 240, false);
     v.motion(320, 242);

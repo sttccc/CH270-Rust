@@ -4,6 +4,7 @@ use windows_sys::Win32::UI::Controls::{ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT,
 
 use ch270::chassis::Drive;
 use twin::Part;
+mod fan_info;
 mod fans;
 mod general;
 pub(super) mod inspector;
@@ -309,7 +310,11 @@ impl Canvas {
                         Part::Cpu => self.cpu_labels(a, image),
                         Part::Board | Part::Storage => self.board_labels(a, image),
                         Part::Gpu if a.view.pcb() => self.pcb_labels(a, image),
+                        Part::Gpu => self.gpu_labels(a, image),
                         _ => {}
+                    }
+                    if a.panel == Panel::Closed && a.view.active_fan.is_none() {
+                        self.fan_hover(a, image);
                     }
                 }
             },
@@ -340,7 +345,9 @@ impl Canvas {
             }
         } else {
             self.detail(a);
-            if let Some((part, shift)) = a.view.inspector_pose() {
+            if let Some(drive) = a.view.active_fan {
+                self.fan_detail(a, drive);
+            } else if let Some((part, shift)) = a.view.inspector_pose() {
                 unsafe {
                     let saved = SaveDC(self.dc);
                     if saved != 0 {
@@ -738,6 +745,34 @@ impl Canvas {
         }
     }
     fn detail(&self, a: &App) {
+        if a.view.active_fan.is_some() {
+            self.block(28, HEIGHT - 34, 3, 16, 1, ACCENT);
+            self.text(
+                (42, HEIGHT - 51, 100, 51),
+                "风扇详情",
+                14,
+                true,
+                TEAL,
+                DT_LEFT,
+            );
+            self.text(
+                (152, HEIGHT - 51, 432, 51),
+                "拖动旋转    /    滚轮缩放    /    左右方向键切换风扇",
+                13,
+                false,
+                SOFT,
+                DT_LEFT,
+            );
+            self.text(
+                (602, HEIGHT - 51, 130, 51),
+                "空白处 / Esc 返回",
+                12,
+                false,
+                SOFT,
+                DT_RIGHT,
+            );
+            return;
+        }
         if let Some((previous, t)) = a.view.detail_slide() {
             // Keep both live rows clipped to the status strip while one
             // slides out and its successor slides in from below.
@@ -783,7 +818,8 @@ impl Canvas {
             Part::Cpu if a.view.delidded() => {
                 "拖动旋转裸片    /    滚轮缩放    /    横线表示暂无读数".into()
             }
-            Part::Cpu | Part::CpuLid | Part::CpuPackage | Part::Gpu | Part::GpuPcb => {
+            Part::Gpu => "拖动旋转整卡    /    单击风扇查看详情".into(),
+            Part::Cpu | Part::CpuLid | Part::CpuPackage | Part::GpuPcb => {
                 let m = if p.selection() == Part::Cpu {
                     snap.cpu
                 } else {

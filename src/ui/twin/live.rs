@@ -93,10 +93,23 @@ impl State {
         }
     }
 
-    pub fn isolate(&mut self, slot: FanSlot) {
+    pub fn card_only(&mut self) {
+        // There is no PSU animation behind the isolated card. A card with
+        // stopped or missing tachometers should be able to go completely idle.
+        for (i, speed) in self.turns_per_sec.iter_mut().enumerate() {
+            if !(Drive::Gpu(0).channel()..=Drive::Gpu(2).channel()).contains(&i) {
+                *speed = 0.;
+            }
+        }
+        if !self.moving() {
+            self.last = None;
+        }
+    }
+
+    pub fn isolate(&mut self, drive: Drive) {
         // The preview contains a single unlit fan. Other channels must not
         // dirty the render cache or keep the animation timer running.
-        let channel = Drive::Header(slot as usize).channel();
+        let channel = drive.channel();
         let speed = self.turns_per_sec[channel];
         self.turns_per_sec.fill(0.);
         self.turns_per_sec[channel] = speed;

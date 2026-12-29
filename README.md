@@ -1,6 +1,6 @@
 # CH270 Rust
 
-**v0.5.9 本地近景预览版 · Windows 10 / 11 x64**　[硬件名称管理](#硬件名称管理) · [从源码构建](#从源码构建) · [English](#english)
+**v0.5.9 本地硬件交互预览版 · Windows 10 / 11 x64**　[硬件名称管理](#硬件名称管理) · [从源码构建](#从源码构建) · [English](#english)
 
 **最新正式版 v0.5.6**　[下载 ZIP](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip) · [SHA-256 校验文件](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip.sha256) · [发布说明](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.6)
 
@@ -8,7 +8,9 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 **试用 v0.5.9**　解压预览包，在程序目录运行 `.\ch270.exe --preview`。可与旧版并行，不写入底座、设置或登录任务。
 
-**近看硬件**　点击 CPU 查看裸片、贴片和顶盖刻字，按 `F4` 切换到显卡 PCB，再切到主板查看下置 I/O 和 M.2 插槽。打开[机箱 → 风扇布局](docs/images/CH270-closeup.png)，选中风扇即可查看两侧的减振垫和贯穿安装孔。直接在整机上滚轮放大也会自动增加细节。
+**试试新交互**　点显卡外壳先看三路风扇转速和整卡功耗，点一把风扇看它的详情。按 `Esc` 回到整卡，再点「拆开查看 PCB」看核心与显存。
+
+**近看硬件**　点击 CPU 查看裸片、贴片和顶盖刻字，切到主板查看下置 I/O 和 M.2 插槽。打开[机箱 → 风扇布局](docs/images/CH270-closeup.png)，选中风扇即可查看两侧的减振垫和贯穿安装孔。直接在整机上滚轮放大也会自动增加细节。
 
 模型按参考装机绘制，元件位置和结构为近似值。温度、功耗等数字来自当前传感器。修改名称不会改变模型尺寸。
 
@@ -24,7 +26,7 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 ## 操作入口
 
-风扇近景来自 v0.5.9，页首和视图菜单来自 v0.5.8 画质优化版，硬件名称管理截图来自 v0.5.7，其余截图和演示沿用 v0.5.6 或更早版本。
+整卡风扇面、单扇详情和风扇近景来自 v0.5.9，页首和视图菜单来自 v0.5.8 画质优化版，硬件名称管理截图来自 v0.5.7，其余截图和演示沿用 v0.5.6 或更早版本。
 
 [对照查看 v0.5.6 正式版主界面](docs/images/CH270.png)
 
@@ -37,7 +39,8 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 | 设置 → [测点管理](docs/images/CH270-points.png) | 查看读数、修改别名、绑定测点 | `F5` |
 | 设置 → 常规 → [硬件名称管理](#硬件名称管理) | 给部件、风扇和硬盘改名，恢复默认名称（v0.5.7 起） | `F6` |
 | [点击数显底座](docs/images/CH270-settings.png) | 预览四项读数，切换数显开关、显示模式、温度单位、第四栏和 CPU 风扇接口 | `F2` |
-| 点击硬件或标注 | 查看部件详情 | `F4` 依次查看 |
+| 点击硬件或标注 | 显卡先显示整卡风扇面，点「拆开查看 PCB」进入电路板 | `F4` 依次查看 |
+| 点击风扇 | 查看单扇详情，切换正反面或调整机箱风扇配置 | `←` / `→` 切换，`Esc` 返回 |
 
 面板打开时可直接点顶栏切换。在「设置」或「动态监测」中也能点数显底座。点“完成”、× 或面板外空白处返回原来的部件和视角。在「硬件名称管理」中按 `Esc` 先返回「常规」，再按一次关闭面板。
 
@@ -78,6 +81,16 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 单击 CPU、显卡、主板、内存、M.2 模组或对应标注，右侧会展开详情。按 `F4` 可直接查看显卡，再按一次切换到下一项。切换标签时镜头会跟随部件，查看主板和硬盘时会移开挡住视线的部件。按 `Esc`、点 × 或单击空白处可返回。查看详情不会切换实体底座的显示页。
 
+### 单扇详情
+
+将鼠标停在风扇上约 0.3 秒即可看到名称和转速。单击进入详情，拖动旋转，滚轮缩放，点下方按钮切换两面。点 **上一把**、**下一把** 或按左右方向键切换。由机箱进入时跳过未安装的位置，由整卡进入时只切换三把显卡风扇。点 **返回** 或按 `Esc` 回到进入时的视角。
+
+![单扇的安装位置、气流方向、转速接口和配置入口](docs/images/CH270-fan-detail.png)
+
+- **机箱风扇** 显示安装位置、尺寸、正反叶、安装朝向和进排风。用「绑定接口」选择转速来源，用「风扇配置」打开当前位置的布局设置。共用一个接口的位置显示同一转速。还不确定接线时可先留作未绑定。
+- **CPU 风扇** 显示处理器温度、功耗和占用率。风扇接口与数显底座的 CPU 转速栏共用。单纯查看不会切换底座显示模式。
+- **显卡风扇** 显示 GPU 温度、功耗、占用率以及另外两路转速。**电源风扇** 只作转动示意。硬件自带风扇的尺寸来自参考模型。所有绑定只用于读取和显示，不调节实际转速。
+
 ### CPU 开盖与主板温度
 
 点机箱里的 **CPU 散热器**、左侧 CPU 标注或主板上的 CPU 温度，镜头会转正并移开散热器与顶盖。拖动旋转，滚轮缩放。右下角的 **合上顶盖** 和 **移除顶盖** 可以切换视图。[查看合盖截图](docs/images/CH270-lid.png)
@@ -89,9 +102,15 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 - 点 **主板** 可在正面查看 CPU、供电 MOS、芯片组和内存最高温度。[系统温度显示在主板标题旁](docs/images/CH270-board.png)，未指定探头位置。**CPU · 主板** 表示主板上报的 CPU 温度。缺少该项时会标为 **CPU · 封装**，使用处理器读数。翻到背面会隐藏正面标注。
 - 如需查看独立 CCD 和主板温度，可尝试以管理员身份运行，在 **设置 → 硬件来源** 分别为 CPU 和主板选择 **PawnIO**。原厂服务的 CPU 数据不含独立 CCD 温度。标有“采样回放”的截图使用已采集的读数，程序运行时读取当前传感器数据。
 
-### 显卡 PCB
+### 显卡整卡与 PCB
 
-点显卡或在主界面按 `F4`，散热器会移开，显卡 PCB 转到横向。拖动可查看侧面和背面，滚轮缩放。右下角的 **查看整卡** 和 **拆开查看 PCB** 可以来回切换。[查看整卡截图](docs/images/CH270-gpu.png)
+点显卡外壳、GPU 标注或详情中的 GPU 标签，或在整机视图按 `F4`。镜头会转到横放的整卡风扇面。上方标注各通道的转速，下方显示整卡功耗。模型沿用机箱中的原编号，横放后从左到右是 3、2、1，转动时连线跟随扇心。编号对应软件转速通道，实际接线由显卡厂商决定。
+
+![整卡风扇面和功耗，示例中 NVML 上报三路停转](docs/images/CH270-card.png)
+
+点风扇或对应的转速卡片可查看单扇。选 **拆开查看 PCB** 可移开散热器，查看电路板。拖动旋转，滚轮缩放。选 **查看整卡** 或按 `Esc` 会恢复拆开前的整卡视角。再按 `Esc` 返回机箱。
+
+- `0 RPM` 表示该通道报告停转，横线表示没有读数。不同采集来源提供的通道数可能不同。NVIDIA 用户可在 **设置 → 硬件来源** 将 GPU 设为 **NVML**，其他硬件组可以继续使用原来的来源。
 
 ![显卡 PCB 和 NVML 提供的温度、功耗与频率标注](docs/images/CH270-pcb.png)
 
@@ -247,7 +266,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 | [v0.5.6 · 正式版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.6) | 合入 v0.5.5 的导航改进。六类硬件独立选源，支持 NVML、测点别名和手动绑定。改进转场、旋转抗锯齿和风扇局部重绘。 |
 | v0.5.7 · 本地预览版 | 支持自定义硬件名称。按 `F6` 集中管理，或直接在硬件详情和风扇布局中改名。 |
 | v0.5.8 · 本地画质优化版 | 加入三档画质并优化拖动响应。改进 3D 材质、摄影棚光照和前玻璃反光。改用局部温度提示，保留芯片和 PCB 温区。 |
-| v0.5.9 · 本地近景预览版 | 随视角细化机箱和硬件。完善 CPU 开盖、显卡 PCB、主板接口和风扇安装孔，整机沿用轻量模型。 |
+| v0.5.9 · 本地硬件交互预览版 | 随视角细化机箱和硬件。显卡先看风扇面与整卡功耗，可再拆开查看 PCB。点击单扇查看转速、安装和接口。 |
 
 后续先完善 v0.5.x 的硬件兼容性和交互，再规划 v0.6.0。
 
@@ -349,7 +368,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 - 有完整依赖缓存时可加 `-Offline`。`sensors/packages.json` 列出了每个 NuGet 包的版本、文件及 SHA-256。第三方许可与源码说明随包附在 licenses 目录。
 - `src/chassis.rs` 生成三维网格，`src/ui/twin` 负责相机、拾取、深度缓冲和屏幕投影。独立导出可运行 `cargo run --locked --example export_glb -- CH270.glb`，需要指定尚不存在的输出文件。
 - `src/sensors` 管理来源选择、独立采集和 [HWiNFO 共享内存](https://www.hwinfo.com/forum/threads/shared-memory-interface-v2.1032/)。`src/bridge.rs` 只用于原厂兼容模式。USB 报文沿用 v0.2.0 已验证的大端格式，参见 [CH 系列第二代映射表](https://github.com/Nortank12/deepcool-digital-linux/blob/main/device-list/tables/ch-series-gen2.md)。
-- 在有 Direct3D 11 硬件和本地依赖缓存的开发机上运行 `.\tools\benchmark\studio.ps1 -Runs 3`，用模拟读数生成九个固定视角的 BMP，并报告单帧耗时的中位数（P50）和第 95 百分位（P95）。计时含像素回读与模拟底座画面更新，不含 GDI 界面合成和屏幕显示。
+- 在有 Direct3D 11 硬件和本地依赖缓存的开发机上运行 `.\tools\benchmark\studio.ps1 -Runs 3`，用模拟读数生成十个固定视角的 BMP，并报告单帧耗时的中位数（P50）和第 95 百分位（P95）。计时含像素回读与模拟底座画面更新，不含 GDI 界面合成和屏幕显示。
 - 有支持 Direct3D 11 的显卡时，执行 `cargo test --locked --release --bin ch270 hardware_matches_software -- --ignored --nocapture`，对照软硬件渲染结果并测量拖动场景的单帧耗时，计时包括回读，不包括 GDI 和显示器刷新。
 - `cargo test --locked` 运行单元测试。连接底座并运行 JZFS 服务时，可执行 `cargo test --locked --test hardware -- --ignored --test-threads=1` 进行只读集成测试。
 
@@ -365,7 +384,9 @@ CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGI
 
 **Latest stable release**　[Download v0.5.6 for Windows x64](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip) · [SHA-256](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip.sha256) · [19-second demo](docs/images/CH270-tour.webp)
 
-### Close-up models in the local v0.5.9 preview
+### Hardware inspection in the local v0.5.9 preview
+
+Hover over a fan to see its speed, then click to inspect both faces. Case fans show position, size, airflow and header assignment. A dash means no reading. Zero means the sensor reported a stopped fan. The power supply fan is illustrative.
 
 Click a component to inspect the CPU package, graphics card PCB, motherboard connectors or memory. The fan editor shows both sides of each fan, including the mounting holes. Zooming in on the whole case adds exterior details first, then the full assembly. The included GLB contains the full default assembly. Component geometry and placement are approximate.
 
@@ -377,7 +398,7 @@ Open **视图 → 画质** to switch between Eco (native resolution), Balanced (
 
 The build generates a studio environment map with diffuse lighting and five GGX roughness levels. The included GLB shares the base colors, metallic and roughness values. Direct3D 11 rendering, the software fallback, GDI composition, sensor collection and physical display control follow the existing design.
 
-With a Direct3D 11 device and cached build dependencies, run `.\tools\benchmark\studio.ps1 -Runs 3` from the source tree. The benchmark uses simulated readings, exports nine fixed-view BMPs and reports median and 95th-percentile frame times. Timing includes readback and simulated display updates. It excludes UI composition and screen presentation.
+With a Direct3D 11 device and cached build dependencies, run `.\tools\benchmark\studio.ps1 -Runs 3` from the source tree. The benchmark uses simulated readings, exports ten fixed-view BMPs and reports median and 95th-percentile frame times. Timing includes readback and simulated display updates. It excludes UI composition and screen presentation.
 
 ### Custom hardware names since v0.5.7
 
@@ -401,7 +422,7 @@ Drag with the left mouse button to orbit, right-drag to pan and scroll to zoom. 
 
 Click the CPU or its temperature on the motherboard to inspect the [CPU package](docs/images/CH270-cpu.png). Each CCD uses one measured temperature. The I/O die stays untinted unless a separate hotspot or average reading is available. Drag to rotate, scroll to zoom or select **合上顶盖** to replace the lid. The board view labels the CPU, VRM, chipset and hottest memory reading. System temperature appears beside the board name. Screens marked **采样回放** use recorded readings for illustration.
 
-Click the GPU or press `F4` to reveal an illustrative graphics card PCB. The die, memory, power connector and PCIe edge show live sensor readings when available. The four memory packages share one junction temperature. Select **查看整卡** to return to the cooler. The actual adapter name appears in the side panel.
+Click the GPU housing or press `F4` in the case view to see the fan side of the entire card, with up to three independent RPM readings and total board power. Click a fan or its RPM label for details. Use the arrow keys to cycle through fans and `Esc` to return. Select **拆开查看 PCB** to expose the circuit board. The die, memory, power connector and PCIe edge show live sensor readings when available. The four memory packages share one junction temperature. Select **查看整卡** to return to the cooler. The actual adapter name appears in the side panel.
 
 Under **硬盘**, use the arrow keys to pick a drive and assign M2_1 through M2_4 by hand. M2_4 is on the back of the motherboard model. **未绑定** clears the assignment. Assignments persist in normal mode only. PawnIO queries storage while viewing drive details, drive names, drive sensor readings or a board with assigned drives. Anonymous or ambiguous readings cannot be assigned. Inspecting parts leaves the selected base page unchanged.
 

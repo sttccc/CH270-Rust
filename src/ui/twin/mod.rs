@@ -1,6 +1,7 @@
 //! The view is an observer. It cannot change settings, open the HID or start a collector.
 use ch270::chassis as mesh;
 pub(super) use ch270::chassis::Part;
+mod fan;
 mod live;
 pub(super) use live::thermal_color;
 mod motion;
@@ -9,7 +10,7 @@ mod raster;
 mod tests;
 
 use ch270::model::{FanLayout, FanSlot, Mode, Page, Quality, Settings, Snapshot};
-use mesh::{Detail, Mesh, V};
+use mesh::{Detail, Drive, Mesh, V};
 pub(super) use raster::Image;
 use std::cell::RefCell;
 use std::time::Instant;
@@ -44,6 +45,7 @@ struct Camera {
     lens: Option<motion::Lens>,
     emphasis: f32,
     clearance: f32,
+    card: f32,
     pcb: f32,
     package: f32,
     lid_lift: f32,
@@ -60,6 +62,7 @@ impl Default for Camera {
             lens: None,
             emphasis: 1.,
             clearance: 0.,
+            card: 0.,
             pcb: 0.,
             package: 0.,
             lid_lift: 0.,
@@ -81,6 +84,12 @@ pub(super) struct View {
     layout: FanLayout,
     editor: Option<(FanSlot, FanView)>,
     pub selected: Part,
+    pub active_fan: Option<Drive>,
+    pub hover_fan: Option<Drive>,
+    hover: fan::Hover,
+    fan_parent: Option<(Camera, Part)>,
+    gpu_overview: Option<Camera>,
+    sheet_open: bool,
     pub hide_labels: bool,
     over_base: bool,
     drag: Option<(i32, i32, Camera)>,
@@ -99,6 +108,7 @@ pub(super) struct View {
 #[derive(Default)]
 struct Cache {
     detail: Detail,
+    sample: Option<Drive>,
     device: Option<raster::gpu::Device>,
     mesh: Option<Mesh>,
     renderer: Option<raster::gpu::Renderer>,
@@ -147,11 +157,9 @@ impl View {
     }
     pub fn fan_editor(&mut self, editor: Option<(FanSlot, FanView)>) {
         if self.editor != editor {
-            let old = self.sample_slot();
+            // draw() swaps the mesh when sample_drive changes, preserving
+            // the current GPU device, render targets and compiled shaders.
             self.editor = editor;
-            if old != self.sample_slot() {
-                self.invalidate_geometry();
-            }
             self.finish_motion();
         }
     }
@@ -159,6 +167,10 @@ impl View {
         self.quality = settings.quality;
         let layout = settings.dynamics.fans;
         if self.layout != layout {
+            if let Some(drive) = self.active_fan {
+                // Preserve relative magnification when switching 120/140 mm.
+                self.camera.zoom *= drive.diameter(self.layout) / drive.diameter(layout);
+            }
             self.layout = layout;
             self.invalidate_geometry();
             let removed = match self.selected {
@@ -167,14 +179,25 @@ impl View {
                 Part::Bottom => !layout.installed(FanSlot::Bottom),
                 _ => false,
             };
-            if removed {
+            if self
+                .active_fan
+                .and_then(Drive::slot)
+                .is_some_and(|s| !layout.installed(s))
+            {
+                self.dismiss_fan();
+                self.finish_motion();
+            } else if removed {
                 self.dismiss();
                 self.finish_motion();
             }
         }
         self.live.sync(settings, snap, self.animations && visible);
-        if let Some(slot) = self.sample_slot() {
-            self.live.isolate(slot);
+        if let Some(drive) = self.sample_drive() {
+            self.live.isolate(drive);
+        } else if !self.sheet_open && self.camera.card == 1. {
+            self.live.card_only();
+        } else if !self.sheet_open && self.pcb() {
+            self.live.pause();
         }
     }
     pub fn spinning(&self) -> bool {
@@ -187,7 +210,7 @@ impl View {
         self.live.frame.phases[drive.channel()]
     }
     pub fn details(&self) -> bool {
-        DETAILS.contains(&self.selected)
+        self.active_fan.is_some() || DETAILS.contains(&self.selected)
     }
     pub fn can_show_labels(&self) -> bool {
         !self.details() && self.selected != Part::Bottom
@@ -198,6 +221,7 @@ impl View {
     /// Release all scene resources before trimming the device. Lost devices
     /// are discarded; a healthy one can be reused on the next visible paint.
     pub fn suspend(&mut self) {
+        self.clear_fan_hover();
         self.cancel();
         self.flight = None;
         self.live.pause();
@@ -210,6 +234,8 @@ impl View {
         self.camera.angle
     }
     pub fn align(&mut self, angle: Angle) {
+        self.leave_fan_for_inspection();
+        self.gpu_overview = None;
         let (yaw, pitch) = match angle {
             Angle::Top => (0., std::f32::consts::FRAC_PI_2),
             Angle::Left => (-std::f32::consts::FRAC_PI_2, 0.),
@@ -238,12 +264,15 @@ impl View {
         self.camera.exploded
     }
     pub fn toggle_explode(&mut self) {
+        self.leave_fan_for_inspection();
+        self.gpu_overview = None;
         self.cancel();
         let target = Camera {
             exploded: !self.camera.exploded,
             zoom: 1.,
             offset: (0., 0.),
             clearance: 0.,
+            card: 0.,
             pcb: 0.,
             package: 0.,
             lid_lift: 0.,
@@ -261,6 +290,8 @@ impl View {
         );
     }
     pub fn reset(&mut self) {
+        self.leave_fan_for_inspection();
+        self.gpu_overview = None;
         self.overview = None;
         self.goto(Camera::default(), Part::Empty, 420);
         self.cancel();
@@ -270,6 +301,7 @@ impl View {
         self.camera.offset == (0., 0.) && self.camera.zoom <= 1.
     }
     pub fn down(&mut self, x: i32, y: i32, pan: bool) {
+        self.clear_fan_hover();
         self.over_base = false;
         self.pan = pan;
         self.drag = Some((x, y, self.drag_origin()));
@@ -314,10 +346,14 @@ impl View {
         self.over_base = false;
         let mut target = self.camera;
         let c = &mut target;
-        let (min, max) = if c.package == 1. {
+        self.clear_fan_hover();
+        let (min, max) = if let Some(drive) = self.active_fan {
+            let initial = self.fan_camera(drive, false).zoom;
+            (initial * 0.58, initial * 1.75)
+        } else if c.package == 1. {
             (4., 15.)
         } else {
-            (0.64, 2.25 + c.pcb * 1.3)
+            (0.64, 2.25 + (c.pcb + c.card) * 1.3)
         };
         let zoom = (c.zoom * 1.12f32.powf(delta as f32 / 120.)).clamp(min, max);
         let k = zoom / c.zoom;
@@ -368,11 +404,6 @@ impl View {
             .min()
             .map(|(_, index)| index)
     }
-    /// Return the new hover state when the cursor crosses the base outline.
-    pub fn hover(&mut self, cursor: Option<(i32, i32)>) -> Option<bool> {
-        let over = cursor.is_some_and(|(x, y)| self.pick(x, y) == Part::Display);
-        (std::mem::replace(&mut self.over_base, over) != over).then_some(over)
-    }
     /// Only an unmodified left click on the visible base requests its settings.
     /// Retain the current part selection so it is still there on return.
     pub fn up(&mut self, x: i32, y: i32) -> bool {
@@ -388,6 +419,16 @@ impl View {
             return false;
         }
         let part = self.pick(x, y);
+        if self.active_fan.is_some() {
+            if part == Part::Empty {
+                self.dismiss_fan();
+            }
+            return false;
+        }
+        if let Some(drive) = self.fan_at(x, y) {
+            self.inspect_fan(drive);
+            return false;
+        }
         if part == Part::Display {
             return true;
         }
@@ -397,7 +438,7 @@ impl View {
     // Use the destination, not the interpolated zoom or the frame's transient
     // selection. A camera flight should require at most one mesh upload.
     fn scene_detail(&self, previous: Detail) -> Detail {
-        if self.sample_slot().is_some() {
+        if self.sample_drive().is_some() {
             return Detail::Full;
         }
         if self.selected != Part::Empty {
@@ -458,6 +499,12 @@ impl View {
         } else {
             (self.camera, self.selected)
         };
+        let sample = self.sample_drive();
+        let selected = if sample.is_some() {
+            Part::Empty
+        } else {
+            selected
+        };
         let quick = (self.dragging() && self.moved) || (self.animating() && !self.using_gpu());
         let frame = self.live.frame;
         let key = RenderKey {
@@ -472,10 +519,12 @@ impl View {
         };
         let mut cache = self.cache.borrow_mut();
         let detail = self.scene_detail(cache.detail);
-        let changed = cache.detail != detail;
+        let changed = cache.detail != detail || cache.sample != sample;
         cache.detail = detail;
+        cache.sample = sample;
         let Cache {
             detail: _,
+            sample: _,
             mesh,
             device,
             renderer,
@@ -485,8 +534,8 @@ impl View {
             image,
         } = &mut *cache;
         if changed || *last != Some(key) {
-            let build = || match self.sample_slot() {
-                Some(slot) => Mesh::fan_preview_detail(self.layout, slot, detail),
+            let build = || match sample {
+                Some(drive) => Mesh::drive_preview(self.layout, drive),
                 None => mesh::case_detailed(self.layout, detail),
             };
             if changed {

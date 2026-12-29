@@ -47,7 +47,7 @@ impl Projection {
         let reflect = environment(n * (2. * ndv) - view, f.layer);
         let fill = 0.17
             + 0.44 * n.dot(V(-0.4, 0.75, 0.52)).max(0.)
-            + (self.clearance + self.pcb + self.package) * ndv * ndv * (0.22 - 0.12 * n.2);
+            + self.isolation() * ndv * ndv * (0.22 - 0.12 * n.2);
         let rough = f.roughness();
         let grazing = (1. - ndv).powi(5);
         let spec_strength = (1. - 0.46 * rough) * (0.44 + 0.56 * metal);

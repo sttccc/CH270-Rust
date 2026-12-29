@@ -154,6 +154,14 @@ pub(super) fn context(hwnd: HWND) -> Option<usize> {
 }
 
 pub(super) fn choose_fan(hwnd: HWND, button: usize) -> Option<String> {
+    let mut rect = RECT::default();
+    unsafe {
+        GetWindowRect(GetDlgItem(hwnd, button as i32), &mut rect);
+    }
+    choose_header(hwnd, button, rect.left, rect.bottom)
+}
+
+pub(super) fn choose_header(hwnd: HWND, button: usize, x: i32, y: i32) -> Option<String> {
     let menu = Menu::new();
     let names = with_app(|a| {
         let mut names = Vec::new();
@@ -179,10 +187,6 @@ pub(super) fn choose_fan(hwnd: HWND, button: usize) -> Option<String> {
         }
         names
     });
-    let mut rect = RECT::default();
-    unsafe {
-        GetWindowRect(GetDlgItem(hwnd, button as i32), &mut rect);
-    }
-    let id = menu.pick(hwnd, rect.left, rect.bottom)?;
+    let id = menu.pick(hwnd, x, y)?;
     names.get(id - 1).cloned()
 }

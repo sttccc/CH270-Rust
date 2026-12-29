@@ -70,6 +70,7 @@ impl Flight {
                 (b.offset.0 - a.offset.0) / 300.,
                 (b.offset.1 - a.offset.1) / 300.,
                 b.clearance - a.clearance,
+                b.card - a.card,
                 b.pcb - a.pcb,
                 b.package - a.package,
                 b.lid_lift - a.lid_lift,
@@ -128,6 +129,7 @@ impl Flight {
             exploded: b.exploded,
             lens: Some(lens),
             clearance: mix(a.clearance, b.clearance, t),
+            card: mix(a.card, b.card, t),
             pcb: mix(a.pcb, b.pcb, t),
             package: mix(a.package, b.package, t),
             lid_lift: mix(a.lid_lift, b.lid_lift, t),
@@ -138,10 +140,10 @@ impl Flight {
 }
 
 impl Camera {
-    // The PCB and CPU inspection cameras roll by a quarter turn. Both the
+    // The card, PCB and CPU inspection cameras roll by a quarter turn. The
     // drag and its inertial tail should still follow the mouse on screen.
     pub(super) fn orbit_delta(self, yaw: f32, pitch: f32) -> (f32, f32) {
-        if self.pcb == 1. || self.package == 1. {
+        if self.card == 1. || self.pcb == 1. || self.package == 1. {
             (-pitch, yaw)
         } else {
             (yaw, pitch)
@@ -188,6 +190,7 @@ impl View {
     }
 
     fn transition(&mut self, from: (Camera, Part), to: (Camera, Part), ms: u64) {
+        self.clear_fan_hover();
         // A second click starts at the pose currently on screen, without
         // snapping to the previous destination or queuing a second flight.
         let previous = self.flight.take();
@@ -229,6 +232,12 @@ impl View {
         self.selected = part;
     }
     pub fn panel(&mut self, open: bool, center: i32) {
+        self.sheet_open = open;
+        self.clear_fan_hover();
+        if self.active_fan.is_some() {
+            self.finish_motion();
+            return;
+        }
         let scene = (self.camera, self.selected);
         let panel = (Camera::panel(center), Part::Empty);
         if open {
@@ -253,8 +262,15 @@ impl View {
             .then(|| (part, (384. * (1. - visible)).round() as i32))
     }
     pub fn dismiss(&mut self) -> bool {
+        if self.active_fan.is_some() {
+            return self.dismiss_fan();
+        }
         if self.selected == Part::Empty {
             return false;
+        }
+        if self.selected == Part::Gpu && self.pcb() {
+            self.toggle_gpu();
+            return true;
         }
         let target = self.overview.take().unwrap_or(self.camera);
         self.goto(target, Part::Empty, 345);
@@ -283,8 +299,27 @@ impl View {
         }
     }
 
-    fn aim_gpu(&mut self, pcb: bool) {
-        let mut target = if pcb {
+    fn card_pose() -> Camera {
+        Camera {
+            yaw: 1.47,
+            pitch: -0.060,
+            zoom: 1.64,
+            card: 1.,
+            offset: (-182., 7.),
+            ..Default::default()
+        }
+    }
+
+    pub fn toggle_gpu(&mut self) {
+        if self.selected != Part::Gpu || self.active_fan.is_some() {
+            return;
+        }
+        // This nested return pose is independent of the original case
+        // camera. Reassembling after a PCB orbit restores the user's card.
+        let target = if self.pcb() {
+            self.gpu_overview.take().unwrap_or_else(Self::card_pose)
+        } else {
+            self.gpu_overview = Some(self.camera);
             Camera {
                 yaw: 1.42,
                 pitch: -0.085,
@@ -293,25 +328,8 @@ impl View {
                 offset: (-182., 7.),
                 ..Default::default()
             }
-        } else {
-            Camera {
-                yaw: 1.13,
-                pitch: 0.09,
-                zoom: 1.48,
-                ..Default::default()
-            }
         };
-        if !pcb {
-            target.offset = raster::focus_offset(target, Part::Gpu, mesh::graphics::COOLER);
-            target.offset.0 -= 180.;
-        }
-        self.goto(target, Part::Gpu, 480);
-    }
-
-    pub fn toggle_gpu(&mut self) {
-        if self.selected == Part::Gpu {
-            self.aim_gpu(!self.pcb());
-        }
+        self.goto(target, Part::Gpu, 640);
     }
 
     fn aim_board(&mut self, part: Part, rear: bool, ms: u64) {
@@ -343,10 +361,18 @@ impl View {
     }
 
     pub fn inspect(&mut self, part: Part, x: i32, y: i32) {
+        // Selecting the parent tab while inspecting a rotor is a single
+        // Back action. Avoid applying the same-part toggle a second time.
+        if self.active_fan.is_some() && self.fan_parent.is_some_and(|(_, parent)| parent == part) {
+            self.dismiss_fan();
+            return;
+        }
+        self.leave_fan_for_inspection();
         if part == self.selected || part == Part::Empty {
             self.dismiss();
             return;
         }
+        self.gpu_overview = None;
         let origin = *self.overview.get_or_insert(self.camera);
         if part == Part::Cpu {
             self.goto(
@@ -365,7 +391,7 @@ impl View {
             return;
         }
         if part == Part::Gpu {
-            self.aim_gpu(true);
+            self.goto(Self::card_pose(), Part::Gpu, 480);
             return;
         }
         if matches!(part, Part::Board | Part::Storage) {
@@ -430,8 +456,12 @@ impl View {
             return self.camera;
         }
         pose.lid_lift = self.camera.lid_lift;
-        if pose.clearance != self.camera.clearance || pose.pcb != self.camera.pcb {
+        if pose.clearance != self.camera.clearance
+            || pose.pcb != self.camera.pcb
+            || pose.card != self.camera.card
+        {
             pose.clearance = self.camera.clearance;
+            pose.card = self.camera.card;
             pose.pcb = self.camera.pcb;
             pose.exploded = self.camera.exploded;
             pose.lens = None;
@@ -513,6 +543,44 @@ mod tests {
     fn step(view: &mut View, ms: u64) {
         let start = view.flight.as_ref().unwrap().start;
         view.advance(start + Duration::from_millis(ms));
+    }
+
+    #[test]
+    fn gpu_assembly_remembers_its_own_camera_and_the_original_case() {
+        let mut v = View::default();
+        v.align(Angle::Top);
+        let case = v.camera;
+        v.inspect(Part::Gpu, 0, 0);
+        assert!(!v.pcb());
+        assert_eq!(v.camera.card, 1.);
+        v.down(266, 300, false);
+        v.up(323, 318);
+        v.zoom(120, 273, 301);
+        let card = v.camera;
+        assert_ne!(card, View::card_pose());
+        v.inspect_fan(mesh::Drive::Gpu(2));
+        v.inspect(Part::Gpu, 0, 0);
+        assert!(v.active_fan.is_none());
+        assert_eq!(v.selected, Part::Gpu);
+        assert_eq!(v.camera, card);
+
+        v.enable_motion(true);
+        v.toggle_gpu();
+        step(&mut v, 320);
+        let midway = v.flight.as_ref().unwrap().frame().0;
+        assert_eq!((midway.card, midway.pcb), (0.5, 0.5));
+        assert!(v.dismiss());
+        assert_eq!(v.flight.as_ref().unwrap().frame().0, midway);
+        step(&mut v, 640);
+        assert_eq!(v.camera, card);
+        v.toggle_gpu();
+        step(&mut v, 640);
+        v.camera.yaw += 1.3;
+        assert!(v.dismiss());
+        assert_eq!(v.camera, card);
+        assert!(v.dismiss());
+        assert_eq!(v.camera, case);
+        assert_eq!(v.selected, Part::Empty);
     }
 
     #[test]

@@ -13,6 +13,16 @@ const NICKEL: u32 = 0xb4c8d1;
 const CHIP: u32 = 0x10212e;
 pub const CENTER: V = V(board::PCIE_X, -69., -10.5);
 pub const COOLER: V = V(board::PCIE_X + 38., -13.75, -7.5);
+/// Sensor order follows the installed card from top to bottom. After rolling
+/// the output bracket to the left this becomes right to left on screen.
+pub const FAN_CENTERS: [V; 3] = [
+    V(board::PCIE_X + 37.5, 83., -7.5),
+    V(board::PCIE_X + 37.5, -13.75, -7.5),
+    V(board::PCIE_X + 37.5, -110.5, -7.5),
+];
+/// Pivot at the centre of the assembled 50 mm deep cooler, rather than at
+/// the shorter PCB. Keep camera rotation centred as the back becomes visible.
+pub const ASSEMBLY: V = V(board::PCIE_X + 21.6, COOLER.1, COOLER.2);
 const CORE: V = V(0., -1., 4.4);
 const MEMORY: [V; 4] = [
     V(-12., 29., 2.7),
@@ -30,6 +40,12 @@ fn orient(v: V) -> V {
 }
 pub fn landmarks() -> [V; 4] {
     [MEMORY[0], POWER, BUS, CORE].map(|p| CENTER + orient(p))
+}
+pub fn cooler_landmarks() -> [V; 4] {
+    // The fourth marker represents the whole card. Anchor to the lower
+    // rail rather than assigning the reading to any individual fan.
+    let [a, b, c] = FAN_CENTERS.map(|p| p + X * 8.);
+    [a, b, c, V(board::PCIE_X + 46.5, COOLER.1, -60.)]
 }
 
 impl Mesh {
@@ -405,8 +421,8 @@ impl Mesh {
             let width = if detailed { 120. } else { 119. };
             self.block(WHITE, p(25., y, -7.5), V(43., 7., width));
         }
-        for (i, y) in [83., -13.75, -110.5].into_iter().enumerate() {
-            self.fan(p(37.5, y, -7.5), Y, Z, (90., 17.8), y * 0.01, Drive::Gpu(i));
+        for (i, center) in FAN_CENTERS.into_iter().enumerate() {
+            self.fan(center, Y, Z, (90., 17.8), center.1 * 0.01, Drive::Gpu(i));
         }
         for z in [-60., 45.] {
             if detailed {

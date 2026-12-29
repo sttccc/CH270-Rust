@@ -297,6 +297,7 @@ struct Geometry {
     vertices: ID3D11Buffer,
     indices: ID3D11Buffer,
     opaque: u32,
+    cooler: std::ops::Range<u32>,
     rotors: Vec<Rotor>,
     sweeps: Vec<Sweep>,
     fan_layout: ch270::model::FanLayout,
@@ -307,6 +308,7 @@ impl Geometry {
         let mut data = Vec::with_capacity(scene.faces.len() * 3);
         let mut glass = Vec::new();
         let mut opaque = 0;
+        let mut cooler = 0..0;
         for transparent in [false, true] {
             for face in &scene.faces {
                 if (1..255).contains(&(face.color >> 24)) != transparent {
@@ -323,6 +325,16 @@ impl Geometry {
                 if transparent {
                     glass.push((data.len() as u32, face.vertices, face.part));
                 } else {
+                    // graphics_cooler emits its heatsink, shroud and rotors
+                    // contiguously. Keep them in the same static GPU buffer.
+                    if face.part == Part::Gpu {
+                        if cooler.is_empty() {
+                            cooler.start = opaque;
+                        } else {
+                            debug_assert_eq!(cooler.end, opaque);
+                        }
+                        cooler.end = opaque + 3;
+                    }
                     opaque += 3;
                 }
                 let finish = face.finish();
@@ -364,6 +376,7 @@ impl Geometry {
             vertices,
             indices,
             opaque,
+            cooler,
             rotors: scene.rotors.clone(),
             sweeps: Sweep::collect(scene),
             fan_layout: scene.layout,
@@ -384,7 +397,9 @@ pub(in crate::ui::twin) struct Renderer {
     surface: ID3D11PixelShader,
     resolve: ID3D11PixelShader,
     blend: ID3D11BlendState,
+    fade: ID3D11BlendState,
     write: ID3D11DepthStencilState,
+    equal: ID3D11DepthStencilState,
     test: ID3D11DepthStencilState,
     targets: Option<Targets>,
 }
@@ -443,10 +458,10 @@ impl Renderer {
             |code: &[u8]| unsafe { create(|o| device.CreateVertexShader(code, None, Some(o))) };
         let pixel =
             |code: &[u8]| unsafe { create(|o| device.CreatePixelShader(code, None, Some(o))) };
-        let depth = |mask| unsafe {
+        let depth = |mask, comparison| unsafe {
             let desc = D3D11_DEPTH_STENCIL_DESC {
                 DepthEnable: true.into(),
-                DepthFunc: D3D11_COMPARISON_GREATER,
+                DepthFunc: comparison,
                 DepthWriteMask: mask,
                 ..Default::default()
             };
@@ -463,6 +478,9 @@ impl Renderer {
             BlendOpAlpha: D3D11_BLEND_OP_ADD,
             RenderTargetWriteMask: 7,
         };
+        let mut fading = blending;
+        fading.RenderTarget[0].SrcBlend = D3D11_BLEND_BLEND_FACTOR;
+        fading.RenderTarget[0].DestBlend = D3D11_BLEND_INV_BLEND_FACTOR;
         let raster = D3D11_RASTERIZER_DESC {
             CullMode: D3D11_CULL_NONE,
             FillMode: D3D11_FILL_SOLID,
@@ -519,8 +537,10 @@ impl Renderer {
                 surface: pixel(include_bytes!(concat!(env!("OUT_DIR"), "/surface.cso")))?,
                 resolve: pixel(include_bytes!(concat!(env!("OUT_DIR"), "/resolve.cso")))?,
                 blend: create(|o| device.CreateBlendState(&blending, Some(o)))?,
-                write: depth(D3D11_DEPTH_WRITE_MASK_ALL)?,
-                test: depth(D3D11_DEPTH_WRITE_MASK_ZERO)?,
+                fade: create(|o| device.CreateBlendState(&fading, Some(o)))?,
+                write: depth(D3D11_DEPTH_WRITE_MASK_ALL, D3D11_COMPARISON_GREATER)?,
+                equal: depth(D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_COMPARISON_EQUAL)?,
+                test: depth(D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_COMPARISON_GREATER)?,
                 scene,
                 uniforms,
                 device,
@@ -635,18 +655,13 @@ impl Renderer {
             axes: [
                 axis(proj.right),
                 axis(proj.up),
-                [
-                    proj.eye.0,
-                    proj.eye.1,
-                    proj.eye.2,
-                    proj.clearance + proj.pcb + proj.package,
-                ],
+                [proj.eye.0, proj.eye.1, proj.eye.2, proj.isolation()],
             ],
             projection: [proj.width, proj.height, proj.scale, DIST],
             canvas: [w as f32, h as f32, ss as f32, focus as u8 as f32],
             mode: [
                 proj.perspective,
-                proj.spread.max(proj.clearance),
+                proj.spread.max(proj.isolation()),
                 super::lens(cam).floor,
                 match key.quality {
                     Quality::Eco => 0.,
@@ -712,7 +727,25 @@ impl Renderer {
             );
             ctx.VSSetShader(&self.geometry, None);
             ctx.PSSetShader(&self.surface, None);
-            ctx.Draw(self.scene.opaque, 0);
+            let cooler = &self.scene.cooler;
+            if proj.fading_cooler() && !cooler.is_empty() {
+                // Render the board first. A depth-only pass finds the front
+                // surface of the moving assembly so each pixel blends once,
+                // without an extra render target or intermediate readback.
+                ctx.Draw(cooler.start, 0);
+                ctx.Draw(self.scene.opaque - cooler.end, cooler.end);
+                ctx.OMSetRenderTargets(None, &t.depth);
+                ctx.PSSetShader(None, None);
+                ctx.Draw(cooler.end - cooler.start, cooler.start);
+                ctx.OMSetRenderTargets(Some(&color), &t.depth);
+                ctx.PSSetShader(&self.surface, None);
+                ctx.OMSetDepthStencilState(&self.equal, 0);
+                ctx.OMSetBlendState(&self.fade, Some(&[proj.cooler_opacity; 4]), u32::MAX);
+                ctx.Draw(cooler.end - cooler.start, cooler.start);
+                ctx.OMSetBlendState(None, None, u32::MAX);
+            } else {
+                ctx.Draw(self.scene.opaque, 0);
+            }
 
             if !indices.is_empty() {
                 ctx.UpdateSubresource(&self.scene.indices, 0, None, indices.as_ptr().cast(), 0, 0);
@@ -952,7 +985,7 @@ mod tests {
             let cache = view.cache.borrow();
             match part {
                 Part::Cpu => assert!(cache.image.cpu_pins.iter().all(Option::is_some)),
-                Part::Gpu => assert!(cache.image.pcb_pins.iter().all(Option::is_some)),
+                Part::Gpu => assert!(cache.image.gpu_pins.iter().all(Option::is_some)),
                 Part::Board => assert_eq!(cache.image.board_tags.len(), 5),
                 _ => assert!(cache.image.ids.contains(&part)),
             }
@@ -1129,6 +1162,7 @@ mod tests {
             (Angle::Orbit, false, false, Part::Empty),
             (Angle::Orbit, false, false, Part::Bottom),
             (Angle::Orbit, true, false, Part::Gpu),
+            (Angle::Orbit, true, true, Part::Gpu),
             (Angle::Top, false, false, Part::Psu),
             (Angle::Left, false, false, Part::Side),
             (Angle::Orbit, false, true, Part::Empty),
@@ -1174,6 +1208,19 @@ mod tests {
                     floor: 0.65,
                 });
             }
+            if part == Part::Gpu && exploded && quick {
+                // Exercise the depth-only cooler pass and compare its
+                // blended shading and underlying pick IDs with software.
+                camera = Camera {
+                    yaw: 1.45,
+                    pitch: -0.07,
+                    zoom: 1.98,
+                    offset: (-182., 7.),
+                    card: 0.5,
+                    pcb: 0.5,
+                    ..Default::default()
+                };
+            }
             let frame = if angle == Angle::Orbit && part == Part::Empty && !quick {
                 live::Frame::default()
             } else {
@@ -1188,8 +1235,10 @@ mod tests {
             };
             let mut gpu = renderer.render(camera, part, w, h, quick, frame)?;
             let cpu = super::super::render(&mesh, camera, part, w, h, quick, frame);
-            if part == Part::Gpu && !exploded && !quick {
-                assert!(gpu.pcb_pins.iter().all(Option::is_some));
+            if part == Part::Gpu && !exploded {
+                let pins = if quick { gpu.pcb_pins } else { gpu.gpu_pins };
+                assert!(pins.iter().all(Option::is_some));
+                assert_eq!(gpu.gpu_pins, cpu.gpu_pins);
                 assert_eq!(gpu.pcb_pins, cpu.pcb_pins);
             }
             assert_eq!(gpu.board_tags, cpu.board_tags);

@@ -122,6 +122,12 @@ impl V {
 // glass. X is ATX width, Y is its length and Z is the complete thickness.
 pub const PSU_CENTER: V = V(-43., 135.5, -64.);
 pub const PSU_SIZE: V = V(150., 140., 86.);
+pub const PSU_FAN: V = V(
+    PSU_CENTER.0,
+    PSU_CENTER.1,
+    PSU_CENTER.2 + PSU_SIZE.2 * 0.5 - 15.,
+);
+pub const CPU_FAN: V = V(-26., -100., 23.);
 const FAN_120: (f32, f32) = (120., 25.);
 const FAN_Z: f32 = 41.;
 pub const TOP_FANS: [V; 2] = [V(-58., 218.5, FAN_Z), V(62., 218.5, FAN_Z)];
@@ -161,6 +167,22 @@ pub enum Drive {
 }
 
 impl Drive {
+    pub fn slot(self) -> Option<FanSlot> {
+        match self {
+            Self::Header(i) => FanSlot::ORDER.into_iter().find(|&s| s as usize == i),
+            _ => None,
+        }
+    }
+
+    pub fn diameter(self, layout: FanLayout) -> f32 {
+        match self {
+            Self::Gpu(_) => 90.,
+            Self::Cpu => 122.,
+            Self::Psu => FAN_120.0,
+            Self::Header(_) => self.slot().map_or(0., |s| layout.diameter(s) as f32),
+        }
+    }
+
     pub const fn channel(self) -> usize {
         match self {
             Self::Cpu => 0,
@@ -282,6 +304,31 @@ pub const ROOF_PANEL: u32 = 0x3e95bad0;
 pub const ROOF_WIRE: u32 = 0x567799b3;
 
 impl Mesh {
+    /// Draw the same fan on its own axis. Keep the physical drive ID so a
+    /// close-up uses the existing phase, including unbound and stopped fans.
+    pub fn drive_preview(layout: FanLayout, drive: Drive) -> Self {
+        if let Some(slot) = drive.slot() {
+            return Self::fan_preview_detail(layout, slot, Detail::Full);
+        }
+        let mut mesh = Self::for_layout(layout, true, Detail::Full);
+        let (part, thickness, seed) = match drive {
+            Drive::Cpu => (Part::Fan, 24., 0.25),
+            Drive::Psu => (Part::Psu, FAN_120.1, 0.47),
+            Drive::Gpu(i @ 0..3) => (Part::Gpu, 17.8, graphics::FAN_CENTERS[i].1 * 0.01),
+            _ => return mesh,
+        };
+        mesh.part = part;
+        mesh.fan(
+            V::default(),
+            X,
+            Y,
+            (drive.diameter(layout), thickness),
+            seed,
+            drive,
+        );
+        mesh
+    }
+
     fn detailed(&self, part: Part) -> bool {
         self.detail.includes(part)
     }
@@ -607,7 +654,7 @@ impl Mesh {
             2.,
         );
         self.plane(BLACK, face(0., 0., recess - 0.1), X * 60., Y * 60.);
-        self.fan(face(0., 0., 15.), X, Y, FAN_120, 0.47, Drive::Psu);
+        self.fan(PSU_FAN, X, Y, FAN_120, 0.47, Drive::Psu);
         let side = (w - aperture) * 0.5;
         let end = (h - aperture) * 0.5;
         for sign in [-1., 1.] {
@@ -703,7 +750,7 @@ impl Mesh {
         }
         self.zone = None;
         self.part = Part::Fan;
-        self.fan(V(-26., -100., 23.), X, Z, (122., 24.), 0.25, Drive::Cpu);
+        self.fan(CPU_FAN, X, Z, (122., 24.), 0.25, Drive::Cpu);
     }
 }
 pub fn case() -> Mesh {
