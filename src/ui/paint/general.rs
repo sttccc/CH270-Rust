@@ -2,30 +2,24 @@ use super::*;
 
 impl Canvas {
     pub(super) fn general(&self, a: &App) {
-        self.text((500, 90, 300, 44), "设置", 20, true, INK, DT_LEFT);
-        if a.preview {
-            self.block(558, 100, 128, 24, 6, TINT);
-            self.text(
-                (558, 100, 128, 24),
-                "预览 · 仅本次生效",
-                13,
-                true,
-                TEAL,
-                DT_CENTER,
-            );
-        }
         let rights = if a.admin {
             "管理员权限"
         } else {
             "普通权限"
         };
-        self.text((702, 90, 148, 44), rights, 13, false, SOFT, DT_RIGHT);
+        let badge = if a.preview {
+            format!("只读预览  ·  {rights}")
+        } else {
+            rights.to_owned()
+        };
+        self.text((690, 149, 218, 32), &badge, 13, false, TEAL, DT_RIGHT);
         self.block(866, 102, 1, 20, 0, RULE);
 
         for y in [140, 404, 544, 671] {
             self.block(500, y, 408, 1, 0, RULE);
         }
-        for (y, title) in [(149, "数据来源"), (413, "登录启动"), (554, "关闭窗口")] {
+        for (y, title) in [(149, "全局数据来源"), (413, "登录启动"), (554, "关闭窗口")]
+        {
             self.text((500, y, 150, 32), title, 16, true, INK, DT_LEFT);
         }
         self.sensor_status(a);
@@ -68,8 +62,9 @@ impl Canvas {
         let (title, message, tint, fill) = if let Some(error) = &a.status.sensor_issue {
             ("采集失败，正在重试", error.as_str(), WARN, 0xfff6eb)
         } else if let Some(source) = a.status.active {
-            let hint = match a.settings.source {
-                Source::Auto => "自动模式依次尝试 PawnIO、HWiNFO 和 DeepCool。",
+            let hint = match a.settings.source_for(a.settings.display_group()) {
+                Source::Nvml => "显卡由 NVIDIA 驱动直接提供数据。",
+                Source::Auto => "各硬件自动匹配可用来源，也可以在“硬件来源”中单独指定。",
                 Source::PawnIo => "读取 CPU 和主板传感器需要管理员权限。",
                 Source::Hwinfo => "请保持 HWiNFO 运行并开启共享内存。",
                 Source::DeepCool => "退出原厂桌面程序后，请保留 DeepCool 传感器服务。",
@@ -89,7 +84,14 @@ impl Canvas {
         self.block(516, 260, 8, 8, 4, tint);
         self.text((533, 250, 172, 28), title, 15, true, tint, DT_LEFT);
         if a.status.active.is_some() {
-            self.text((706, 250, 186, 28), "当前来源", 13, false, SOFT, DT_RIGHT);
+            self.text(
+                (706, 250, 186, 28),
+                "当前数显来源",
+                13,
+                false,
+                SOFT,
+                DT_RIGHT,
+            );
         }
         self.wrap(516, 284, 376, 46, message, SOFT);
     }

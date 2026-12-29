@@ -64,6 +64,7 @@ pub enum Source {
     PawnIo,
     Hwinfo,
     DeepCool,
+    Nvml,
 }
 
 impl Source {
@@ -74,10 +75,13 @@ impl Source {
             Self::PawnIo => "PawnIO",
             Self::Hwinfo => "HWiNFO",
             Self::DeepCool => "DeepCool",
+            Self::Nvml => "NVML",
         }
     }
 }
 
+mod sensors;
+pub use sensors::{GroupStatus, Hardware, Kind, Point, SensorConfig, Target};
 mod fans;
 pub use fans::{FanLayout, FanSlot, FanSpec, SideSize};
 
@@ -119,6 +123,7 @@ pub struct Settings {
     pub psu_field: PsuField,
     pub fan: String,
     pub source: Source,
+    pub sensors: SensorConfig,
     pub dynamics: Dynamics,
 }
 
@@ -132,6 +137,7 @@ impl Default for Settings {
             psu_field: PsuField::Fan,
             fan: "CPU".into(),
             source: Source::Auto,
+            sensors: SensorConfig::default(),
             dynamics: Dynamics::default(),
         }
     }
@@ -146,6 +152,9 @@ impl Settings {
         // Serde ignores v0.1's obsolete interval. An empty fan in that
         // version meant the user had explicitly selected frequency only.
         let mut s: Self = serde_json::from_slice(bytes)?;
+        if s.source == Source::Nvml || !s.sensors.valid() {
+            return Err(io::Error::other("配置中的数据来源或测点设置无效"));
+        }
         let invalid = |name: &str| name.chars().count() > 100 || name.chars().any(char::is_control);
         if invalid(&s.fan)
             || s.dynamics
@@ -377,6 +386,8 @@ pub struct DiskDetail {
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Snapshot {
+    pub points: Vec<Point>,
+    pub groups: [GroupStatus; 6],
     pub cpu: Option<Metrics>,
     pub gpu: Option<Metrics>,
     pub fans: BTreeMap<String, u16>,

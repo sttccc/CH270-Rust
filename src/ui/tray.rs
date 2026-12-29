@@ -92,6 +92,18 @@ impl Drop for Menu {
     }
 }
 
+pub(super) fn choose(hwnd: HWND, id: usize, options: &[(String, bool)]) -> Option<usize> {
+    let menu = Menu::new();
+    for (i, (label, checked)) in options.iter().enumerate() {
+        menu.add(i + 1, label, *checked);
+    }
+    let mut rect = RECT::default();
+    unsafe {
+        GetWindowRect(GetDlgItem(hwnd, id as i32), &mut rect);
+    }
+    menu.pick(hwnd, rect.left, rect.bottom)?.checked_sub(1)
+}
+
 pub(super) fn context(hwnd: HWND) -> Option<usize> {
     let menu = Menu::new();
     menu.add(SHOW, "显示 3D 机箱", false);
@@ -117,7 +129,11 @@ pub(super) fn context(hwnd: HWND) -> Option<usize> {
         menu.separate();
         for (i, source) in Source::ALL.iter().enumerate() {
             let id = SOURCE_AUTO + i;
-            menu.add(id, &format!("传感器 · {}", source.label()), a.selected(id));
+            menu.add(
+                id,
+                &format!("全局来源 · {}", source.label()),
+                a.selected(id),
+            );
         }
         if a.enabled(SETUP) {
             menu.separate();

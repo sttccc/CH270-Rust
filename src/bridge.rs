@@ -1,7 +1,8 @@
 //! Read-only client of the locally installed JZFS Sensor Bridge v2.
 //! Pull snapshots on demand. No SET_GPU, fan service, or persistent subscription.
 use crate::{
-    model::{DiskDetail, Metrics, Snapshot, four_digits},
+    model::{DiskDetail, Hardware, Kind, Metrics, Snapshot, four_digits},
+    sensors::metrics::Points,
     win::Port,
 };
 use serde_json::Value;
@@ -54,35 +55,50 @@ fn response(reader: &mut impl Read, expected_seq: u32, op: &str) -> io::Result<V
 
 fn parse(body: &Value) -> io::Result<Snapshot> {
     let metric = |name: &str| body[name]["Value"].as_f64().filter(|x| x.is_finite());
-    let group = |cpu, names: [&str; 4]| -> Option<Metrics> {
+    let mut points = Points::default();
+    let mut group = |hw, names: [&str; 4]| -> Option<Metrics> {
+        let values = names.map(metric);
+        for ((label, value), kind) in names.into_iter().zip(values).zip([
+            Kind::Temperature,
+            Kind::Power,
+            Kind::Load,
+            Kind::Clock,
+        ]) {
+            if let Some(value) = value {
+                points.vendor(hw, kind, label, value);
+            }
+        }
         Metrics::from_sensor(
-            cpu,
-            metric(names[0])?,
-            metric(names[1])?,
-            metric(names[2])?,
-            metric(names[3]),
+            hw == Hardware::Cpu,
+            values[0]?,
+            values[1]?,
+            values[2]?,
+            values[3],
         )
     };
     let cpu = group(
-        true,
+        Hardware::Cpu,
         ["CPU Temperature", "CPU Power", "CPU Usage", "CPU Clock"],
     );
     let gpu = group(
-        false,
+        Hardware::Gpu,
         ["Gpu temperature", "Gpu power", "Gpu usage", "Gpu clock"],
     );
-    if cpu.is_none() && gpu.is_none() {
-        return Err(bad("没有完整的 CPU 或 GPU 读数"));
-    }
     let fans = body["Fan list"]
         .as_object()
         .into_iter()
         .flatten()
         .filter_map(|(k, v)| {
             let n = four_digits(v.as_f64()?)?;
-            if k.is_empty() || k.chars().count() > 100 || k.chars().any(char::is_control) {
+            if k.trim().is_empty()
+                || k != k.trim()
+                || k.chars().count() > 100
+                || k.chars().any(char::is_control)
+                || k.contains('\\')
+            {
                 return None;
             }
+            points.vendor(Hardware::Fans, Kind::Fan, k, n.into());
             Some((k.clone(), n))
         })
         .collect();
@@ -92,38 +108,53 @@ fn parse(body: &Value) -> io::Result<Snapshot> {
         fans,
         ..Default::default()
     };
-    let measure = |name: &str, unit: &str, max: f64| {
-        metric(name)
-            .filter(|v| body[name]["Unit"] == unit && (0.0..=max).contains(v))
-            .map(|v| v as f32)
+    let mut measure = |hw, name: &str, kind| {
+        let (unit, max) = match kind {
+            Kind::Temperature => ("C", 150.),
+            Kind::Clock => ("MHz", 50_000.),
+            Kind::SmallData | Kind::Data => ("MB", 1e9),
+            Kind::Load => ("%", 100.),
+            Kind::Throughput => ("MB/s", 1e7),
+            _ => return None,
+        };
+        let raw = metric(name).filter(|v| body[name]["Unit"] == unit && (0.0..=max).contains(v))?;
+        let value = if kind == Kind::Data { raw / 1024. } else { raw };
+        points.vendor(hw, kind, name, value);
+        Some(value as f32)
     };
     if cpu.is_some() {
         result.cpu_detail.package_w = metric("CPU Power").map(|w| w as f32);
     }
+    let vram = measure(Hardware::Gpu, "Gpu memory clock", Kind::Clock);
+    let used = measure(Hardware::Gpu, "Gpu memory usage", Kind::SmallData);
     if gpu.is_some() {
         let d = &mut result.gpu_detail;
         d.package_w = metric("Gpu power").map(|w| w as f32);
-        d.vram_mhz = measure("Gpu memory clock", "MHz", 100_000.).map(|n| n as u32);
-        d.used_mib = measure("Gpu memory usage", "MB", 1e9);
+        d.vram_mhz = vram.map(|n| n as u32);
+        d.used_mib = used;
     }
     let ram = &mut result.memory;
-    ram.load = measure("Memory Load", "%", 100.);
-    ram.used_gib = measure("Memory Used", "MB", 1e9).map(|m| m / 1024.);
-    ram.available_gib = measure("Memory Available", "MB", 1e9).map(|m| m / 1024.);
-    ram.clock_mhz = measure("Memory Clock", "MHz", 100_000.).map(|v| v as u32);
-    if let Some(c) = measure("Memory Temp", "C", 150.) {
+    ram.load = measure(Hardware::Memory, "Memory Load", Kind::Load);
+    ram.used_gib = measure(Hardware::Memory, "Memory Used", Kind::Data);
+    ram.available_gib = measure(Hardware::Memory, "Memory Available", Kind::Data);
+    ram.clock_mhz = measure(Hardware::Memory, "Memory Clock", Kind::Clock).map(|v| v as u32);
+    if let Some(c) = measure(Hardware::Memory, "Memory Temp", Kind::Temperature) {
         ram.temps_c.push(c);
     }
     // The bridge exposes a single disk group without a physical device ID.
     let disk = DiskDetail {
         name: "DeepCool 磁盘读数".into(),
-        temp_c: measure("Disk Temperature", "C", 150.),
-        read_mb_s: measure("Disk Read Rate", "MB/s", 1e7),
-        write_mb_s: measure("Disk Write Rate", "MB/s", 1e7),
+        temp_c: measure(Hardware::Storage, "Disk Temperature", Kind::Temperature),
+        read_mb_s: measure(Hardware::Storage, "Disk Read Rate", Kind::Throughput),
+        write_mb_s: measure(Hardware::Storage, "Disk Write Rate", Kind::Throughput),
         ..Default::default()
     };
     if disk.temp_c.is_some() || disk.read_mb_s.is_some() || disk.write_mb_s.is_some() {
         result.disks.push(disk);
+    }
+    result.points = points.finish();
+    if result.points.is_empty() && cpu.is_none() && gpu.is_none() {
+        return Err(bad("没有可用的传感器读数"));
     }
     Ok(result)
 }
@@ -211,7 +242,20 @@ mod tests {
         assert_eq!(result.fans["Stopped"], 0);
         assert!(!result.fans.contains_key("Disconnected"));
         data["CPU Temperature"]["Value"] = json!(255);
-        assert!(parse(&data).is_err());
+        let partial = parse(&data).unwrap();
+        assert!(partial.cpu.is_none() && partial.gpu.is_none());
+        assert!(
+            partial
+                .points
+                .iter()
+                .all(|p| p.name != "CPU Temperature" && p.kind != Kind::Clock)
+        );
+        assert!(
+            partial
+                .points
+                .iter()
+                .any(|p| p.name == "CPU" && p.value == 1105.)
+        );
         data["CPU Temperature"]["Value"] = json!(44);
         data["CPU Clock"]["Value"] = json!(5110);
         assert_eq!(parse(&data).unwrap().cpu.unwrap().mhz, 5110);
@@ -228,7 +272,9 @@ mod tests {
         assert!(snap.cpu.is_none());
         assert_eq!(snap.gpu.unwrap().watts, 320);
         data["Gpu power"]["Value"] = json!(4096.0);
-        assert!(parse(&data).is_err());
+        let partial = parse(&data).unwrap();
+        assert!(partial.cpu.is_none() && partial.gpu.is_none());
+        assert!(partial.points.iter().all(|p| p.kind != Kind::Power));
         data["CPU Power"]["Value"] = json!(36.9);
         assert_eq!(parse(&data).unwrap().cpu.unwrap().watts, 36);
     }
@@ -270,6 +316,17 @@ mod tests {
         assert_eq!(s.disks[0].read_mb_s, Some(0.201));
         assert_eq!(s.fans.len(), 2);
         assert_eq!(s.fans["System 1"], 0);
+        assert!(
+            s.points
+                .iter()
+                .any(|p| p.name == "Memory Used" && p.value == 14.)
+        );
+        assert!(
+            s.points
+                .iter()
+                .any(|p| p.name == "System 1" && p.value == 0.)
+        );
+        assert!(s.points.iter().all(|p| p.name != "Disk Write Rate"));
         body["CPU Power"]["Value"] = Value::Null;
         assert_eq!(parse(&body).unwrap().cpu, None);
         assert!(parse(&json!({})).is_err());

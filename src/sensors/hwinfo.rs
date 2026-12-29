@@ -119,7 +119,11 @@ fn decode(b: &[u8], now: u64) -> io::Result<Snapshot> {
     let names: Vec<_> = (0..l.count)
         .map(|i| {
             let at = l.sensors + i * l.sensor_size;
-            let name = string(&b[at + 8..at + 136]);
+            let mut name = string(&b[at + 8..at + 136]);
+            // HWiNFO can suffix the system statistics group with the PC name.
+            if name.starts_with("System:") {
+                name.truncate("System".len());
+            }
             if let Some(drive) = drive_name(&name)
                 && !seen.insert(name.clone())
             {
@@ -144,6 +148,8 @@ fn decode(b: &[u8], now: u64) -> io::Result<Snapshot> {
         };
         let key = match kind {
             "Motherboard" | "Memory" => format!("device{i}"),
+            // Unnumbered processors/adapters have no reliable join key.
+            "Cpu" | "Gpu" if name == prefix => format!("device{i}"),
             // Require an exact drive name including any physical drive suffix.
             "Storage" => match drive {
                 Some(id) if !ambiguous.contains(id) => format!("disk/{id}"),
@@ -151,7 +157,19 @@ fn decode(b: &[u8], now: u64) -> io::Result<Snapshot> {
             },
             _ => prefix.to_string(),
         };
-        let name = drive.map(str::to_owned).unwrap_or(name);
+        let name = if matches!(kind, "Cpu" | "Gpu") {
+            // "CPU [#0]: Model: Enhanced" and "CPU [#0]: Model"
+            // must have the same identity regardless of enumeration order.
+            if let Some((_, model)) = name.split_once("]: ")
+                && let Some((_, suffix)) = model.split_once(": ")
+            {
+                name[..name.len() - suffix.len() - 2].to_owned()
+            } else {
+                name
+            }
+        } else {
+            drive.map(str::to_owned).unwrap_or(name)
+        };
         let index = *indices.entry(key).or_insert_with(|| {
             devices.push(Device {
                 kind: kind.into(),
@@ -172,6 +190,7 @@ fn decode(b: &[u8], now: u64) -> io::Result<Snapshot> {
         let device = &mut devices[index];
         let kind = match u32_at(row, 0) {
             1 => "Temperature",
+            2 => "Voltage",
             3 => "Fan",
             5 => "Power",
             6 => "Clock",
@@ -184,9 +203,12 @@ fn decode(b: &[u8], now: u64) -> io::Result<Snapshot> {
         let label = string(&row[12..140]);
         let unit = string(&row[268..284]).to_ascii_lowercase();
         let value = f64::from_le_bytes(row[284..292].try_into().unwrap());
+        if !value.is_finite() {
+            continue;
+        }
         // System RAM statistics can be in the system group. Normalize those
         // exact labels only (virtual/committed memory has a different meaning).
-        if matches!(device.kind.as_str(), "Motherboard" | "Memory") && value.is_finite() {
+        if matches!(device.kind.as_str(), "Motherboard" | "Memory") {
             let ram = match (label.as_str(), unit.as_str()) {
                 ("Physical Memory Used", "mb") => Some(("Data", "Memory Used", value / 1024.)),
                 ("Physical Memory Available", "mb") => {
@@ -200,45 +222,47 @@ fn decode(b: &[u8], now: u64) -> io::Result<Snapshot> {
                 continue;
             }
         }
-        if device.kind == "Motherboard" && !matches!(kind, "Temperature" | "Fan") {
-            continue;
-        }
-        if device.kind == "Storage"
-            && matches!(label.as_str(), "Read Rate" | "Write Rate")
-            && unit == "mb/s"
-            && value.is_finite()
-        {
-            device
-                .readings
-                .push(("Throughput".into(), label, value * 1_000_000.));
-            continue;
-        }
-        if device.kind == "Gpu"
-            && label == "GPU Memory Allocated"
-            && unit == "mb"
-            && value.is_finite()
-        {
-            device
-                .readings
-                .push(("SmallData".into(), "GPU Memory Used".into(), value));
-            continue;
-        }
-        let value = match (kind, unit.as_str()) {
-            ("Temperature", u) if u.ends_with('f') => (value - 32.0) / 1.8,
-            ("Temperature", u) if u.ends_with('c') => value,
-            ("Power", "w") | ("Load", "%") | ("Clock", "mhz") | ("Fan", "rpm") => value,
-            ("Power", "mw") => value / 1000.,
-            ("Clock", "ghz") => value * 1000.,
+        let (kind, value) = match (kind, unit.as_str()) {
+            ("Temperature", u) if u.ends_with('f') => (kind, (value - 32.0) / 1.8),
+            ("Temperature", u) if u.ends_with('c') => (kind, value),
+            ("Voltage", "v") | ("Power", "w") | ("Clock", "mhz") | ("Fan", "rpm") => (kind, value),
+            ("Voltage", "mv") | ("Power", "mw") => (kind, value / 1000.),
+            ("Clock", "ghz") => (kind, value * 1000.),
+            ("Other" | "Load", "%")
+                if device.kind == "Storage"
+                    && matches!(
+                        label.as_str(),
+                        "Drive Remaining Life"
+                            | "Drive Health"
+                            | "Remaining Life"
+                            | "SSD Life Left"
+                    ) =>
+            {
+                ("Health", value)
+            }
+            ("Load", "%") => (kind, value),
+            ("Other", "mb/s") => ("Throughput", value * 1_000_000.),
+            ("Other", "gb/s") => ("Throughput", value * 1_000_000_000.),
+            ("Other", "kb/s") => ("Throughput", value * 1000.),
+            ("Other", "b/s") => ("Throughput", value),
+            ("Other", "mb" | "mib") if device.kind == "Gpu" => ("SmallData", value),
+            ("Other", "gb" | "gib") if device.kind == "Gpu" => ("SmallData", value * 1024.),
+            ("Other", "gb" | "gib") if device.kind == "Memory" => ("Data", value),
+            ("Other", "mb" | "mib") if device.kind == "Memory" => ("Data", value / 1024.),
+            ("Other", "gb") if device.kind == "Storage" => ("Data", value),
             _ => continue,
         };
-        if value.is_finite() {
-            device.readings.push((kind.to_string(), label, value));
-        }
+        device.readings.push((kind.to_string(), label, value));
     }
     let mut result = snapshot(&devices);
     for disk in &mut result.disks {
         if ambiguous.contains(&disk.name) {
             disk.key = None;
+        }
+    }
+    for point in &mut result.points {
+        if point.hardware == crate::model::Hardware::Storage && ambiguous.contains(&point.device) {
+            point.id.clear();
         }
     }
     Ok(result)
@@ -372,6 +396,10 @@ mod tests {
             (4, 1, "Drive Temperature", "°C", 47.),
             (5, 8, "Read Rate", "MB/s", 4.5),
             (6, 1, "SPD Hub Temperature", "°C", 35.),
+            (1, 2, "CPU Core Voltage", "mV", 1215.),
+            (4, 8, "Drive Remaining Life", "%", 93.),
+            (4, 8, "Percentage Used", "%", 7.),
+            (1, 5, "CPU Power Limit", "W", 155.),
         ];
         let start = 48 + 392 * groups.len();
         let mut b = vec![0u8; start + 460 * rows.len()];
@@ -447,6 +475,54 @@ mod tests {
         assert_eq!(s.disks[0].temp_c, Some(47.));
         assert_eq!(s.disks[0].read_mb_s, Some(4.5));
         assert!(!s.fans.contains_key("GPU Fan"));
+        use crate::model::{Hardware, Kind};
+        let reading = |hw, kind, name: &str| {
+            s.points
+                .iter()
+                .find(|p| p.hardware == hw && p.kind == kind && p.name == name && !p.id.is_empty())
+                .unwrap()
+                .value
+        };
+        assert_eq!(
+            reading(Hardware::Cpu, Kind::Voltage, "CPU Core Voltage"),
+            1.215
+        );
+        assert_eq!(
+            reading(Hardware::Storage, Kind::Health, "Drive Remaining Life"),
+            93.
+        );
+        assert_eq!(
+            reading(Hardware::Storage, Kind::Throughput, "Read Rate"),
+            4.5
+        );
+        assert_eq!(reading(Hardware::Memory, Kind::Data, "Memory Used"), 14.);
+        assert_eq!(
+            reading(Hardware::Gpu, Kind::SmallData, "GPU Memory Allocated"),
+            2012.
+        );
+        assert_eq!(reading(Hardware::Fans, Kind::Fan, "CPU"), 1105.);
+        assert!(s.points.iter().all(|p| !matches!(
+            p.name.as_str(),
+            "CPU Power Limit" | "GPU Fan duty" | "user alias" | "Percentage Used"
+        )));
+    }
+
+    #[test]
+    fn cpu_id_ignores_group_order_and_system_points_omit_host_name() {
+        let mut b = fixture();
+        let first = decode(&b, 1001).unwrap();
+        put(&mut b, 48 + 8, "CPU [#0]: Ryzen 9: Enhanced");
+        put(&mut b, 48 + 392 + 8, "CPU [#0]: Ryzen 9\0");
+        put(&mut b, 48 + 2 * 392 + 8, "System: test-pc");
+        let second = decode(&b, 1001).unwrap();
+        for point in first
+            .points
+            .iter()
+            .filter(|p| p.hardware == crate::model::Hardware::Cpu)
+        {
+            assert!(second.points.contains(point));
+        }
+        assert!(second.points.iter().all(|p| !p.device.contains("test-pc")));
     }
 
     #[test]
@@ -459,6 +535,12 @@ mod tests {
         assert_eq!(s.disks.len(), 2);
         assert!(s.disks[0].read_mb_s.is_none());
         assert!(s.disks[1].temp_c.is_none());
+        assert!(
+            s.points
+                .iter()
+                .filter(|p| p.hardware == crate::model::Hardware::Storage)
+                .all(|p| p.id.is_empty())
+        );
     }
     #[test]
     fn reads_private_windows_mapping_then_releases_all_handles() {

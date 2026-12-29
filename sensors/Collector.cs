@@ -45,6 +45,7 @@ internal static class Collector
                     case SensorType.Power:
                     case SensorType.Load:
                     case SensorType.Clock:
+                    case SensorType.Voltage:
                     case SensorType.Fan:
                     case SensorType.Data:
                     case SensorType.SmallData:
@@ -52,6 +53,16 @@ internal static class Collector
                         float? value = s.Value;
                         if (value.HasValue && !float.IsNaN(value.Value) && !float.IsInfinity(value.Value))
                             rows.Add(new object[] { s.SensorType.ToString(), s.Name, value.Value });
+                        break;
+                    case SensorType.Level:
+                        // LHM maps Storage.Health to Life. Other Level sensors
+                        // include thresholds and wear counters with different units.
+                        if (hw.HardwareType == HardwareType.Storage && s.Name == "Life")
+                        {
+                            float? life = s.Value;
+                            if (life >= 0 && life <= 100)
+                                rows.Add(new object[] { "Health", s.Name, life.Value });
+                        }
                         break;
                 }
             }

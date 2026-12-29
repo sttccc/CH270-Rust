@@ -261,7 +261,22 @@ impl Canvas {
 
     pub(super) fn inspector(&self, a: &App, p: Part) {
         let snap = &a.status.snapshot;
-        let source = a.status.active.map_or("等待采样", Source::label);
+        let group = snap.group(match p {
+            Part::Cpu => Hardware::Cpu,
+            Part::Gpu => Hardware::Gpu,
+            Part::Board => Hardware::Board,
+            Part::Memory => Hardware::Memory,
+            Part::Storage => Hardware::Storage,
+            _ => return,
+        });
+        let source = group.source.map_or(
+            if group.issue.is_some() {
+                "暂无读数"
+            } else {
+                "等待采样"
+            },
+            Source::label,
+        );
         self.block(LEFT - 5, 85, 362, 601, 20, 0xeff5f5);
         self.block(LEFT - 1, 85, 354, 594, 17, 0xd8e6e5);
         self.block(LEFT, 86, 352, 592, 16, BACK);
@@ -356,7 +371,7 @@ impl Canvas {
             625,
             W,
             45,
-            if a.status.active.is_none() {
+            if group.source.is_none() {
                 "正在等待读数。在“设置”中查看采集状态。"
             } else {
                 note
@@ -518,10 +533,10 @@ impl Canvas {
                 441,
                 W,
                 80,
-                if a.status.active == Some(Source::DeepCool) {
+                if snap.group(Hardware::Cpu).source == Some(Source::DeepCool) {
                     "原厂服务未提供 CCD 温度和各核心频率。可在“设置”中选择 PawnIO，并以管理员身份运行。"
                 } else if !a.admin
-                    && (a.status.active == Some(Source::PawnIo) || s.source == Source::PawnIo)
+                    && (snap.group(Hardware::Cpu).source == Some(Source::PawnIo) || s.source_for(Hardware::Cpu) == Source::PawnIo)
                 {
                     "使用 PawnIO 读取 CCD 温度和各核心频率时，请以管理员身份运行。"
                 } else {
@@ -571,7 +586,15 @@ impl Canvas {
             ("供电 MOS", temp(s, b.vrm_c)),
             ("芯片组", temp(s, b.chipset_c)),
         ]);
-        self.title(323, "风扇接口", &format!("{} 路  /  RPM", snap.fans.len()));
+        let source = snap
+            .group(Hardware::Fans)
+            .source
+            .map_or("暂无读数", Source::label);
+        self.title(
+            323,
+            "风扇接口",
+            &format!("{source}  ·  {} 路  /  RPM", snap.fans.len()),
+        );
         if snap.fans.is_empty() {
             self.wrap(
                 X,
@@ -721,7 +744,7 @@ impl Canvas {
         for (y, label, value) in [(535, "读取", d.read_mb_s), (568, "写入", d.write_mb_s)] {
             self.item(y, label, &show(value, |v| format!("{v:.2} MB/s")));
         }
-        if a.status.active == Some(Source::DeepCool) {
+        if snap.group(Hardware::Storage).source == Some(Source::DeepCool) {
             "原厂未标明磁盘，无法绑定"
         } else if key.is_none() {
             "无法唯一识别此硬盘"

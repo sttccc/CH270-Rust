@@ -5,13 +5,13 @@ body:
   - type: markdown
     attributes:
       value: |
-        在顶栏“设置”（Ctrl+,）核对权限和实际数据来源。v0.5.4 仍在底座设置（F2）查看。公开提交前，请删除用户名、序列号和本地路径。
-        Check permissions and the active source in Settings (Ctrl+,) or the base panel (F2 in v0.5.4). Remove personal information from screenshots and logs.
+        v0.5.6 在“设置 → 硬件来源”核对各组实际来源，按 F5 检查测点。权限见“设置 → 常规”（Ctrl+,）。v0.5.5 请看“设置”，v0.5.4 请看底座设置（F2）。公开提交前，请删除用户名、序列号和本地路径。
+        In v0.5.6, check Hardware sources in Settings, press F5 for sensor readings and use Ctrl+, for permissions. In v0.5.5 use Settings, and in v0.5.4 use the base panel (F2). Remove personal information from screenshots and logs.
   - type: input
     id: version
     attributes:
       label: 软件与系统版本 / App and OS versions
-      placeholder: CH270 Rust v0.5.5, Windows 11 x64
+      placeholder: CH270 Rust v0.5.6, Windows 11 x64
     validations:
       required: true
   - type: textarea
@@ -23,12 +23,20 @@ body:
   - type: dropdown
     id: source
     attributes:
-      label: 实际数据来源 / Active source
+      label: 受影响硬件的实际来源 / Active sources for affected hardware
+      multiple: true
       options:
         - PawnIO
         - HWiNFO
         - DeepCool
+        - NVIDIA NVML
         - 无数据或不确定 / Unknown
+  - type: textarea
+    id: readings
+    attributes:
+      label: 硬件分组与测点 / Hardware groups and readings
+      description: 请注明异常硬件组、选择方式（跟随全局、自动或指定来源）、测点原名和绑定项，以及是否提示绑定不可用。
+      placeholder: GPU 指定 NVML，核心温度正常，风扇 1 没有读数。CPU 和风扇组跟随全局 PawnIO。
   - type: dropdown
     id: access
     attributes:

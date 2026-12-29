@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const HELP: &str = "ch270.exe --check [--source auto|pawnio|hwinfo|deepcool] [--mode cpu|gpu] [--samples 1..60] [--report] [--test]\nch270.exe --verify | --licenses | --check-renderer\nch270.exe [--preview] [--tray] [--software]";
+const HELP: &str = "ch270.exe --check [--source auto|pawnio|hwinfo|deepcool|nvml] [--mode cpu|gpu] [--samples 1..60] [--report] [--test]\nch270.exe --verify | --licenses | --check-renderer\nch270.exe [--preview] [--tray] [--software]";
 
 pub fn licenses() -> io::Result<()> {
     let dir = env::current_dir()?.join(concat!("CH270-licenses-v", env!("CARGO_PKG_VERSION")));
@@ -41,6 +41,7 @@ pub fn licenses() -> io::Result<()> {
 pub fn run() -> io::Result<()> {
     let mut args = env::args().skip(2);
     let mut s = Settings::load()?;
+    let mut explicit_mode = false;
     let mut test = false;
     let mut report = false;
     let mut count = 1;
@@ -49,6 +50,7 @@ pub fn run() -> io::Result<()> {
             "--test" => test = true,
             "--report" => report = true,
             "--mode" => {
+                explicit_mode = true;
                 s.mode = match args.next().as_deref() {
                     Some("cpu") => Mode::Cpu,
                     Some("gpu") => Mode::Gpu,
@@ -63,11 +65,13 @@ pub fn run() -> io::Result<()> {
                     .ok_or_else(|| io::Error::other(HELP))?
             }
             "--source" => {
+                s.sensors = Default::default();
                 s.source = match args.next().as_deref() {
                     Some("auto") => Source::Auto,
                     Some("pawnio") => Source::PawnIo,
                     Some("hwinfo") => Source::Hwinfo,
                     Some("deepcool") => Source::DeepCool,
+                    Some("nvml") => Source::Nvml,
                     _ => return Err(io::Error::other(HELP)),
                 }
             }
@@ -77,6 +81,12 @@ pub fn run() -> io::Result<()> {
             }
             _ => return Err(io::Error::other(HELP)),
         }
+    }
+    if s.source == Source::Nvml && !explicit_mode {
+        s.mode = Mode::Gpu;
+    }
+    if s.source == Source::Nvml && s.mode != Mode::Gpu {
+        return Err(io::Error::other("NVML 仅支持 GPU 页"));
     }
     let mut log: Box<dyn Write> = if report {
         let name = format!("ch270-report-{}.txt", std::process::id());
@@ -109,7 +119,11 @@ fn check(
     let probe = display::probe();
     writeln!(log, "PID={} admin={}", std::process::id(), win::elevated())?;
     writeln!(log, "USB 3633:0016  {probe:?}")?;
-    writeln!(log, "Settings  {s:?}")?;
+    writeln!(
+        log,
+        "Mode {:?} | Source {:?} | Overrides {:?}",
+        s.mode, s.source, s.sensors.routes
+    )?;
     let mut sensors = Sensors::default();
     for i in 1..=count {
         if i > 1 {
@@ -128,7 +142,15 @@ fn check(
             }
             Err(err) => return Err(err),
         };
-        writeln!(log, "#{i} {}  {:?}", sample.active.label(), sample.snapshot)?;
+        let mut sample = sample;
+        let points = sample.snapshot.points.len();
+        sample.snapshot.points.clear();
+        writeln!(
+            log,
+            "#{i} {}  {:?} | {points} points",
+            sample.active.label(),
+            sample.snapshot
+        )?;
         if let Some(note) = sample.note {
             writeln!(log, "Fallback: {note}")?;
         }

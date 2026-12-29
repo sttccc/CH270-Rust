@@ -1,6 +1,6 @@
 use crate::{
     display::{self, Frame, Screen},
-    model::{Page, Settings, Snapshot, Source},
+    model::{Mode, Page, SensorConfig, Settings, Snapshot, Source},
     sensors::Sensors,
     win,
 };
@@ -87,19 +87,20 @@ impl Controller {
     }
 
     fn read(&mut self, s: &Settings) -> Status {
-        let mut status = Status::default();
-        match self.source.sample(s) {
-            Ok(sample) => {
-                status.active = Some(sample.active);
-                status.snapshot = sample.snapshot;
-                status.note = sample.note;
-            }
-            Err(err) => {
-                status.sensor_issue = Some(err.to_string());
-            }
+        let snapshot = self.source.read_groups(s, None);
+        let primary = snapshot.group(s.display_group());
+        Status {
+            page: Page::select(s, &snapshot),
+            active: primary.source,
+            note: primary.note.clone(),
+            sensor_issue: if s.mode == Mode::Psu {
+                None
+            } else {
+                primary.issue.clone()
+            },
+            snapshot,
+            ..Default::default()
         }
-        status.page = Page::select(s, &status.snapshot);
-        status
     }
 
     fn present(&mut self, s: &Settings, status: &mut Status, preview: bool) {
@@ -146,6 +147,7 @@ struct Published {
     current: Status,
     captured: Option<SystemTime>,
     source: Source,
+    sensors: SensorConfig,
 }
 
 impl Published {
@@ -163,9 +165,13 @@ impl Published {
         self.captured = None;
     }
     fn change(&mut self, s: &Settings) {
-        if self.source != s.source {
+        if self.source != s.source
+            || self.sensors.routes != s.sensors.routes
+            || self.sensors.bindings != s.sensors.bindings
+        {
             self.clear();
             self.source = s.source;
+            self.sensors = s.sensors.clone();
         } else {
             self.current.page = Page::select(s, &self.current.snapshot);
         }
@@ -184,6 +190,7 @@ impl Worker {
         let (changes, commands) = mpsc::channel();
         let status = Arc::new(Mutex::new(Published {
             source: settings.source,
+            sensors: settings.sensors.clone(),
             ..Default::default()
         }));
         let visible = Arc::clone(&status);
@@ -312,6 +319,7 @@ mod tests {
             },
             captured: Some(now),
             source: Source::Auto,
+            sensors: SensorConfig::default(),
         };
         assert!(
             published
@@ -333,6 +341,23 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(published.get(now), Status::default());
+    }
+    #[test]
+    fn changing_a_route_or_binding_invalidates_old_points_but_not_a_rename() {
+        use crate::model::{Hardware, Target};
+        let mut s = Settings::default();
+        let mut published = Published::default();
+        published.current.active = Some(Source::DeepCool);
+        s.sensors.aliases.insert("A".into(), "CPU".into());
+        published.change(&s);
+        assert_eq!(published.current.active, Some(Source::DeepCool));
+        s.sensors.routes.insert(Hardware::Gpu, Source::Nvml);
+        published.change(&s);
+        assert_eq!(published.current, Status::default());
+        published.current.active = Some(Source::Nvml);
+        s.sensors.bindings.insert(Target::GpuLoad, "B".into());
+        published.change(&s);
+        assert_eq!(published.current, Status::default());
     }
     #[test]
     fn normal_ticks_keep_history_but_sleep_and_clock_adjustments_reset_it() {

@@ -46,7 +46,7 @@ fn create_dir(path: &Path) -> io::Result<()> {
     }
 }
 
-fn sha256(bytes: &[u8]) -> io::Result<String> {
+pub(crate) fn sha256(bytes: &[u8]) -> io::Result<String> {
     let mut digest = [0u8; 32];
     let len = bytes.len().try_into().map_err(io::Error::other)?;
     let status = unsafe {
@@ -63,7 +63,12 @@ fn sha256(bytes: &[u8]) -> io::Result<String> {
     if status < 0 {
         return Err(io::Error::other("无法计算采集模块校验值"));
     }
-    Ok(digest.iter().map(|b| format!("{b:02X}")).collect())
+    use std::fmt::Write as _;
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        write!(&mut hex, "{byte:02X}").expect("writing to a String cannot fail");
+    }
+    Ok(hex)
 }
 
 // Create only. Do not overwrite a running binary, or follow an existing link.

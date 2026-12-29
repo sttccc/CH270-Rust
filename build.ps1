@@ -57,7 +57,7 @@ try {
     Copy-Item -LiteralPath 'README.md','使用说明.txt','LICENSE' -Destination $dist -Force
     $docs = Join-Path $dist 'docs'
     New-Item -ItemType Directory -Force -Path $docs | Out-Null
-    $screens = @('docs\CH270.png','docs\CH270-tour.webp','docs\CH270-settings.png','docs\CH270-general.png','docs\CH270-view.png','docs\CH270-dynamics.png','docs\CH270-gpu.png','docs\CH270-pcb.png','docs\CH270-cpu.png','docs\CH270-lid.png','docs\CH270-intake.png','docs\CH270-fans.png','docs\CH270-side-120.png','docs\CH270-side-140.png','docs\CH270-board.png','docs\CH270-board-rear.png','docs\CH270-exploded.png','docs\CH270-top.png','docs\CH270-left.png')
+    $screens = @('docs\CH270.png','docs\CH270-tour.webp','docs\CH270-settings.png','docs\CH270-general.png','docs\CH270-sources.png','docs\CH270-points.png','docs\CH270-view.png','docs\CH270-dynamics.png','docs\CH270-gpu.png','docs\CH270-pcb.png','docs\CH270-cpu.png','docs\CH270-lid.png','docs\CH270-intake.png','docs\CH270-fans.png','docs\CH270-side-120.png','docs\CH270-side-140.png','docs\CH270-board.png','docs\CH270-board-rear.png','docs\CH270-exploded.png','docs\CH270-top.png','docs\CH270-left.png')
     Copy-Item -LiteralPath $screens -Destination $docs -Force
     # The editable reference model is optional. The executable has its own mesh.
     $model = Join-Path $PSScriptRoot ".work\CH270-$([guid]::NewGuid()).glb"

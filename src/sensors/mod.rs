@@ -1,8 +1,9 @@
-//! Select one coherent snapshot for the current page. Never splice sensors
-//! from two services (which may be monitoring different CPUs / GPUs).
+//! Resolve each physical group independently, sharing a provider read within a tick.
 mod hwinfo;
-mod metrics;
+pub(crate) mod metrics;
+mod nvml;
 mod pawnio;
+mod routing;
 pub use crate::runtime::verify_bundle;
 pub use pawnio::installed as pawnio_installed;
 
@@ -12,7 +13,7 @@ pub fn hwinfo_available() -> bool {
 
 use crate::{
     bridge::Bridge,
-    model::{Mode, Page, Settings, Snapshot, Source},
+    model::{Hardware, Mode, Page, Settings, Snapshot, Source},
 };
 use std::{
     io,
@@ -31,7 +32,8 @@ pub struct Sensors {
     collector: Option<pawnio::Collector>,
     bridge: Option<Bridge>,
     retry: Option<Instant>,
-    last: Option<(Source, Mode)>,
+    nvml: nvml::Nvml,
+    last: Option<([Source; 6], Mode)>,
     health: CollectorHealth,
 }
 
@@ -45,10 +47,14 @@ struct CollectorHealth {
 
 impl CollectorHealth {
     fn restart(&mut self, s: &Settings, snap: &Snapshot, now: Instant) -> bool {
+        let uses = |h| matches!(s.source_for(h), Source::Auto | Source::PawnIo);
         let missing = match s.page() {
-            Page::CpuFan => snap.cpu.is_none() || !snap.fans.contains_key(&s.fan),
-            Page::CpuClock => snap.cpu.is_none_or(|m| m.mhz == 0),
-            Page::Gpu => snap.gpu.is_none(),
+            Page::CpuFan => {
+                (uses(Hardware::Cpu) && snap.cpu.is_none())
+                    || (uses(Hardware::Fans) && !snap.fans.contains_key(&s.fan))
+            }
+            Page::CpuClock => uses(Hardware::Cpu) && snap.cpu.is_none_or(|m| m.mhz == 0),
+            Page::Gpu => uses(Hardware::Gpu) && snap.gpu.is_none(),
             _ => false,
         };
         if !missing {
@@ -66,56 +72,20 @@ impl CollectorHealth {
     }
 }
 
-fn select(
-    s: &Settings,
-    mut read: impl FnMut(Source) -> io::Result<Snapshot>,
-) -> io::Result<Sample> {
-    let mut partial = None;
-    let mut issue = None;
-    for source in [Source::PawnIo, Source::Hwinfo, Source::DeepCool] {
-        if s.source != Source::Auto && s.source != source {
-            continue;
-        }
-        let snapshot = match read(source).and_then(|snap| {
-            if s.page() == Page::CpuClock && snap.cpu.is_some_and(|cpu| cpu.mhz == 0) {
-                Err(io::Error::other("缺少 CPU 频率，可切换到转速页"))
-            } else if (s.mode == Mode::Cpu && snap.cpu.is_none())
-                || (s.mode == Mode::Gpu && snap.gpu.is_none())
-            {
-                Err(io::Error::other(format!(
-                    "缺少完整的 {} 读数",
-                    s.mode.label()
-                )))
-            } else {
-                Ok(snap)
-            }
-        }) {
-            Ok(v) => v,
-            Err(e) => {
-                if s.source != Source::Auto {
-                    return Err(e);
-                }
-                if issue.is_none() {
-                    issue = Some(e.to_string());
-                }
-                continue;
-            }
-        };
-        let missing = s.page() == Page::CpuFan && !snapshot.fans.contains_key(&s.fan);
-        let sample = Sample {
-            active: source,
-            snapshot,
-            note: issue.clone(),
-        };
-        if !missing || s.source != Source::Auto {
-            return Ok(sample);
-        }
-        if partial.is_none() {
-            issue = Some(format!("{} 缺少所选风扇", source.label()));
-            partial = Some(sample);
-        }
+// The CLI reports an error for an unavailable requested display. The live UI
+// keeps the other groups and exposes their individual acquisition states.
+fn display_sample(s: &Settings, snapshot: Snapshot) -> io::Result<Sample> {
+    let state = snapshot.group(s.display_group());
+    if s.mode != Mode::Psu
+        && let Some(reason) = &state.issue
+    {
+        return Err(io::Error::other(reason.clone()));
     }
-    partial.ok_or_else(|| io::Error::other(issue.unwrap_or_else(|| "没有可用传感器".into())))
+    Ok(Sample {
+        active: state.source.unwrap_or(s.source),
+        note: state.note.clone(),
+        snapshot,
+    })
 }
 
 impl Sensors {
@@ -125,43 +95,93 @@ impl Sensors {
     pub fn sample_with_details(
         &mut self,
         s: &Settings,
-        mut details: Option<&mut String>,
+        details: Option<&mut String>,
     ) -> io::Result<Sample> {
-        let key = (s.source, s.mode);
+        let snapshot = self.read_groups(s, details);
+        display_sample(s, snapshot)
+    }
+
+    pub(crate) fn read_groups(
+        &mut self,
+        s: &Settings,
+        mut details: Option<&mut String>,
+    ) -> Snapshot {
+        let key = (Hardware::ALL.map(|h| s.source_for(h)), s.mode);
         if self.last != Some(key) {
             self.retry = None;
             self.health = CollectorHealth::default();
             self.last = Some(key);
-            if !matches!(s.source, Source::Auto | Source::PawnIo) {
-                self.collector = None;
+        }
+        let mut used = [false; 5];
+        let admin = crate::win::elevated();
+        let mut snap = routing::resolve(s, self.storage, |source| {
+            used[source as usize] = true;
+            match source {
+                Source::PawnIo => {
+                    let mut frame = self.pawn(s, details.take(), admin)?;
+                    if !admin {
+                        // A driver may return plausible but invalid partial CPU values
+                        // without privilege. Independent GPU reads still work.
+                        frame.cpu = None;
+                        frame.cpu_detail = Default::default();
+                        frame.fans.clear();
+                        frame.points.retain(|p| {
+                            !matches!(p.hardware, Hardware::Cpu | Hardware::Board | Hardware::Fans)
+                        });
+                        frame.board = Default::default();
+                    }
+                    Ok(frame)
+                }
+                Source::Hwinfo => hwinfo::read(),
+                Source::DeepCool => self.deepcool(),
+                Source::Nvml => self.nvml.read(),
+                Source::Auto => unreachable!(),
             }
-            if s.source != Source::DeepCool {
-                self.bridge = None;
+        });
+        if !admin && used[Source::PawnIo as usize] && pawnio::installed() {
+            for h in [Hardware::Cpu, Hardware::Board, Hardware::Fans] {
+                let g = &mut snap.groups[h as usize];
+                if g.source.is_none() && matches!(s.source_for(h), Source::Auto | Source::PawnIo) {
+                    g.issue = Some("读取 PawnIO 的 CPU、主板和风扇需要管理员权限".into());
+                }
             }
         }
-        let result = select(s, |source| match source {
-            Source::PawnIo => self.pawn(s, details.take()),
-            Source::Hwinfo => hwinfo::read(),
-            Source::DeepCool => self.deepcool(),
-            Source::Auto => unreachable!(),
-        });
-        if !matches!(&result, Ok(sample) if sample.active==Source::DeepCool) {
+        if !used[Source::DeepCool as usize] {
             self.bridge = None;
         }
-        result
+        if !used[Source::Nvml as usize] {
+            self.nvml = Default::default();
+        }
+        if !used[Source::PawnIo as usize] {
+            self.collector = None;
+        }
+        snap
     }
 
-    fn pawn(&mut self, s: &Settings, details: Option<&mut String>) -> io::Result<Snapshot> {
-        if s.mode == Mode::Cpu && !crate::win::elevated() {
+    fn pawn(
+        &mut self,
+        s: &Settings,
+        details: Option<&mut String>,
+        admin: bool,
+    ) -> io::Result<Snapshot> {
+        if !admin
+            && !matches!(s.source_for(Hardware::Gpu), Source::PawnIo | Source::Auto)
+            && !matches!(
+                s.source_for(Hardware::Memory),
+                Source::PawnIo | Source::Auto
+            )
+            && !(self.storage
+                && matches!(
+                    s.source_for(Hardware::Storage),
+                    Source::PawnIo | Source::Auto
+                ))
+        {
             self.collector = None;
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                if pawnio::installed() {
-                    "读取 CPU 和风扇需要管理员权限"
-                } else {
-                    "请安装 PawnIO 驱动或选择其他来源"
-                },
-            ));
+            return Err(io::Error::other(if pawnio::installed() {
+                "读取 CPU 和风扇需要管理员权限"
+            } else {
+                "请安装 PawnIO 驱动或选择其他来源"
+            }));
         }
         if self.collector.is_none() {
             if !pawnio::installed() {
@@ -173,13 +193,18 @@ impl Sensors {
             self.retry = Some(Instant::now() + Duration::from_secs(5));
             self.collector = Some(pawnio::Collector::start()?);
         }
-        let result = self.collector.as_mut().unwrap().read(details, self.storage);
+        let disks = self.storage
+            && matches!(
+                s.source_for(Hardware::Storage),
+                Source::PawnIo | Source::Auto
+            );
+        let result = self.collector.as_mut().unwrap().read(details, disks);
         match &result {
             Err(_) => {
                 self.collector = None;
                 self.retry = Some(Instant::now() + Duration::from_secs(5));
             }
-            Ok(snap) if self.health.restart(s, snap, Instant::now()) => {
+            Ok(snap) if admin && self.health.restart(s, snap, Instant::now()) => {
                 self.collector = None;
                 self.retry = None;
             }
@@ -206,6 +231,12 @@ impl Sensors {
 mod tests {
     use super::*;
     use crate::model::Metrics;
+    fn select(
+        s: &Settings,
+        read: impl FnMut(Source) -> io::Result<Snapshot>,
+    ) -> io::Result<Sample> {
+        display_sample(s, routing::resolve(s, false, read))
+    }
     fn cpu(fan: bool) -> Snapshot {
         let mut snap = Snapshot {
             cpu: Some(Metrics::default()),
@@ -265,7 +296,11 @@ mod tests {
         let mut tried = vec![];
         let sample = select(&Settings::default(), |src| {
             tried.push(src);
-            Ok(cpu(true))
+            let mut frame = cpu(true);
+            frame.gpu = frame.cpu;
+            frame.memory.load = Some(20.);
+            frame.board.cpu_c = Some(45.);
+            Ok(frame)
         })
         .unwrap();
         assert_eq!(tried, [Source::PawnIo]);
@@ -273,10 +308,14 @@ mod tests {
         let sample = select(&Settings::default(), |src| match src {
             Source::PawnIo => Ok(cpu(false)),
             Source::Hwinfo => Ok(cpu(true)),
-            _ => panic!(),
+            _ => Ok(Snapshot::default()),
         })
         .unwrap();
-        assert_eq!(sample.active, Source::Hwinfo);
+        assert_eq!(sample.active, Source::PawnIo);
+        assert_eq!(
+            sample.snapshot.group(Hardware::Fans).source,
+            Some(Source::Hwinfo)
+        );
     }
     #[test]
     fn skips_wrong_device_but_never_overrides_explicit_source() {

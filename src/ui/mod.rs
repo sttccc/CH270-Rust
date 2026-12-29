@@ -4,13 +4,19 @@ mod instance;
 #[cfg(test)]
 mod navigation_tests;
 mod paint;
+mod rename;
+mod sensor_ui;
+use sensor_ui::*;
 mod setup;
 mod tray;
 mod twin;
 use paint::inspector::{self, Action};
 
 use ch270::{
-    model::{CpuField, DiskKey, FanSlot, Mode, Page, PsuField, Settings, SideSize, Source, Unit},
+    model::{
+        CpuField, DiskKey, FanSlot, Hardware, Mode, Page, Point, PsuField, Settings, SideSize,
+        Source, Target, Unit,
+    },
     runner::{Output, Status, Worker},
     startup::{self, Login},
     win::{elevated, instance_lock, wide},
@@ -114,15 +120,20 @@ enum Panel {
     Dynamics,
     Fans,
     General,
+    Sources,
+    Points,
 }
 
 impl Panel {
+    fn settings(self) -> bool {
+        matches!(self, Self::General | Self::Sources | Self::Points)
+    }
     fn chassis(self) -> bool {
         matches!(self, Self::Dynamics | Self::Fans)
     }
 
     // The view menu floats over the current camera, including an inspector.
-    // Only a side sheet needs a separate camera and suspends storage sampling.
+    // Only a side sheet needs a separate camera.
     fn sheet(self) -> bool {
         !matches!(self, Self::Closed | Self::View)
     }
@@ -140,6 +151,7 @@ impl Panel {
         Some(self.toggle(match key {
             VK_F2 => Self::Base,
             VK_F3 => Self::Dynamics,
+            VK_F5 => Self::Points,
             VK_OEM_COMMA if ctrl => Self::General,
             _ => return None,
         }))
@@ -151,7 +163,10 @@ impl Panel {
             OPEN_CHASSIS if self.chassis() => Self::Closed,
             OPEN_CHASSIS | MONITOR => Self::Dynamics,
             EDIT_LAYOUT => Self::Fans,
-            OPEN_GENERAL => self.toggle(Self::General),
+            OPEN_GENERAL if self.settings() => Self::Closed,
+            OPEN_GENERAL | GENERAL_TAB => Self::General,
+            SOURCES_TAB => Self::Sources,
+            POINTS_TAB => Self::Points,
             OPEN_BASE => Self::Base,
             CLOSE_PANEL | DONE => Self::Closed,
             _ => return None,
@@ -188,6 +203,9 @@ impl Button {
             CLOSE_PANEL | DONE => panel.sheet(),
             POWER..=CLOCK_OR_POWER => panel == Panel::Base,
             AUTO..=SETUP => panel == Panel::General,
+            GENERAL_TAB..=POINTS_TAB => panel.settings(),
+            GROUP_FIRST..=ROUTE_LAST => panel == Panel::Sources,
+            FILTER_FIRST..=CLEAR_BINDINGS => panel == Panel::Points,
             MONITOR | EDIT_LAYOUT => panel.chassis(),
             SPIN | THERMAL | HEADER_FIRST..=HEADER_LAST => panel == Panel::Dynamics,
             SIDE_120..=FAN_OUTSIDE => panel == Panel::Fans,
@@ -216,6 +234,39 @@ const BUTTONS: &[Button] = &[
     button(RPM, "转速  RPM", 500, 497, 200, 40),
     button(CLOCK_OR_POWER, "频率  MHz", 708, 497, 200, 40),
     button(FAN, "选择风扇接口", 500, 583, 408, 40),
+    button(GENERAL_TAB, "常规", 500, 92, 84, 44),
+    button(SOURCES_TAB, "硬件来源", 592, 92, 116, 44),
+    button(POINTS_TAB, "测点管理", 716, 92, 116, 44),
+    button(GROUP_FIRST, "CPU 来源", 500, 182, 408, 42),
+    button(161, "GPU 来源", 500, 230, 408, 42),
+    button(162, "主板来源", 500, 278, 408, 42),
+    button(163, "内存来源", 500, 326, 408, 42),
+    button(164, "硬盘来源", 500, 374, 408, 42),
+    button(GROUP_LAST, "风扇来源", 500, 422, 408, 42),
+    button(ROUTE_FIRST, "跟随全局", 500, 511, 130, 36),
+    button(167, "自动", 639, 511, 130, 36),
+    button(168, "PawnIO", 778, 511, 130, 36),
+    button(169, "HWiNFO", 500, 555, 130, 36),
+    button(170, "DeepCool", 639, 555, 130, 36),
+    button(ROUTE_LAST, "NVML", 778, 555, 130, 36),
+    button(FILTER_FIRST, "CPU", 500, 154, 63, 34),
+    button(173, "GPU", 569, 154, 63, 34),
+    button(174, "主板", 638, 154, 63, 34),
+    button(175, "内存", 707, 154, 63, 34),
+    button(176, "硬盘", 776, 154, 63, 34),
+    button(FILTER_LAST, "风扇", 845, 154, 63, 34),
+    button(POINT_FIRST, "测点 1", 500, 230, 408, 38),
+    button(179, "测点 2", 500, 272, 408, 38),
+    button(180, "测点 3", 500, 314, 408, 38),
+    button(181, "测点 4", 500, 356, 408, 38),
+    button(182, "测点 5", 500, 398, 408, 38),
+    button(183, "测点 6", 500, 440, 408, 38),
+    button(POINT_LAST, "测点 7", 500, 482, 408, 38),
+    button(PREV_POINTS, "上一页", 500, 530, 82, 32),
+    button(NEXT_POINTS, "下一页", 826, 530, 82, 32),
+    button(RENAME, "设置别名", 500, 624, 123, 36),
+    button(BIND, "绑定到…", 632, 624, 123, 36),
+    button(CLEAR_BINDINGS, "解除绑定…", 764, 624, 144, 36),
     button(SOURCE_AUTO, "自动", 500, 191, 76, 36),
     button(SOURCE_PAWN, "PawnIO", 584, 191, 98, 36),
     button(SOURCE_HWINFO, "HWiNFO", 690, 191, 102, 36),
@@ -258,6 +309,7 @@ struct App {
     disk_index: usize,
     last_disk: Option<DiskKey>,
     panel: Panel,
+    points: Selection,
     fan_slot: FanSlot,
     fan_view: twin::FanView,
     settings: Settings,
@@ -273,7 +325,7 @@ struct App {
 
 impl App {
     fn sheet_base(&self, x: i32, y: i32) -> bool {
-        matches!(self.panel, Panel::General | Panel::Dynamics)
+        (self.panel.settings() || self.panel == Panel::Dynamics)
             && x < PANEL.left
             && !self.view.animating()
             && self.view.pick(x, y) == twin::Part::Display
@@ -294,6 +346,7 @@ impl App {
             }
             FAN => self.settings.page() == Page::CpuFan && !self.status.snapshot.fans.is_empty(),
             RPM | CLOCK_OR_POWER => self.settings.mode != Mode::Gpu,
+            GROUP_FIRST..=CLEAR_BINDINGS => self.sensor_enabled(id),
             AUTO => !self.preview,
             ADMIN => !self.preview && !self.admin,
             _ => true,
@@ -307,7 +360,11 @@ impl App {
         match id {
             OPEN_VIEW => self.panel == Panel::View,
             OPEN_CHASSIS => self.panel.chassis(),
-            OPEN_GENERAL => self.panel == Panel::General,
+            OPEN_GENERAL => self.panel.settings(),
+            GENERAL_TAB => self.panel == Panel::General,
+            SOURCES_TAB => self.panel == Panel::Sources,
+            POINTS_TAB => self.panel == Panel::Points,
+            GROUP_FIRST..=CLEAR_BINDINGS => self.sensor_selected(id),
             MONITOR => self.panel == Panel::Dynamics,
             EDIT_LAYOUT => self.panel == Panel::Fans,
             SIDE_120 => layout.side == SideSize::Mm120,
@@ -407,8 +464,10 @@ impl App {
                 s.save()?;
             }
             // A scene-only preference must not trigger an extra device write.
-            if self.settings.dynamics == s.dynamics {
-                if self.settings.source != s.source {
+            if self.settings.dynamics == s.dynamics
+                && self.settings.sensors.aliases == s.sensors.aliases
+            {
+                if self.settings.source != s.source || self.settings.sensors != s.sensors {
                     self.status = Status::default();
                 } else {
                     self.status.page = Page::select(&s, &self.status.snapshot);
@@ -421,7 +480,11 @@ impl App {
     }
 
     fn hint(&self) -> (&'static str, String) {
-        let source = self.status.active.unwrap_or(self.settings.source).label();
+        let source = self
+            .status
+            .active
+            .unwrap_or_else(|| self.settings.source_for(self.settings.display_group()))
+            .label();
         let (level, text) = self.display_hint();
         (level, format!("{source}  ·  {text}"))
     }
@@ -617,6 +680,10 @@ fn refresh(hwnd: HWND) {
         InvalidateRect(hwnd, null(), 0);
         for b in BUTTONS {
             let btn = GetDlgItem(hwnd, b.id as i32);
+            if (GROUP_FIRST..=CLEAR_BINDINGS).contains(&b.id) {
+                sensor_ui::update_button(hwnd, *b);
+                continue;
+            }
             let enabled = with_app(|a| a.enabled(b.id));
             if b.id == INSTALL {
                 let installed = with_app(|a| a.settings.dynamics.fans.installed(a.fan_slot));
@@ -661,6 +728,9 @@ fn show_panel(hwnd: HWND, next: Panel) {
                 a.view.panel(next.sheet(), PANEL.left / 2);
             }
             a.panel = next;
+            if next == Panel::Points {
+                a.track_point();
+            }
         });
         for b in BUTTONS {
             let mode = if b.visible(next) { SW_SHOWNA } else { SW_HIDE };
@@ -698,7 +768,8 @@ fn show(hwnd: HWND) {
 }
 
 fn configure_startup(hwnd: HWND, toggle: bool) -> io::Result<()> {
-    let (preview, source, login) = with_app(|a| (a.preview, a.settings.source, a.startup.login));
+    let (preview, source, login) =
+        with_app(|a| (a.preview, a.settings.login_source(), a.startup.login));
     if preview || (!toggle && login == Login::Off) {
         return Ok(());
     }
@@ -779,6 +850,7 @@ fn command(hwnd: HWND, id: usize) {
             show_panel(hwnd, Panel::Closed);
             show(hwnd);
         }
+        GROUP_FIRST..=CLEAR_BINDINGS => sensor_ui::handle(hwnd, id),
         AUTO => apply_startup(hwnd, true),
         SETUP if with_app(|a| a.enabled(SETUP)) => setup::choose(hwnd),
         ADMIN if with_app(|a| a.enabled(ADMIN)) => {
@@ -827,10 +899,12 @@ fn sync_scene(hwnd: HWND) {
             .synchronize(&a.settings, &a.status.snapshot, visible && fans_visible);
         a.worker.watch_storage(
             visible
-                && !a.panel.sheet()
-                && (a.view.selected == twin::Part::Storage
-                    || (a.view.selected == twin::Part::Board
-                        && a.settings.dynamics.slots.iter().any(Option::is_some))),
+                && (a.panel == Panel::Sources
+                    || (a.panel == Panel::Points && a.points.hardware == Hardware::Storage)
+                    || (!a.panel.sheet()
+                        && (a.view.selected == twin::Part::Storage
+                            || (a.view.selected == twin::Part::Board
+                                && a.settings.dynamics.slots.iter().any(Option::is_some))))),
         );
         was_moving != a.view.spinning()
     });
@@ -862,6 +936,9 @@ fn poll(hwnd: HWND) {
             a.disk_index = 0;
         }
         a.status = current;
+        if redraw && a.panel == Panel::Points {
+            a.track_point();
+        }
         if first && !a.panel.sheet() && !a.view.dragging() {
             a.follow_disk();
         }
@@ -887,6 +964,14 @@ fn poll(hwnd: HWND) {
             }
         }
         if redraw && IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
+            if with_app(|a| matches!(a.panel, Panel::Sources | Panel::Points)) {
+                for b in BUTTONS
+                    .iter()
+                    .filter(|b| (GROUP_FIRST..=CLEAR_BINDINGS).contains(&b.id))
+                {
+                    sensor_ui::update_button(hwnd, *b);
+                }
+            }
             InvalidateRect(hwnd, null(), 0);
         }
     }
@@ -1099,7 +1184,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             WM_MOUSEWHEEL => {
                 let (x, y) = pointer(hwnd, lp, true);
-                if on_model(x, y)
+                if with_app(|a| a.panel == Panel::Points && (PANEL.left..PANEL.right).contains(&x))
+                {
+                    let delta = (wp >> 16) as i16;
+                    if delta != 0 {
+                        sensor_ui::handle(hwnd, if delta > 0 { PREV_POINTS } else { NEXT_POINTS });
+                    }
+                } else if on_model(x, y)
                     && with_app(|a| a.panel == Panel::Closed && inspector::hit(a, x, y).is_none())
                 {
                     change_app(|a| a.view.zoom((wp >> 16) as i16 as i32, x, y));
@@ -1343,6 +1434,7 @@ pub fn run() -> io::Result<()> {
             disk_index: 0,
             last_disk: None,
             panel: Panel::Closed,
+            points: Selection::default(),
             fan_slot: FanSlot::SideUpper,
             fan_view: twin::FanView::Inside,
             worker: Worker::start(settings.clone(), preview),

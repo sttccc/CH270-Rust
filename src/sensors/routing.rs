@@ -1,0 +1,422 @@
+use super::*;
+use crate::model::{GroupStatus, Hardware, MemoryDetail};
+
+// A provider is read at most once per tick. Coherence is per group: e.g.
+// a card's VRAM and power must come from the same driver and device.
+pub(super) fn resolve(
+    settings: &Settings,
+    storage: bool,
+    mut read: impl FnMut(Source) -> io::Result<Snapshot>,
+) -> Snapshot {
+    let mut result = Snapshot::default();
+    let mut best = [0; 6];
+    let mut failures: [Option<String>; 6] = Default::default();
+    let mut rows: [Vec<crate::model::Point>; 6] = Default::default();
+    for source in [
+        Source::PawnIo,
+        Source::Hwinfo,
+        Source::DeepCool,
+        Source::Nvml,
+    ] {
+        let wanted = Hardware::ALL.map(|h| {
+            let requested = settings.source_for(h);
+            best[h as usize] < 2
+                && (h != Hardware::Storage || storage)
+                && h.supports(source)
+                && (requested == source || requested == Source::Auto)
+        });
+        if !wanted.contains(&true) {
+            continue;
+        }
+        let mut frame = match read(source) {
+            Ok(frame) => frame,
+            Err(error) => {
+                for (i, need) in wanted.into_iter().enumerate() {
+                    if need {
+                        failures[i].get_or_insert_with(|| error.to_string());
+                    }
+                }
+                continue;
+            }
+        };
+        for h in Hardware::ALL {
+            let i = h as usize;
+            if !wanted[i] {
+                continue;
+            }
+            let ready = match h {
+                Hardware::Cpu => frame
+                    .cpu
+                    .is_some_and(|cpu| settings.page() != Page::CpuClock || cpu.mhz > 0),
+                Hardware::Gpu => frame.gpu.is_some(),
+                Hardware::Board => {
+                    let b = &frame.board;
+                    [b.system_c, b.cpu_c, b.vrm_c, b.chipset_c]
+                        .iter()
+                        .any(Option::is_some)
+                }
+                Hardware::Storage => !frame.disks.is_empty(),
+                Hardware::Memory => frame.memory != MemoryDetail::default(),
+                Hardware::Fans => {
+                    if settings.page() == Page::CpuFan {
+                        frame.fans.contains_key(&settings.fan)
+                    } else {
+                        !frame.fans.is_empty()
+                    }
+                }
+            };
+            let partial = frame.points_for(h).next().is_some()
+                || match h {
+                    Hardware::Cpu => frame.cpu.is_some(),
+                    Hardware::Fans => !frame.fans.is_empty(),
+                    _ => false,
+                };
+            let score = if ready {
+                2
+            } else if partial {
+                1
+            } else {
+                0
+            };
+            let missing = || match h {
+                Hardware::Cpu if frame.cpu.is_some() => "缺少 CPU 频率，可切换到转速页".into(),
+                Hardware::Fans if !frame.fans.is_empty() => format!("未找到 {} 接口", settings.fan),
+                _ => format!("{} 未提供完整的{}读数", source.label(), h.label()),
+            };
+            if score == 0 {
+                failures[i].get_or_insert_with(missing);
+            }
+            if score <= best[i] {
+                continue;
+            }
+            let issue = (!ready).then(missing);
+            result.groups[i] = GroupStatus {
+                source: Some(source),
+                issue,
+                note: failures[i].clone(),
+            };
+            best[i] = score;
+            rows[i] = frame
+                .points_for(h)
+                .cloned()
+                .map(|mut point| {
+                    if !point.id.is_empty() {
+                        point.id = format!("{source:?}/{h:?}/{}", point.id);
+                    }
+                    point
+                })
+                .collect();
+            match h {
+                Hardware::Cpu => {
+                    result.cpu = frame.cpu;
+                    result.cpu_detail = std::mem::take(&mut frame.cpu_detail);
+                }
+                Hardware::Gpu => {
+                    result.gpu = frame.gpu;
+                    result.gpu_detail = std::mem::take(&mut frame.gpu_detail);
+                }
+                Hardware::Memory => result.memory = std::mem::take(&mut frame.memory),
+                Hardware::Board => result.board = std::mem::take(&mut frame.board),
+                Hardware::Fans => result.fans = std::mem::take(&mut frame.fans),
+                Hardware::Storage => result.disks = std::mem::take(&mut frame.disks),
+            }
+        }
+    }
+    for (i, group) in result.groups.iter_mut().enumerate() {
+        if group.source.is_none() {
+            let hardware = Hardware::ALL[i];
+            let requested = settings.source_for(hardware);
+            group.issue = if !hardware.supports(requested) && requested != Source::Nvml {
+                Some(format!(
+                    "{} 不支持{}，可为本组指定其他来源",
+                    requested.label(),
+                    hardware.label()
+                ))
+            } else {
+                failures[i].take()
+            };
+        }
+    }
+    result.points = rows.into_iter().flatten().collect();
+    result.points.sort_by(|a, b| {
+        (a.hardware, &a.device, a.kind, &a.name, &a.id)
+            .cmp(&(b.hardware, &b.device, b.kind, &b.name, &b.id))
+    });
+    settings.sensors.apply(&mut result);
+    if settings.page() == Page::CpuClock && result.cpu.is_some_and(|m| m.mhz > 0) {
+        result.groups[Hardware::Cpu as usize].issue = None;
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{CpuField, DiskDetail, Kind, Metrics, Target};
+
+    fn cpu(watts: f64) -> metrics::Device {
+        metrics::Device {
+            kind: "Cpu".into(),
+            name: "Test CPU".into(),
+            readings: vec![
+                ("Temperature".into(), "CPU Package".into(), 44.),
+                ("Power".into(), "CPU Package".into(), watts),
+                ("Power".into(), "Core Power".into(), 18.5),
+                ("Load".into(), "CPU Total".into(), 2.),
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn auto_reads_once_per_source_and_keeps_whole_groups() {
+        let mut calls = vec![];
+        let sample = resolve(&Settings::default(), true, |source| {
+            calls.push(source);
+            let mut s = Snapshot::default();
+            match source {
+                Source::PawnIo => {
+                    s = metrics::snapshot(&[cpu(36.)]);
+                    s.fans.insert("System 1".into(), 800);
+                    s.memory.load = Some(40.);
+                    s.gpu_detail.vram_c = Some(70.);
+                }
+                Source::Hwinfo => {
+                    s = metrics::snapshot(&[cpu(80.)]);
+                    s.board.vrm_c = Some(55.);
+                    s.memory.clock_mhz = Some(3000);
+                    s.fans.insert("CPU".into(), 0);
+                }
+                Source::DeepCool => s.disks.push(DiskDetail::default()),
+                Source::Nvml => s.gpu = Some(Metrics::default()),
+                Source::Auto => unreachable!(),
+            }
+            Ok(s)
+        });
+        assert_eq!(
+            calls,
+            [
+                Source::PawnIo,
+                Source::Hwinfo,
+                Source::DeepCool,
+                Source::Nvml
+            ]
+        );
+        assert_eq!(sample.cpu.unwrap().watts, 36);
+        assert_eq!(sample.cpu_detail.package_w, Some(36.));
+        assert_eq!(sample.points_for(Hardware::Cpu).count(), 4);
+        assert_eq!(sample.board.vrm_c, Some(55.));
+        assert_eq!(sample.memory.load, Some(40.));
+        assert_eq!(sample.memory.clock_mhz, None);
+        assert_eq!(sample.group(Hardware::Fans).source, Some(Source::Hwinfo));
+        assert_eq!(sample.fans.len(), 1);
+        assert_eq!(sample.fans["CPU"], 0);
+        assert_eq!(sample.group(Hardware::Gpu).source, Some(Source::Nvml));
+        assert_eq!(sample.gpu_detail.vram_c, None);
+        assert_eq!(
+            sample.group(Hardware::Storage).source,
+            Some(Source::DeepCool)
+        );
+    }
+
+    #[test]
+    fn unsupported_inherited_source_can_be_overridden_without_changing_other_groups() {
+        let mut s = Settings {
+            source: Source::DeepCool,
+            ..Default::default()
+        };
+        let sample = resolve(&s, false, |source| {
+            assert_eq!(source, Source::DeepCool);
+            Ok(metrics::snapshot(&[cpu(36.)]))
+        });
+        assert!(
+            sample
+                .group(Hardware::Board)
+                .issue
+                .as_ref()
+                .unwrap()
+                .contains("不支持")
+        );
+        s.sensors.routes.insert(Hardware::Board, Source::Hwinfo);
+        let sample = resolve(&s, false, |source| {
+            let mut snap = metrics::snapshot(&[cpu(36.)]);
+            if source == Source::Hwinfo {
+                snap.board.vrm_c = Some(43.);
+            }
+            Ok(snap)
+        });
+        assert_eq!(sample.group(Hardware::Board).source, Some(Source::Hwinfo));
+        assert_eq!(sample.group(Hardware::Cpu).source, Some(Source::DeepCool));
+    }
+
+    #[test]
+    fn pinned_failure_is_local_and_storage_is_on_demand() {
+        let mut s = Settings {
+            source: Source::Hwinfo,
+            ..Default::default()
+        };
+        s.sensors.routes.insert(Hardware::Gpu, Source::Nvml);
+        s.sensors.routes.insert(Hardware::Storage, Source::PawnIo);
+        for storage in [false, true] {
+            let mut queried = false;
+            let snap = resolve(&s, storage, |source| match source {
+                Source::Hwinfo => Ok(Snapshot {
+                    gpu: Some(Metrics::default()),
+                    ..metrics::snapshot(&[cpu(36.)])
+                }),
+                Source::Nvml => Err(io::Error::other("offline")),
+                Source::PawnIo => {
+                    queried = true;
+                    Ok(Snapshot {
+                        disks: vec![DiskDetail::default()],
+                        ..Default::default()
+                    })
+                }
+                _ => panic!("unexpected source {source:?}"),
+            });
+            assert!(snap.cpu.is_some());
+            assert!(snap.gpu.is_none());
+            assert_eq!(snap.group(Hardware::Gpu).issue.as_deref(), Some("offline"));
+            assert_eq!(queried, storage);
+            assert_eq!(snap.disks.len(), usize::from(storage));
+        }
+    }
+
+    #[test]
+    fn automatic_cpu_recovers_after_invalid_wake_power() {
+        let mut s = Settings {
+            source: Source::PawnIo,
+            ..Default::default()
+        };
+        s.sensors.routes.insert(Hardware::Cpu, Source::Auto);
+        for watts in [3100., f64::NAN, 0., 36.] {
+            let snap = resolve(&s, false, |source| {
+                let w = match source {
+                    Source::PawnIo => watts,
+                    Source::Hwinfo => 42.,
+                    _ => panic!("unexpected source {source:?}"),
+                };
+                Ok(metrics::snapshot(&[cpu(w)]))
+            });
+            let (expected, provider) = if watts == 36. {
+                (36, Source::PawnIo)
+            } else {
+                (42, Source::Hwinfo)
+            };
+            assert_eq!(snap.group(Hardware::Cpu).source, Some(provider));
+            assert_eq!(snap.cpu.unwrap().watts, expected);
+            assert_eq!(snap.cpu_detail.package_w, Some(f32::from(expected)));
+        }
+    }
+
+    #[test]
+    fn aliases_and_bindings_follow_channel_identity_across_reordering_and_source_changes() {
+        let mut s = Settings {
+            source: Source::PawnIo,
+            ..Default::default()
+        };
+        let sample = |s: &Settings, v: f64| {
+            resolve(s, false, |_| {
+                let mut d = cpu(36.);
+                d.readings[2].2 = v;
+                if v != 18.5 {
+                    d.readings.reverse();
+                }
+                Ok(metrics::snapshot(&[d]))
+            })
+        };
+        let first = sample(&s, 18.5);
+        let alt = first
+            .points
+            .iter()
+            .find(|p| p.name == "Core Power")
+            .unwrap();
+        s.sensors.bindings.insert(Target::CpuPower, alt.id.clone());
+        s.sensors.aliases.insert(alt.id.clone(), "核心功耗".into());
+        s.source = Source::Hwinfo;
+        let other = sample(&s, 20.);
+        assert_eq!(other.cpu.unwrap().watts, 36);
+        assert!(other.group(Hardware::Cpu).note.is_some());
+        assert!(other.points.iter().all(|p| s.sensors.name(p) == p.name));
+        s.source = Source::PawnIo;
+        let recovered = sample(&s, 21.5);
+        assert_eq!(recovered.cpu.unwrap().watts, 21);
+        assert_eq!(recovered.cpu_detail.package_w, Some(21.5));
+        assert!(recovered.group(Hardware::Cpu).note.is_none());
+        assert!(
+            recovered
+                .points
+                .iter()
+                .any(|p| s.sensors.name(p) == "核心功耗")
+        );
+        let missing = sample(&s, 3000.);
+        assert_eq!(missing.cpu.unwrap().watts, 36);
+        assert!(missing.group(Hardware::Cpu).note.is_some());
+    }
+
+    #[test]
+    fn duplicate_or_incompatible_channels_cannot_override_the_display() {
+        let s = Settings {
+            source: Source::PawnIo,
+            ..Default::default()
+        };
+        let snap = resolve(&s, false, |_| {
+            let mut d = cpu(36.);
+            d.readings.extend([
+                ("Power".into(), "Core Power".into(), 22.),
+                ("Temperature".into(), "Thermal Limit".into(), 95.),
+                ("Voltage".into(), "CPU Voltage".into(), f64::NAN),
+            ]);
+            Ok(metrics::snapshot(&[d]))
+        });
+        assert_eq!(snap.points.len(), 5);
+        let mut duplicates = 0;
+        for p in &snap.points {
+            if p.name == "Core Power" {
+                duplicates += 1;
+                assert!(p.id.is_empty());
+                assert!(!Target::CpuPower.accepts(p));
+            }
+            assert!(!Target::GpuPower.accepts(p));
+            if p.kind != Kind::Power {
+                assert!(!Target::CpuPower.accepts(p));
+            }
+        }
+        assert_eq!(duplicates, 2);
+    }
+
+    #[test]
+    fn bound_clock_can_fill_a_missing_frequency_but_cannot_rescue_invalid_power() {
+        let mut s = Settings {
+            source: Source::PawnIo,
+            cpu_field: CpuField::Clock,
+            ..Default::default()
+        };
+        let sample = |s: &Settings, watts, mhz| {
+            resolve(s, false, |_| {
+                let mut d = cpu(watts);
+                d.readings.push(("Clock".into(), "Other Clock".into(), mhz));
+                Ok(metrics::snapshot(&[d]))
+            })
+        };
+        let initial = sample(&s, 36., 4200.);
+        assert_eq!(Page::select(&s, &initial), Page::Off);
+        let clock = initial
+            .points
+            .iter()
+            .find(|p| p.kind == Kind::Clock)
+            .unwrap();
+        s.sensors
+            .bindings
+            .insert(Target::CpuClock, clock.id.clone());
+        let ok = sample(&s, 36., 4299.);
+        assert_eq!(Page::select(&s, &ok), Page::CpuClock);
+        assert_eq!(ok.cpu.unwrap().mhz, 4299);
+        assert!(ok.group(Hardware::Cpu).issue.is_none());
+        for (w, f) in [(36., 10000.), (36., 0.), (3100., 4200.)] {
+            let invalid = sample(&s, w, f);
+            assert_eq!(Page::select(&s, &invalid), Page::Off);
+            assert!(invalid.group(Hardware::Cpu).note.is_some());
+        }
+    }
+}

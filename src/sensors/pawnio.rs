@@ -148,7 +148,8 @@ impl Collector {
             }));
         }
         let s = snapshot(&data.devices);
-        if s.cpu.is_none() && s.gpu.is_none() {
+        // The caller can still use separate board, RAM, disk or fan groups.
+        if s.cpu.is_none() && s.gpu.is_none() && s.points.is_empty() {
             return Err(io::Error::other(if !data.admin {
                 "请以管理员身份运行以读取 PawnIO".to_string()
             } else if !data.errors.is_empty() {

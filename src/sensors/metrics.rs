@@ -1,6 +1,12 @@
 //! Translate original sensor labels, never display aliases or historical peaks.
-use crate::model::{CpuDetail, DiskDetail, DiskKey, GpuDetail, Metrics, Snapshot, four_digits};
+use crate::model::{
+    CpuDetail, DiskDetail, DiskKey, GpuDetail, Hardware, Metrics, Snapshot, four_digits,
+};
 use serde::Deserialize;
+
+#[path = "points.rs"]
+mod points;
+pub(crate) use points::Points;
 
 #[derive(Default, Deserialize)]
 pub(super) struct Device {
@@ -202,7 +208,9 @@ impl Device {
                 .filter(|v| (0.0..=100_000.0).contains(v))
                 .map(|v| v as u32),
             vram_load: self.percent(&["GPU Memory Usage", "GPU Memory", "GPU Memory Allocated"]),
-            used_mib: self.amount("SmallData", "GPU Memory Used"),
+            used_mib: self
+                .amount("SmallData", "GPU Memory Used")
+                .or_else(|| self.amount("SmallData", "GPU Memory Allocated")),
             total_mib: self
                 .amount("SmallData", "GPU Memory Total")
                 .filter(|v| *v > 0.),
@@ -275,6 +283,8 @@ fn fan_name(name: &str) -> String {
 
 pub(super) fn snapshot(devices: &[Device]) -> Snapshot {
     let mut out = Snapshot::default();
+    let mut points = Points::default();
+    let (mut cpu, mut gpu) = (None, None);
     let mut discrete = false;
     for d in devices {
         if matches!(d.kind.as_str(), "Memory" | "Motherboard")
@@ -309,6 +319,7 @@ pub(super) fn snapshot(devices: &[Device]) -> Snapshot {
             "Cpu" if out.cpu.is_none() => {
                 out.cpu = d.metrics(true);
                 if out.cpu.is_some() {
+                    cpu = Some(d);
                     let mut cores: Vec<_> = d.cores().map(|(i, mhz)| (i, mhz as u16)).collect();
                     cores.sort_unstable();
                     out.cpu_detail = CpuDetail {
@@ -353,11 +364,17 @@ pub(super) fn snapshot(devices: &[Device]) -> Snapshot {
                 {
                     out.gpu = Some(m);
                     out.gpu_detail = d.gpu_detail();
+                    gpu = Some(d);
                     discrete = d.discrete();
                 }
             }
-            "Storage" if !d.readings.is_empty() => out.disks.push(d.disk()),
+            "Memory" => points.device(d, Hardware::Memory, false),
+            "Storage" if !d.readings.is_empty() => {
+                out.disks.push(d.disk());
+                points.device(d, Hardware::Storage, false);
+            }
             "Motherboard" | "SuperIO" | "EmbeddedController" => {
+                points.device(d, Hardware::Board, false);
                 let board = &mut out.board;
                 let cpu = d
                     .temperature(&["CPU Core", "CPU Socket", "CPU", "CPU Temperature"])
@@ -383,12 +400,16 @@ pub(super) fn snapshot(devices: &[Device]) -> Snapshot {
                         || n.trim().is_empty()
                         || n.chars().count() > 90
                         || n.chars().any(char::is_control)
+                        || n.contains('\\')
                     {
                         continue;
                     }
                     let Some(speed) = four_digits(*rpm) else {
                         continue;
                     };
+                    if points.fans_full(out.fans.len()) {
+                        break;
+                    }
                     let name = fan_name(n.trim());
                     // Keep identically named headers accessible without replacing the first.
                     let mut key = name.clone();
@@ -398,12 +419,33 @@ pub(super) fn snapshot(devices: &[Device]) -> Snapshot {
                         }
                         key = format!("{name} ({index})");
                     }
+                    points.fan(d, n, &key, speed);
                     out.fans.insert(key, speed);
                 }
             }
             _ => {}
         }
     }
+    // Decide which CPU/GPU owns the entire group before exposing its
+    // channels. A lone incomplete device can still be diagnosed.
+    for (group, selected) in [(Hardware::Cpu, cpu), (Hardware::Gpu, gpu)] {
+        let matches = |d: &&Device| match group {
+            Hardware::Cpu => d.kind == "Cpu",
+            _ => matches!(d.kind.as_str(), "GpuNvidia" | "GpuAmd" | "GpuIntel" | "Gpu"),
+        };
+        let mut candidates = devices.iter().filter(matches);
+        let unique = candidates.next().filter(|_| candidates.next().is_none());
+        if let Some(d) = selected.or(unique) {
+            let ambiguous = devices
+                .iter()
+                .filter(matches)
+                .filter(|other| d.name.trim() == other.name.trim())
+                .nth(1)
+                .is_some();
+            points.device(d, group, ambiguous);
+        }
+    }
+    out.points = points.finish();
     out
 }
 
@@ -474,6 +516,16 @@ mod tests {
         assert_eq!(d.package_w, Some(30.703));
         assert_eq!(snap.gpu.unwrap().watts, 30);
         assert!(snap.fans.is_empty());
+        assert!(
+            snap.points
+                .iter()
+                .all(|p| p.device == "GeForce RTX" && p.name != "GPU Fan 2")
+        );
+        assert!(
+            snap.points
+                .iter()
+                .any(|p| p.name == "GPU Fan 1" && p.value == 0.)
+        );
         devices[1].readings.retain(|(k, _, _)| k != "Fan");
         assert_eq!(snapshot(&devices).gpu_detail.rpm, [None; 3]);
     }
@@ -500,6 +552,9 @@ mod tests {
         assert_eq!(s.disks[1].read_mb_s, Some(12.5));
         assert_eq!(s.disks[1].write_mb_s, Some(0.));
         assert_eq!(s.disks[1].temp_c, Some(49.));
+        assert!(s.points.iter().all(|p| p.device != "Virtual Memory"
+            && !p.name.contains("Warning")
+            && !p.name.contains("Critical")));
     }
     #[test]
     fn invalid_package_delta_is_not_shown_or_clamped_and_next_sample_recovers() {
@@ -566,6 +621,51 @@ mod tests {
         assert_eq!(s.fans["CPU"], 1105);
         assert_eq!(s.fans["CPU (2)"], 800);
         assert_eq!(s.fans["System 1"], 0);
+        let headers: Vec<_> = s
+            .points
+            .iter()
+            .filter(|p| p.hardware == Hardware::Fans)
+            .collect();
+        assert_eq!(headers.len(), 3);
+        for header in headers {
+            assert_eq!(header.value, f64::from(s.fans[&header.name]));
+            assert_eq!(header.id.is_empty(), header.name.starts_with("CPU"));
+        }
+    }
+
+    #[test]
+    fn partial_channels_survive_without_fabricating_a_complete_cpu_or_confusing_duplicates() {
+        let mut devices: Vec<Device> = serde_json::from_str(
+            r#"[{
+            "name":"CPU 1", "kind":"Cpu", "readings":[
+                ["Temperature","CPU Package",42],["Voltage","VID",1.123],
+                ["Temperature","Core",41],["Temperature","Core",40],
+                ["Power","Package",3185],["Temperature","Distance to TjMAX",33]
+            ]
+        }]"#,
+        )
+        .unwrap();
+        let a = snapshot(&devices);
+        assert!(a.cpu.is_none());
+        assert_eq!(a.points.len(), 4);
+        let id = &a.points[0].id;
+        assert_eq!(id.len(), 64);
+        assert!(a.points[2..].iter().all(|p| p.id.is_empty()));
+        devices[0].readings[0].2 = 48.;
+        devices[0].readings.reverse();
+        let b = snapshot(&devices);
+        assert_eq!(b.points.iter().find(|p| &p.id == id).unwrap().value, 48.);
+        devices.push(
+            serde_json::from_str(
+                r#"{"kind":"Cpu","name":"CPU 2","readings":[
+            ["Power","Package",22],["Temperature","CPU Package",39],["Load","CPU Total",3]
+        ]}"#,
+            )
+            .unwrap(),
+        );
+        let c = snapshot(&devices);
+        assert_eq!(c.cpu.unwrap().watts, 22);
+        assert!(c.points.iter().all(|p| p.device == "CPU 2" && &p.id != id));
     }
 
     #[test]

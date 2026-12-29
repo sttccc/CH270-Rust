@@ -1,28 +1,32 @@
 # CH270 Rust
 
-**v0.5.5 · Windows 10 / 11 x64 本地预览版**　[开始使用](#开始使用) · [风扇布局](#风扇布局) · [传感器来源](#传感器来源) · [登录启动](#登录启动) · [开发历程](#开发历程) · [English](#english)
+**v0.5.6 · Windows 10 / 11 x64 本地预览版**　[开始使用](#开始使用) · [风扇布局](#风扇布局) · [传感器来源](#传感器来源) · [测点管理](#测点管理) · [登录启动](#登录启动) · [开发历程](#开发历程) · [English](#english)
 
 CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显底座控制软件。你可以让实体底座一直显示 CPU 温度和风扇转速，同时在电脑上转动 3D 机箱，点开显卡看功耗，或翻到主板背面查看硬盘温度。
 
-**v0.5.5 将顶栏精简为「视图」「机箱」「设置」。** 点击模型底座只调整数显。查看硬件时也能打开面板，关闭后回到原来的部件和视角。
+**v0.5.6 支持按硬件选择传感器来源。** 可以让 PawnIO 读 CPU 和主板，让 NVIDIA 驱动直接提供显卡数据。按 `F5` 查看原始测点、设置别名或指定某一栏用哪个读数。
 
 **上一公开测试版 v0.5.4**　[单文件 EXE](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.4/ch270.exe) · [完整 ZIP](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.4/CH270-Rust-v0.5.4-Windows-x64.zip) · [版本说明和校验文件](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.4) · [19 秒风扇布局演示](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.4/CH270-v0.5.4.mp4)
 
 两种下载包含同一个程序。只想使用软件，下载 EXE 即可。ZIP 另附使用说明、演示、截图、可编辑的 GLB 模型和第三方许可。安装 **PawnIO** 或启用 **HWiNFO** 共享内存后即可独立采集，也可沿用 DeepCool 传感器服务。
 
-## v0.5.5 操作入口
+## v0.5.6 操作入口
 
-![CH270 Rust v0.5.5 主界面](docs/CH270.png)
+![CH270 Rust v0.5.6 主界面](docs/CH270.png)
 
 | 入口 | 常用操作 | 快捷键 |
 | --- | --- | --- |
 | [视图](docs/CH270-view.png) | 俯视、左视、硬件标注、拆解视图、重置视角 | — |
 | 机箱 | 在[动态监测](docs/CH270-dynamics.png)切换温度着色、风扇动画和转速绑定，在[风扇布局](docs/CH270-fans.png)调整安装位置和风向 | `F3` 打开动态监测 |
-| [设置](docs/CH270-general.png) | 选择数据来源、打开安装选项、检查权限、管理登录启动或退出程序 | `Ctrl+,` |
+| 设置 → [常规](docs/CH270-general.png) | 选择全局来源、打开安装选项、检查权限、管理登录启动或退出程序 | `Ctrl+,` |
+| 设置 → [硬件来源](docs/CH270-sources.png) | 为六类硬件分别选源，查看各组实际来源和异常提示 | — |
+| 设置 → [测点管理](docs/CH270-points.png) | 查看读数、修改别名、绑定测点 | `F5` |
 | [点击数显底座](docs/CH270-settings.png) | 预览四项读数，切换数显开关、显示模式、温度单位、第四栏和 CPU 风扇接口 | `F2` |
 | 点击硬件或标注 | 查看部件详情 | `F4` 依次查看 |
 
-面板打开时可直接点顶栏切换。在「设置」或「动态监测」中也能点击左侧的数显底座。点“完成”、右上角的 ×、面板外空白处或按 `Esc` 返回。再次按同一个面板快捷键也可收起面板。使用公开版 v0.5.4 时，请在底座设置里选择数据来源。
+面板打开时可直接点顶栏切换。在「设置」或「动态监测」中也能点数显底座。点“完成”、×、面板外空白处或按 `Esc` 返回原来的部件和视角。
+
+主界面与三个设置页截图来自 v0.5.6 的只读预览。使用公开版 v0.5.4 时，请在底座设置里选择数据来源。
 
 ## 软件特色
 
@@ -52,13 +56,13 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 - 开盖模型展示一块 I/O 芯片和两块计算芯片（CCD）。每块 CCD 按自己的温度着色，右侧各核心的独立数值是频率，单位为 MHz。模型内的核心区划仅作示意。
 - 封装温度单独显示。I/O 芯片优先显示热点温度，其次显示平均温度。缺少独立测点时显示横线，模型保留原色。按 `F3` 可以单独关闭温度着色。
 - 点 **主板** 可在正面查看 CPU、供电 MOS、芯片组和内存最高温度。[系统温度显示在主板标题旁](docs/CH270-board.png)，未指定探头位置。**CPU · 主板** 表示主板上报的 CPU 温度。缺少该项时会标为 **CPU · 封装**，使用处理器读数。翻到背面会隐藏正面标注。
-- 如需查看独立 CCD 和主板温度，可尝试以管理员身份运行，在 **设置 → 数据来源** 选择 **PawnIO**。原厂服务的 CPU 数据不含独立 CCD 温度。标有“采样回放”的截图使用已采集的读数，程序运行时读取当前传感器数据。
+- 如需查看独立 CCD 和主板温度，可尝试以管理员身份运行，在 **设置 → 硬件来源** 分别为 CPU 和主板选择 **PawnIO**。原厂服务的 CPU 数据不含独立 CCD 温度。标有“采样回放”的截图使用已采集的读数，程序运行时读取当前传感器数据。
 
 ### 显卡 PCB
 
 点显卡或在主界面按 `F4`，散热器会移开，显卡 PCB 转到横向。拖动可查看侧面和背面，滚轮缩放。右下角的 **查看整卡** 和 **拆开查看 PCB** 可以来回切换。[查看整卡截图](docs/CH270-gpu.png)
 
-![v0.5.3 显卡 PCB 和四个实测数据标注](docs/CH270-pcb.png)
+![显卡 PCB 和四个实测数据标注](docs/CH270-pcb.png)
 
 - 核心与四颗显存分别按 GPU 温度和显存结温着色。四颗显存共用驱动上报的一项结温。供电接口旁显示整卡功耗，金手指旁显示 PCIe 总线负载。
 - PCB 示意图用于定位读数。更换显卡后，右侧型号和读数随实际采集结果变化，模型外形与元件位置保持不变。
@@ -71,9 +75,9 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 | 内存 | 物理内存总量、已用、剩余、占用率、频率及温度。容量用 GiB 表示，不计虚拟内存 |
 | 硬盘 | 型号、温度、容量、空间占用和读写速率。点箭头或按左右方向键切换硬盘。磁盘顺序不用于推断插槽 |
 
-按 `Ctrl+,` 在 **设置 → 数据来源** 查看当前来源。详情页沿用当前来源，不把不同服务的数据拼在一起。横线表示该项缺少读数。普通权限下想单独看显卡，可在**只读预览**里按 `F2` 选择 GPU，再到 **设置** 选择 PawnIO。要同时读取 PawnIO 的 CPU 和主板风扇，请以管理员身份运行。不同来源对显存频率的定义可能不同，界面显示来源返回的 MHz 数值。
+在 **设置 → 硬件来源** 查看各组实际来源。横线表示该项缺少读数。用普通权限单独看 NVIDIA 显卡时，可将 GPU 设为 **NVML**，按 `F4` 查看显卡详情。不同来源对显存频率的定义可能不同，界面显示来源返回的 MHz 数值。
 
-PawnIO 在硬盘页可见时按需读取硬盘。已绑定插槽时，主板页也会请求盘温。切换后等下一轮采样即可。HWiNFO 只读取已共享的项目。缺少实时温度时不会用告警阈值代替。
+PawnIO 在查看硬盘详情或硬盘测点时按需读取硬盘。已绑定插槽时，主板页也会请求盘温。切换后等下一轮采样即可。HWiNFO 只读取已共享的项目。缺少实时温度时不会用告警阈值代替。
 
 ### 主板和硬盘位置
 
@@ -121,7 +125,7 @@ PawnIO 在硬盘页可见时按需读取硬盘。已绑定插槽时，主板页�
 | 侧面上、中、下和底部 | 侧面以左视图为准。使用分线器时，多把风扇可以绑定到同一接口 |
 | 电源 | 电源风扇默认以固定速度做示意动画。关闭风扇动画可暂停。软件没有电源转速读数 |
 
-机箱风扇默认未绑定。主板上的 System 编号无法确定实际接线位置。绑定前请核对接线，不确定时保留“未绑定”。换机或改线后请重新核对。选择接口只改变模型，不会调节风扇。CPU 风扇和显卡转速在有读数时会显示在动态面板中。0 RPM 表示已停转。这些由传感器驱动的风扇在未绑定或读数缺失时保持静止。
+机箱风扇默认未绑定。主板上的 System 编号无法确定实际接线位置。绑定前请核对接线，不确定时保留“未绑定”。换机或改线后请重新核对。选择接口只改变模型，不会调节风扇。CPU 风扇和显卡转速在有读数时会显示在动态面板中。0 RPM 表示传感器返回零转速。这些由传感器驱动的风扇在未绑定或读数缺失时保持静止。
 
 为便于看清叶片，有读数的风扇按实际转速约 1/40 慢放，帧率较低或转速较高时会限制每帧转角。数字始终为传感器读数。系统关闭动画效果时停止旋转，温度和转速继续刷新。
 
@@ -151,7 +155,7 @@ CPU 散热器、顶盖、两块 CCD、I/O 芯片、CPU 插座、GPU、显存、�
 
 外形参考 [CH270 DIGITAL 产品规格](https://global.deepcool.com/products/Cases/CH270-Digital-WH-High-Airflow-Vertical-M-ATX-Compact-Case-with-Data-Screen/2025/20033.shtml)。内部按一套装机样例近似建模，省略线材。尺寸标注用于查看模型，不能用于校核实际装机间隙。
 
-常规视图的 FAN 读数来自选定的 CPU 风扇接口。主界面底栏显示底座连接状态，**设置 → 数据来源** 显示实际采集来源。
+常规视图的 FAN 读数来自选定的 CPU 风扇接口。主界面底栏显示底座连接状态，**设置 → 硬件来源** 显示各组的实际来源。
 
 应用已内置模型，无需联网加载。压缩包另附 `docs/CH270.glb`，可在 Blender 中查看和编辑 15 组部件。独立文件只含几何和材质。
 
@@ -195,6 +199,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 | [v0.5.3 · 公开测试版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.3) | 汇总 v0.5 系列的改进。主板正面显示分区温度，点 CPU 可查看双 CCD 开盖模型，支持旋转、缩放和合盖。 |
 | [v0.5.4 · 公开测试版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.4) | 新增风扇布局。支持逐把增删、正反叶与正反装、侧面三把 120 mm 或两把 140 mm，以及独立转速绑定。点击底扇可从下方查看中空底座和进风网。 |
 | v0.5.5 · 本地预览版 | 顶栏精简为视图、机箱、设置。动态监测和风扇布局可直接切换。数据来源和登录启动移到设置，底座只保留数显控制。 |
+| v0.5.6 · 本地预览版 | 六类硬件独立选源，NVIDIA 显卡可直读 NVML。新增测点列表、别名和手动绑定。 |
 
 后续先完善 v0.5.x 的硬件兼容性和交互，再规划 v0.6.0。
 
@@ -202,16 +207,16 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 
 1. 保存 `ch270.exe` 到固定目录，或解压完整 ZIP。两种方式任选其一。采集模块使用 Windows 的 .NET Framework 4.7.2 或更高版本，建议使用 Windows 10 / 11 x64 和 .NET Framework 4.8。
 2. 如正在运行 DeepCool 桌面程序，请从托盘退出它。无需卸载或停服务。若原厂软件同时负责调速，先确认退出它不会影响你的调速方案。
-3. 打开 `ch270.exe`。未检测到 PawnIO、DeepCool 或可用的 HWiNFO 共享内存时，程序会显示“安装选项”。可以前往 [PawnIO 官网](https://pawnio.eu/) 安装标准签名版驱动，或访问 [DeepCool 下载中心](https://global.deepcool.com/downloadpage/)。也可跳过，之后从 **设置 → 安装选项** 再打开。程序不会静默安装驱动。
-4. 点顶栏 **设置** 或按 `Ctrl+,`，在 **数据来源** 选择并核对当前来源。使用 PawnIO 读取 CPU 和主板风扇时，推荐按下方[登录启动](#登录启动)设置一次。只想本次使用时，点击“以管理员身份重启”。重启后在设置面板顶部确认“管理员权限”。HWiNFO 或 DeepCool 服务可按普通权限运行。
+3. 打开 `ch270.exe`。未检测到 PawnIO、DeepCool 或可用的 HWiNFO 共享内存时，程序会显示“安装选项”。可以前往 [PawnIO 官网](https://pawnio.eu/) 安装标准签名版驱动，或访问 [DeepCool 下载中心](https://global.deepcool.com/downloadpage/)。也可跳过，之后从 **设置 → 常规 → 安装选项** 再打开。程序不会静默安装驱动。
+4. 按 `Ctrl+,` 打开 **设置 → 常规**，选择全局来源，需要时在 **硬件来源** 为个别硬件单独选择。使用 PawnIO 读取 CPU 和主板风扇时，推荐按下方[登录启动](#登录启动)设置一次。只想本次使用时，点击“以管理员身份重启”。HWiNFO、DeepCool 服务和 NVML 可按普通权限读取。
 5. 按 `F2` 打开 **底座显示**，核对预览与实体屏的四项读数。默认显示 CPU、摄氏度和 CPU 风扇转速。如主板使用通用接口名，请手动选择对应风扇接口。
 6. 关闭窗口会收进托盘。单击托盘图标可显示机箱，右键可打开底座显示、动态监测、风扇布局和设置。切回旧版前请点“退出程序”。显示设置自动保存到 `%APPDATA%\CH270-Rust\settings.json`。
 
 ## 登录启动
 
-1. 已安装 PawnIO 的用户在 **设置 → 数据来源** 选择“自动”或“PawnIO”，勾选“登录时自动启动”，阅读提示后确认 Windows 管理员授权。升级旧版时，请在新版本中勾选一次，让启动项指向新版本。
+1. 已安装 PawnIO 的用户在 **设置 → 常规** 选择全局“自动”或“PawnIO”，勾选“登录时自动启动”，阅读提示后确认 Windows 管理员授权。升级旧版时，请在新版本中勾选一次，让启动项指向新版本。
 2. 确认已启用管理员登录任务后，下次登录约 5 秒后程序会自动在托盘启动。若开机时主板驱动未就绪，采集模块会重试。原厂程序也在自启动时，请在原厂关闭桌面程序自启动以免争用底座。
-3. 取消勾选会移除本程序的登录任务。改选 HWiNFO 或 DeepCool 时，已启用的自启动改用普通权限。安装 PawnIO 前就启用了普通自启动的用户，可再次点击“PawnIO”来更新启动方式。
+3. 取消勾选可移除本程序的登录任务。安装了 PawnIO 时，只要 GPU 以外的任一组使用“自动”或“PawnIO”，登录启动就需要管理员授权。仅给 GPU 指定 NVML 不影响其他组的权限需求。
 
 管理员登录任务仅适用于当前管理员账户。程序先核对采集模块的 SHA-256，将运行所需文件放入 `%ProgramFiles%\CH270 Rust\<用户 SID>\<版本>`，然后注册名为 `CH270-Rust-<用户 SID>` 的交互式登录任务。任务不保存密码。普通自启动使用当前用户的 Run 项。卸载前先取消自启动并退出程序，再删除自己的程序副本及对应版本的采集目录。
 
@@ -219,21 +224,34 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 
 ## 传感器来源
 
-打开 [设置](docs/CH270-general.png)（`Ctrl+,`），在“数据来源”中选择采集方式。如选择“自动”，请查看下方的实际来源。
+按 `Ctrl+,` 打开 **设置 → 常规**，全局可选自动、PawnIO、HWiNFO 或 DeepCool。切到 **硬件来源**，可分别设置 CPU、GPU、主板、内存、硬盘和风扇。举例来说，全局选 PawnIO，只把 GPU 改为 NVML，其余组保持“跟随全局”。
+
+![v0.5.6 硬件来源，分别查看六组硬件的设置与实际来源](docs/CH270-sources.png)
+
+- **跟随全局** 会沿用常规页的选择。单独选 **自动** 会按下表顺序为这一组寻找完整读数，跳过不支持的来源。不同组可用不同来源，同一组只用一个来源。CPU 风扇接口属于风扇组。
+- **指定来源** 后，断开时该组会提示异常并等待恢复，其他组继续采集。底座当前页面缺少必要读数时会暂停显示。仅缺少所选风扇时，界面显示横线，底座转速栏暂时为零。
 
 | 选择 | 工作方式 |
 | --- | --- |
-| 自动 | 按 PawnIO、HWiNFO、DeepCool 的顺序寻找当前模式的完整读数。转速页会优先选择包含所选风扇的来源。状态行显示实际使用的来源。 |
 | PawnIO | 随包的 LibreHardwareMonitorLib 0.9.7-pre746 采用官方 PawnIO.Modules 0.2.11，已在 PawnIO 驱动 2.2.0 上验证。随主程序按需启动和退出，无需另开硬件监控软件。CPU 温度、功耗及风扇可用性取决于驱动、权限及主板支持。 |
 | HWiNFO | 运行独立版 HWiNFO64，打开传感器监控，在设置中启用 Shared Memory Support（共享内存支持）。非 Pro 版共享内存持续运行 12 小时会自动关闭，需手动重新启用。参见[版本说明](https://www.hwinfo.com/licenses/)。 |
 | DeepCool | 兼容已有的 JZFS Sensor Bridge Service v2，选择或自动回退到此来源时需要原厂服务。已联调 DeepCool 1.2.13。 |
+| [NVIDIA NVML](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html) | 仅限 GPU 组，读取 NVIDIA 驱动枚举的第 1 张卡（索引 0）。从 Windows 系统目录加载 `nvml.dll`，无需另装采集服务。可读核心温度、功耗、占用率和频率，显存和转速视驱动支持而定。 |
 
-手动指定来源时只连接这一项。某一来源不可用时不会悄悄改用另一项。自动模式会定期重试优先来源。若同一帧的数据不完整，当前 CPU 或 GPU 页面会暂停显示，避免保留过期数值。没有选中风扇的读数时，页面仍保持转速模式，界面用横线提示，底座第四栏暂时为零。实际停转的风扇可显示 0 RPM。
+### 测点管理
+
+按 `F5` 或打开 **设置 → 测点管理**。选择硬件组，用滚轮翻页。点选一行可以设置别名，或把读数绑定到同一组、同一量纲的显示项。例如，要让 GPU 功耗显示整卡读数，在 GPU 组中选中整卡功耗测点，再点“绑定到…”并选“GPU 功耗”。点击“解除绑定…”可逐项恢复自动匹配。设置别名时留空并保存，可以恢复原名。
+
+![v0.5.6 测点管理，查看实时读数、别名和手动绑定](docs/CH270-points.png)
+
+- CPU 和 GPU 可绑定温度、功耗、占用率及频率。GPU 还支持热点、显存温度和三路风扇转速。主板可绑定 CPU、系统、供电、芯片组温度，内存可绑定频率和占用率。
+- 没有对应显示项的读数仅供查看，电压和硬盘健康度取决于驱动支持。无法区分的同名测点不能绑定。CPU 风扇接口在底座显示（`F2`）选择，机箱风扇在动态监测（`F3`）分配，硬盘仍在硬盘详情页指定 M.2 插槽。
+- 换源或测点消失时，程序保留绑定并提示，暂用当前组内自动匹配的读数。切回原来源且测点恢复后，原绑定会再次生效。
 
 ## 显示与启动
 
-- CPU 前三项为温度、封装功耗和总占用率，第四项手动选择转速或频率。独立采集优先使用当前各核心的最高时钟，缺少单核时钟时使用可用的整体时钟。第四栏不自动轮播。
-- GPU 为核心温度、功耗、负载和频率。独立采集优先选择数据完整且可识别的独显，DeepCool 模式沿用原厂服务选择。不同工具的传感器口径、采样时刻和取整方式可能不同。
+- CPU 前三项为温度、封装功耗和总占用率，第四项手动选择转速或频率。没有手动绑定频率时，独立采集优先使用当前各核心的最高时钟，缺少单核时钟时使用可用的整体时钟。第四栏不自动轮播。
+- GPU 为核心温度、功耗、负载和频率。PawnIO 和 HWiNFO 优先选择数据完整且可识别的独显，DeepCool 沿用原厂服务的选择，NVML 固定读取索引 0。不同工具的传感器口径、采样时刻和取整方式可能不同。
 - PSU 仅保留原有页面和手动选项，尚无电源遥测。窗口显示横线，底座对应栏位为 0。
 - 可切换 °C / °F 和熄屏。程序不会设置风扇转速、灯效或水泵，不控制其他屏幕。温度、功耗、风扇及显卡监控能否完整读取取决于具体硬件。
 - Windows 通知唤醒或检测到采样中断至少 5 秒时，程序会释放旧连接并重新采样。CPU 或 GPU 的单个功耗值超过 1500 W 时会丢弃该组读数，防止将异常值写入屏幕。等待有效数据期间可能短暂熄屏。界面在采样中断 5 秒时隐藏过期读数。超出四位显示范围的转速和主频按缺失处理，CPU 转速页可在主频缺失时继续使用。
@@ -244,6 +262,8 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 
 在 `ch270.exe` 所在目录打开 PowerShell。诊断已合入主程序，原来的 `ch270-check.exe` 命令改用 `ch270.exe --check`。下列命令均不写屏，诊断参数不会保存到设置。`| Out-Host` 让 PowerShell 等待图形程序的命令行输出。使用 `--report` 时在当前目录生成 ch270-report-进程号.txt，包含进程权限、硬件型号、所选设置、读数、报文和错误信息。使用 PawnIO 时，第一帧还会列出驱动版本、采集模块权限和原始传感器读数。分享前请检查内容。
 
+默认按已保存的设置诊断。指定 `--source` 时，本次忽略分组来源和测点绑定，便于核对单个来源。NVML 仅适用于 GPU，示例如下。
+
 ```powershell
 .\ch270.exe --preview
 .\ch270.exe --preview --software
@@ -252,6 +272,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 .\ch270.exe --check | Out-Host
 .\ch270.exe --check --source pawnio --mode cpu --samples 5 --report | Out-Host
 .\ch270.exe --check --source pawnio --mode gpu --samples 3 | Out-Host
+.\ch270.exe --check --source nvml --mode gpu | Out-Host
 .\ch270.exe --check --source hwinfo | Out-Host
 .\ch270.exe --check --source deepcool | Out-Host
 ```
@@ -281,7 +302,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 
 ## 反馈与许可
 
-欢迎在 [Issues](https://github.com/sttccc/CH270-Rust/issues/new/choose) 报告兼容性问题。请注明软件版本、主板型号、传感器来源、权限和异常栏位。发布照片或诊断信息前，请遮盖个人信息。
+欢迎在 [Issues](https://github.com/sttccc/CH270-Rust/issues/new/choose) 报告兼容性问题。请注明软件版本、主板型号、受影响硬件组的实际来源、权限、手动绑定和异常栏位。发布照片或诊断信息前，请遮盖个人信息。
 
 本项目由社区独立开发，与 DeepCool 无官方关联。CH270 Rust 自有代码使用 [MIT 许可证](LICENSE)，著作权归 sttccc 所有。第三方库与模块各自保留原许可，详见[第三方来源和许可清单](https://github.com/sttccc/CH270-Rust/blob/main/sensors/notices/Sources.txt)。Windows 发布包内也附有 `licenses` 目录。
 
@@ -289,26 +310,30 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 
 CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGITAL** case display (USB `3633:0016`). Inspect live temperatures in the 3D case while your physical display keeps showing the CPU or GPU page you chose. The app reads fan speeds without changing fan curves. [Download the previous public build, v0.5.4 for Windows x64](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.4/ch270.exe) or [watch its 19-second fan layout demo](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.4/CH270-v0.5.4.mp4).
 
-The **v0.5.5 local preview** groups the toolbar into [视图 (View)](docs/CH270-view.png), **机箱 (Case)** and [设置 (Settings)](docs/CH270-general.png). To change the data source, check permissions or manage startup, open **设置** with `Ctrl+,`. In v0.5.4, those controls are still in the base panel.
+In the **v0.5.6 local preview**, press `Ctrl+,` to open **设置 → 常规** and choose a global source. In [硬件来源 (Hardware sources)](docs/CH270-sources.png), each group can follow the global setting, use automatic selection or use a specific source. Automatic selection tries PawnIO, HWiNFO, DeepCool and then NVIDIA NVML (GPU index 0 only), skipping unsupported sources. Each group uses one source at a time. If a pinned source goes offline, that group reports the problem while the others continue.
+
+Press `F5` to open [测点管理 (Sensor readings)](docs/CH270-points.png). Choose a group, scroll through the pages and click a row to set an alias or assign a compatible reading. If a reading disappears, the app keeps the assignment and temporarily uses automatic matching within the group. For a standalone GPU check run `ch270.exe --check --source nvml --mode gpu`. Specifying `--source` ignores group overrides and bindings for that run.
+
+The [general settings](docs/CH270-general.png) show v0.5.6. The [view menu](docs/CH270-view.png) and 19-second demo show v0.5.5. In the public v0.5.4 release, source and startup controls are still in the base panel.
 
 Drag with the left mouse button to orbit, right-drag to pan and scroll to zoom. Click a component to inspect it or select **视图 → 拆解视图** for an exploded view. Click the display base or press **F2** to open [display settings](docs/CH270-settings.png). Press **Esc** or click outside the panel to return to the previous view or component. Changes take effect immediately in normal mode. Run `ch270.exe --preview` for a read-only session alongside an older installation. The case interior is illustrative. The included `docs/CH270.glb` is a static model.
 
-In v0.5.3, click the CPU or its temperature on the motherboard to inspect the [CPU package](docs/CH270-cpu.png). Each CCD uses one measured temperature. The I/O die stays untinted unless a separate hotspot or average reading is available. Drag to rotate, scroll to zoom or select **合上顶盖** to replace the lid. The board view labels the CPU, VRM, chipset and hottest memory reading. System temperature appears beside the board name. Screens marked **采样回放** use recorded readings for illustration.
+Click the CPU or its temperature on the motherboard to inspect the [CPU package](docs/CH270-cpu.png). Each CCD uses one measured temperature. The I/O die stays untinted unless a separate hotspot or average reading is available. Drag to rotate, scroll to zoom or select **合上顶盖** to replace the lid. The board view labels the CPU, VRM, chipset and hottest memory reading. System temperature appears beside the board name. Screens marked **采样回放** use recorded readings for illustration.
 
 Click the GPU or press `F4` to reveal an illustrative graphics card PCB. The die, memory, power connector and PCIe edge show live sensor readings when available. The four memory packages share one junction temperature. Select **查看整卡** to return to the cooler. The actual adapter name appears in the side panel.
 
-Under **硬盘**, use the arrow keys to pick a drive and assign M2_1 through M2_4 by hand. M2_4 is on the back of the motherboard model. **未绑定** clears the assignment. Assignments persist in normal mode only. PawnIO queries storage while viewing drives or a board with assigned drives. Anonymous or ambiguous readings cannot be assigned. Inspecting parts leaves the selected base page unchanged.
+Under **硬盘**, use the arrow keys to pick a drive and assign M2_1 through M2_4 by hand. M2_4 is on the back of the motherboard model. **未绑定** clears the assignment. Assignments persist in normal mode only. PawnIO queries storage while viewing drive details, drive sensor readings or a board with assigned drives. Anonymous or ambiguous readings cannot be assigned. Inspecting parts leaves the selected base page unchanged.
 
 Select **机箱 → 风扇布局** to [edit case fans](docs/CH270-fans.png). Add or remove individual fans, switch between three 120 mm or two 140 mm side positions and inspect each fan from either side. The open face points into the case in the normal mounting position. Reversing the blade pitch or flipping the mount reverses the indicated airflow. These settings affect only the model.
 
-Open **机箱 → 动态监测** (`F3`) to control fan animation and thermal colors. The CPU fan follows the selected motherboard header. GPU channels 1–3 drive the three modeled rotors individually from top to bottom. Sensor-driven blades stop if the reading is missing or zero. Only a reported zero signifies a stopped fan. Case fan positions start unassigned. A splitter can share one reading across several positions. Animation runs in slow motion while the numbers show measured RPM. The PSU fan spins by default as a visual effect without reporting RPM. Thermal colors use a shared visual scale. No physical fan controls are changed.
+Open **机箱 → 动态监测** (`F3`) to control fan animation and thermal colors. The CPU fan follows the selected motherboard header. GPU channels 1–3 drive the three modeled rotors individually from top to bottom. Sensor-driven blades stop if the reading is missing or zero. Case fan positions start unassigned. A splitter can share one reading across several positions. Animation runs in slow motion while the numbers show measured RPM. The PSU fan spins by default as a visual effect without reporting RPM. Thermal colors use a shared visual scale. No physical fan controls are changed.
 
 The app renders the case on a Direct3D 11 GPU. Click a component to move the camera closer and reveal live details. Press Esc or click empty space to return to your earlier view. You can interrupt a transition by dragging. The app follows the Windows animation setting. Run `ch270.exe --check-renderer` for a standalone hardware test, or `ch270.exe --preview --software` to compare the CPU fallback. Minimizing the window releases the scene while monitoring continues.
 
 1. Run the included Windows x64 app or extract the ZIP for the same executable plus documentation and the GLB model. Run `ch270.exe --check` for diagnostics, `--verify` to check the bundled collector or `--licenses` to export license notices and module sources.
 2. Install [PawnIO](https://pawnio.eu/) and run `ch270.exe` as administrator for CPU and motherboard readings. The app extracts its verified collector on demand. Alternatively, run HWiNFO64 with **Shared Memory Support** enabled. The DeepCool sensor service is optional.
 3. Exit other programs that write to the same case display. The Chinese UI defaults to CPU temperature, package power, usage and fan RPM. Select **频率** for clock speed or **转速** for RPM.
-4. **设置 → 安装选项** opens the sensor setup choices. With PawnIO installed, select **自动** or **PawnIO** under **数据来源**, enable **登录时自动启动** and approve elevation once. A per-user logon task starts the verified copy from Program Files at subsequent logins. Uncheck the option to remove the task. HWiNFO and DeepCool use regular startup.
-5. Closing the window minimizes it to the tray. Use **设置 → 退出程序** to exit. The app reconnects to sensors after wake and rejects implausible package power.
+4. **设置 → 常规 → 安装选项** opens the sensor setup choices. With PawnIO installed, select **自动** or **PawnIO** as the global source, enable **登录时自动启动** and approve elevation once. A per-user logon task starts the verified copy from Program Files at subsequent logins. Uncheck the option to remove the task. Non-GPU groups set to PawnIO or automatic selection can still require elevation when other groups use different sources.
+5. Closing the window minimizes it to the tray. Use **设置 → 常规 → 退出程序** to exit. The app reconnects to sensors after wake and rejects implausible package power.
 
 PSU telemetry is unavailable. Motherboard sensor coverage varies. Please report compatibility issues [here](https://github.com/sttccc/CH270-Rust/issues).

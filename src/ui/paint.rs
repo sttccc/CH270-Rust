@@ -8,6 +8,7 @@ mod fans;
 mod general;
 pub(super) mod inspector;
 mod navigation;
+mod sensors;
 const BACK: u32 = 0xffffff;
 const INK: u32 = 0x12292d;
 const SOFT: u32 = 0x50676c;
@@ -246,6 +247,7 @@ impl Canvas {
             self.sheet(PANEL);
             match a.panel {
                 Panel::General => self.general(a),
+                Panel::Sources | Panel::Points => self.sensor_sheet(a),
                 Panel::Base => self.base(a),
                 Panel::Fans => self.fan_layout(a),
                 Panel::Dynamics => self.dynamics(a),
@@ -738,7 +740,11 @@ impl Canvas {
         }
     }
     fn connection(a: &App) -> (String, u32) {
-        let source = a.status.active.unwrap_or(a.settings.source).label();
+        let source = a
+            .status
+            .active
+            .unwrap_or_else(|| a.settings.source_for(a.settings.display_group()))
+            .label();
         let warning = a.display_hint().0 == "warn";
         let output = match &a.status.output {
             _ if a.preview => "只读预览",
@@ -894,7 +900,12 @@ impl Canvas {
     fn dynamics(&self, a: &App) {
         let s = &a.settings;
         let snap = &a.status.snapshot;
-        let source = a.status.active.map_or("等待采样", Source::label);
+        let mut sources = a.status.snapshot.groups.iter().filter_map(|g| g.source);
+        let source = match sources.next() {
+            Some(first) if sources.any(|s| s != first) => "多来源",
+            Some(first) => first.label(),
+            None => "等待采样",
+        };
         self.chassis_tabs(source);
         for y in [282, 671] {
             self.block(500, y, 408, 1, 0, RULE);
@@ -1091,7 +1102,12 @@ impl Canvas {
         };
         match b.id {
             OPEN_VIEW | OPEN_CHASSIS | OPEN_GENERAL => self.nav_button(b, selected, pressed),
-            MONITOR | EDIT_LAYOUT => self.tab_button(b, selected, pressed),
+            MONITOR | EDIT_LAYOUT | GENERAL_TAB..=POINTS_TAB => {
+                self.tab_button(b, selected, pressed)
+            }
+            GROUP_FIRST..=GROUP_LAST | POINT_FIRST..=POINT_LAST => {
+                self.sensor_row(b, app, fill, text, selected)
+            }
             LABELS | EXPLODE => self.view_toggle(b, selected, pressed),
             OPEN_BASE => {
                 self.text(
