@@ -8,10 +8,12 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 ![CH270 DIGITAL 的 3D 整机界面](docs/images/CH270-studio.png)
 
+**v0.5.9 同版本更新**　显卡风扇直接显示各路转速，点扇体或读数都会留在整卡视图。已下载初版的用户可重新下载 ZIP 和校验文件。启用 PawnIO 登录启动的用户请先看[同版本升级说明](#登录启动)。
+
 ### v0.5.9 新功能
 
 - **先看整卡，再看 PCB。** 点显卡外壳或按 `F4`，查看[三路风扇转速和整卡功耗](#显卡整卡与-pcb)。点「拆开查看 PCB」检查核心与显存，按 `Esc` 逐层返回。
-- **点一把风扇看详情。** 悬停预览转速，单击查看[转速来源和风扇信息](#单扇详情)。机箱风扇还能查看气流方向、绑定接口和调整安装方式。
+- **查看风扇详情。** 悬停预览转速，单击机箱、CPU 或电源风扇查看[转速来源和风扇信息](#单扇详情)。机箱风扇还能查看气流方向、绑定接口和调整安装方式。
 - **给硬件起名。** 按 `F6` 打开[硬件名称管理](#硬件名称管理)，为硬盘、风扇和核心硬件设置便于识别的名称。
 - **放大查看结构。** 滚轮放大整机时分两步增加模型细节。打开[视图 → 画质](docs/images/CH270-view.png)可切换低功耗、均衡和精细三档。默认使用均衡档。
 
@@ -35,7 +37,7 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 | 设置 → 常规 → [硬件名称管理](#硬件名称管理) | 给部件、风扇和硬盘改名，恢复默认名称（v0.5.7 起） | `F6` |
 | [点击数显底座](docs/images/CH270-settings.png) | 预览四项读数，切换数显开关、显示模式、温度单位、第四栏和 CPU 风扇接口 | `F2` |
 | 点击硬件或标注 | 显卡先显示整卡风扇面，点「拆开查看 PCB」进入电路板 | `F4` 依次查看 |
-| 点击风扇 | 查看单扇详情，切换正反面或调整机箱风扇配置 | `←` / `→` 切换，`Esc` 返回 |
+| 点击机箱、CPU 或电源风扇 | 查看单扇详情，切换正反面或调整机箱风扇配置 | `←` / `→` 切换，`Esc` 返回 |
 
 面板打开时可直接点顶栏切换。在「设置」或「动态监测」中也能点数显底座。点“完成”、× 或面板外空白处返回原来的部件和视角。在「硬件名称管理」中按 `Esc` 先返回「常规」，再按一次关闭面板。
 
@@ -78,13 +80,13 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 ### 单扇详情
 
-将鼠标停在风扇上约 0.3 秒即可看到名称和转速。单击进入详情，拖动旋转，滚轮缩放，点下方按钮切换两面。点 **上一把**、**下一把** 或按左右方向键切换。由机箱进入时跳过未安装的位置，由整卡进入时只切换三把显卡风扇。点 **返回** 或按 `Esc` 回到进入时的视角。
+在整机视图中，将鼠标停在风扇上约 0.3 秒即可看到名称和转速。单击机箱、CPU 或电源风扇进入详情，拖动旋转，滚轮缩放，点下方按钮切换两面。点 **上一把**、**下一把** 或按左右方向键切换。切换时跳过显卡风扇和未安装的位置。点 **返回** 或按 `Esc` 回到进入时的视角。
 
 ![单扇的安装位置、气流方向、转速接口和配置入口](docs/images/CH270-fan-detail.png)
 
 - **机箱风扇** 显示安装位置、尺寸、正反叶、安装朝向和进排风。用「绑定接口」选择转速来源，用「风扇配置」打开当前位置的布局设置。共用一个接口的位置显示同一转速。还不确定接线时可先留作未绑定。
 - **CPU 风扇** 显示处理器温度、功耗和占用率。风扇接口与数显底座的 CPU 转速栏共用。单纯查看不会切换底座显示模式。
-- **显卡风扇** 显示 GPU 温度、功耗、占用率以及另外两路转速。**电源风扇** 只作转动示意。硬件自带风扇的尺寸来自参考模型。所有绑定只用于读取和显示，不调节实际转速。
+- **电源风扇** 只作转动示意。硬件自带风扇的尺寸来自参考模型。所有绑定只用于读取和显示，不调节实际转速。
 
 ### CPU 开盖与主板温度
 
@@ -99,11 +101,11 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 ### 显卡整卡与 PCB
 
-点显卡外壳、GPU 标注或详情中的 GPU 标签，或在整机视图按 `F4`。镜头会转到横放的整卡风扇面。上方标注各通道的转速，下方显示整卡功耗。模型沿用机箱中的原编号，横放后从左到右是 3、2、1，转动时连线跟随扇心。编号对应软件转速通道，实际接线由显卡厂商决定。
+在整机视图点显卡外壳、显卡风扇、GPU 标注或按 `F4`，也可以在硬件详情里选 GPU 标签。镜头会转到横放的整卡风扇面。上方标注各通道的转速，下方显示整卡功耗。模型沿用机箱中的原编号，横放后从左到右是 3、2、1，转动时连线跟随扇心。编号对应软件转速通道，实际接线由显卡厂商决定。
 
-![整卡风扇面和功耗，示例中 NVML 上报三路停转](docs/images/CH270-card.png)
+![整卡风扇面、三路独立转速和功耗，示例中 NVML 上报三路停转](docs/images/CH270-card.png)
 
-点风扇或对应的转速卡片可查看单扇。选 **拆开查看 PCB** 可移开散热器，查看电路板。拖动旋转，滚轮缩放。选 **查看整卡** 或按 `Esc` 会恢复拆开前的整卡视角。再按 `Esc` 返回机箱。
+显卡风扇只显示各自的转速。点击扇体、转速标注或侧栏读数都会留在整卡视图。选 **拆开查看 PCB** 可移开散热器，查看电路板。拖动旋转，滚轮缩放。选 **查看整卡** 或按 `Esc` 会恢复拆开前的整卡视角。再按 `Esc` 返回机箱。
 
 - `0 RPM` 表示该通道报告停转，横线表示没有读数。不同采集来源提供的通道数可能不同。NVIDIA 用户可在 **设置 → 硬件来源** 将 GPU 设为 **NVML**，其他硬件组可以继续使用原来的来源。
 
@@ -276,6 +278,8 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 
 ## 登录启动
 
+**已用旧版 v0.5.9 启用 PawnIO 登录启动时**，登录任务仍会运行原来的受保护副本。先从托盘退出旧版，在任务计划程序中查看当前用户的 `CH270-Rust-<用户 SID>` 任务。确认操作指向下文所列的 `0.5.9` 目录后，备份该目录中的 `ch270.exe`，用校验通过的新版同名文件替换它。保留原任务和 `--tray` 参数，运行该任务即可。若使用普通登录启动，维持原程序路径即可。
+
 1. 已安装 PawnIO 的用户在 **设置 → 常规** 选择全局“自动”或“PawnIO”，勾选“登录时自动启动”，阅读提示后确认 Windows 管理员授权。升级旧版时，请在新版本中勾选一次，让启动项指向新版本。
 2. 确认已启用管理员登录任务后，下次登录约 5 秒后程序会自动在托盘启动。若开机时主板驱动未就绪，采集模块会重试。原厂程序也在自启动时，请在原厂关闭桌面程序自启动以免争用底座。
 3. 取消勾选可移除本程序的登录任务。安装了 PawnIO 时，只要 GPU 以外的任一组使用“自动”或“PawnIO”，登录启动就需要管理员授权。仅给 GPU 指定 NVML 不影响其他组的权限需求。
@@ -379,9 +383,11 @@ CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGI
 
 **Latest stable release**　[Download v0.5.9 for Windows x64](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.9/CH270-Rust-v0.5.9-Windows-x64.zip) · [SHA-256](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.9/CH270-Rust-v0.5.9-Windows-x64.zip.sha256) · [19-second demo](docs/images/CH270-tour.webp)
 
+The updated v0.5.9 ZIP keeps GPU fan speeds visible on the card. Download the matching checksum again. If the original v0.5.9 already starts via a PawnIO logon task, exit it from the tray, back up and replace the protected `ch270.exe` referenced by that task, then run the task again.
+
 ### Hardware inspection in v0.5.9
 
-Hover over a fan to see its speed, then click to inspect both faces. Case fans show position, size, airflow and header assignment. A dash means no reading. Zero means the sensor reported a stopped fan. The power supply fan is illustrative.
+Hover over a fan in the case to see its speed. Click a case, CPU or power supply fan to inspect both faces. Use the arrow keys to cycle through these fans and `Esc` to return. Case fans show position, size, airflow and header assignment. A dash means no reading. Zero means the sensor reported a stopped fan. The power supply fan is illustrative.
 
 Click a component to inspect the CPU package, graphics card PCB, motherboard connectors or memory. The fan editor shows both sides of each fan, including the mounting holes. Zooming in on the whole case adds exterior details first, then the full assembly. The included GLB contains the full default assembly. Component geometry and placement are approximate.
 
@@ -417,7 +423,7 @@ Drag with the left mouse button to orbit, right-drag to pan and scroll to zoom. 
 
 Click the CPU or its temperature on the motherboard to inspect the [CPU package](docs/images/CH270-cpu.png). Each CCD uses one measured temperature. The I/O die stays untinted unless a separate hotspot or average reading is available. Drag to rotate, scroll to zoom or select **合上顶盖** to replace the lid. The board view labels the CPU, VRM, chipset and hottest memory reading. System temperature appears beside the board name. Screens marked **采样回放** use recorded readings for illustration.
 
-Click the GPU housing or press `F4` in the case view to see the fan side of the entire card, with up to three independent RPM readings and total board power. Click a fan or its RPM label for details. Use the arrow keys to cycle through fans and `Esc` to return. Select **拆开查看 PCB** to expose the circuit board. The die, memory, power connector and PCIe edge show live sensor readings when available. The four memory packages share one junction temperature. Select **查看整卡** to return to the cooler. The actual adapter name appears in the side panel.
+Click the GPU housing or one of its fans, or press `F4` in the case view to see the fan side of the entire card, with up to three independent RPM readings and total board power. Each GPU fan has a read-only speed label. Clicking a fan or its reading keeps the card in view. Select **拆开查看 PCB** to expose the circuit board. The die, memory, power connector and PCIe edge show live sensor readings when available. The four memory packages share one junction temperature. Select **查看整卡** to return to the cooler. The actual adapter name appears in the side panel.
 
 Under **硬盘**, use the arrow keys to pick a drive and assign M2_1 through M2_4 by hand. M2_4 is on the back of the motherboard model. **未绑定** clears the assignment. Assignments persist in normal mode only. PawnIO queries storage while viewing drive details, drive names, drive sensor readings or a board with assigned drives. Anonymous or ambiguous readings cannot be assigned. Inspecting parts leaves the selected base page unchanged.
 

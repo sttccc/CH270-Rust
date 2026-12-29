@@ -425,7 +425,14 @@ impl View {
             }
             return false;
         }
-        if let Some(drive) = self.fan_at(x, y) {
+        // Do not let a click on a GPU rotor toggle the card closed. Drags
+        // still follow the normal orbit/pan path above.
+        if self.on_card_rotor(x, y) {
+            return false;
+        }
+        if let Some(drive) = self.case_fan_at(x, y)
+            && !matches!(drive, Drive::Gpu(_))
+        {
             self.inspect_fan(drive);
             return false;
         }

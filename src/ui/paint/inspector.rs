@@ -19,7 +19,6 @@ pub(in crate::ui) enum Action {
     ToggleGpu,
     ToggleLid,
     FlipBoard,
-    InspectFan(Drive),
     FanPrevious,
     FanNext,
     FanFlip,
@@ -120,9 +119,9 @@ pub(in crate::ui) fn hit(a: &App, x: i32, y: i32) -> Option<Action> {
     if part == Part::Gpu
         && !a.view.pcb()
         && !a.view.animating()
-        && let Some(action) = fan_info::gpu_hit(a.view.gpu_pins(), x, y + twin::TOP)
+        && fan_info::gpu_readout_at(a.view.gpu_pins(), x, y + twin::TOP)
     {
-        return Some(action);
+        return Some(Action::Body);
     }
     if part == Part::Board
         && !a.view.animating()
@@ -559,19 +558,14 @@ impl Canvas {
             456,
             [("视频引擎", pct(d.video_load)), ("总线", pct(d.bus_load))],
         );
-        self.title(
-            498,
-            "显卡风扇",
-            if a.view.pcb() {
-                "按传感器通道排列"
-            } else {
-                "点击查看单扇详情"
-            },
-        );
+        self.title(498, "显卡风扇转速", "按传感器通道排列");
+        self.block(X, 534, W, 68, 8, FILL);
         for (i, n) in d.rpm.into_iter().enumerate() {
             let n = snap.gpu.and(n);
             let x = X + 106 * i as i32;
-            self.block(x, 534, 98, 68, 8, if a.view.pcb() { FILL } else { TINT });
+            if i > 0 {
+                self.block(x - 4, 546, 1, 44, 0, RULE);
+            }
             self.fan_icon(
                 x + 20,
                 553,
@@ -888,6 +882,9 @@ mod tests {
         assert_eq!(hit_at(Part::Storage, 1, 894, 206), Some(Action::Body));
         for p in [Part::Board, Part::Storage] {
             assert_eq!(hit_at(p, 0, 842, 645), Some(Action::FlipBoard));
+        }
+        for x in [654, 760, 866] {
+            assert_eq!(hit_at(Part::Gpu, 2, x, 560), Some(Action::Body));
         }
         assert_eq!(hit_at(Part::Gpu, 2, 842, 645), Some(Action::ToggleGpu));
         assert_eq!(hit_at(Part::Cpu, 2, 842, 645), Some(Action::ToggleLid));

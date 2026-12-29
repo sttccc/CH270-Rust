@@ -818,7 +818,7 @@ impl Canvas {
             Part::Cpu if a.view.delidded() => {
                 "拖动旋转裸片    /    滚轮缩放    /    横线表示暂无读数".into()
             }
-            Part::Gpu => "拖动旋转整卡    /    单击风扇查看详情".into(),
+            Part::Gpu => "拖动旋转整卡    /    滚轮缩放    /    横线表示暂无读数".into(),
             Part::Cpu | Part::CpuLid | Part::CpuPackage | Part::GpuPcb => {
                 let m = if p.selection() == Part::Cpu {
                     snap.cpu

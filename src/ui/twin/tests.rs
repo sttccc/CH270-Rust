@@ -272,35 +272,69 @@ fn inspecting_a_card_opens_the_fans_before_the_pcb_and_restores_both_cameras() {
 }
 
 #[test]
-fn individual_gpu_fans_keep_their_channel_and_parent_view() {
+fn gpu_rotors_stay_on_the_card_and_can_be_dragged() {
     let mut view = View::default();
     view.align(Angle::Left);
     let home = view.camera;
     view.inspect(Part::Gpu, 0, 0);
     let card = view.camera;
-    view.draw(480, 316, None, None, |_| {});
+    for (width, height) in [(480, 316), (1200, 790)] {
+        view.draw(width, height, None, None, |_| {});
+        for pin in &view.gpu_pins()[..3] {
+            let (x, y) = pin.unwrap();
+            assert!(view.on_card_rotor(x, y));
+            assert_eq!(view.hover(Some((x, y))), None);
+            view.down(x, y, false);
+            assert!(!view.up(x, y));
+            assert_eq!(view.active_fan, None);
+            assert_eq!(view.selected, Part::Gpu);
+            assert_eq!(view.camera, card);
+        }
+    }
     let (x, y) = view.gpu_pins()[1].unwrap();
     view.down(x, y, false);
-    assert!(!view.up(x, y));
-    assert_eq!(view.active_fan, Some(Drive::Gpu(1)));
+    assert!(!view.up(x + 24, y + 32));
+    assert_ne!(view.camera, card);
+    assert_eq!(view.selected, Part::Gpu);
+    assert!(view.dismiss());
+    assert_eq!(view.camera, home);
+}
+
+#[test]
+fn cycling_through_installed_fans_skips_gpu_channels() {
+    let mut view = View::default();
+    view.inspect_fan(Drive::Cpu);
+    for (delta, expected) in [
+        (1, Drive::Psu),
+        (1, Drive::Header(FanSlot::TopLeft as usize)),
+        (-1, Drive::Psu),
+        (-1, Drive::Cpu),
+        (-1, Drive::Header(FanSlot::Bottom as usize)),
+    ] {
+        view.cycle_fan(delta);
+        assert_eq!(view.active_fan, Some(expected));
+        view.draw(480, 316, None, None, |_| {});
+        assert_eq!(view.cache.borrow().sample, Some(expected));
+    }
+}
+
+#[test]
+fn gpu_card_only_animates_channels_reporting_nonzero_rpm() {
+    let mut view = View::default();
+    view.inspect(Part::Gpu, 0, 0);
     let settings = Settings::default();
     let mut snap = fixture();
     snap.gpu_detail.rpm = [Some(1111), Some(0), None];
     view.enable_motion(true);
-    for i in [1, 2, 0, 1] {
-        view.finish_motion();
-        view.synchronize(&settings, &snap, true);
-        view.draw(480, 316, None, None, |_| {});
-        assert_eq!(view.cache.borrow().sample, Some(Drive::Gpu(i)));
-        assert_eq!(view.spinning(), i == 0);
-        view.cycle_fan(1);
-    }
-    view.enable_motion(false);
-    assert!(view.dismiss());
-    assert_eq!(view.camera, card);
-    assert_eq!(view.selected, Part::Gpu);
-    assert!(view.dismiss());
-    assert_eq!(view.camera, home);
+    view.synchronize(&settings, &snap, true);
+    view.advance(Instant::now() + std::time::Duration::from_millis(30));
+    assert!(view.fan_phase(Drive::Gpu(0)) > 0.);
+    assert_eq!(view.fan_phase(Drive::Gpu(1)), 0.);
+    assert_eq!(view.fan_phase(Drive::Gpu(2)), 0.);
+    assert_eq!(view.fan_phase(Drive::Psu), 0.);
+    snap.gpu_detail.rpm[0] = None;
+    view.synchronize(&settings, &snap, true);
+    assert!(!view.spinning());
 }
 
 #[test]

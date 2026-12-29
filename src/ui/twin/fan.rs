@@ -20,12 +20,18 @@ impl View {
         self.cache.borrow().image.gpu_pins
     }
 
-    pub fn fan_at(&self, x: i32, y: i32) -> Option<Drive> {
-        if self.active_fan.is_some()
-            || self.sheet_open
-            || self.animating()
-            || (self.details() && self.camera.card != 1.)
-        {
+    // A rotor on the isolated card is a drag surface. In the case it belongs
+    // to the GPU, with a speed readout on hover like the other fans.
+    pub fn on_card_rotor(&self, x: i32, y: i32) -> bool {
+        self.camera.card == 1.
+            && matches!(
+                self.cache.borrow().image.fan_at(x, y, false),
+                Some(Drive::Gpu(_))
+            )
+    }
+
+    pub(super) fn case_fan_at(&self, x: i32, y: i32) -> Option<Drive> {
+        if self.sheet_open || self.animating() || self.details() {
             return None;
         }
         self.cache
@@ -77,12 +83,11 @@ impl View {
         )
     }
 
-    pub fn inspect_fan(&mut self, drive: Drive) {
-        if drive.slot().is_some_and(|s| !self.layout.installed(s))
-            || matches!(drive, Drive::Header(_) if drive.slot().is_none())
-            || matches!(drive, Drive::Gpu(3..))
-        {
-            return;
+    pub(super) fn inspect_fan(&mut self, drive: Drive) {
+        match drive {
+            Drive::Gpu(_) => return,
+            Drive::Header(_) if !drive.slot().is_some_and(|s| self.layout.installed(s)) => return,
+            _ => {}
         }
         let switching = self.active_fan.is_some();
         if !switching {
@@ -111,21 +116,12 @@ impl View {
         let Some(current) = self.active_fan else {
             return;
         };
-        let gpu_only = self.fan_parent.is_some_and(|(c, _)| c.card == 1.);
-        let mut drives = vec![];
-        if !gpu_only {
-            drives.extend(
-                FanSlot::ORDER
-                    .into_iter()
-                    .filter(|&s| self.layout.installed(s))
-                    .map(|s| Drive::Header(s as usize)),
-            );
-            drives.push(Drive::Cpu);
-        }
-        drives.extend((0..3).map(Drive::Gpu));
-        if !gpu_only {
-            drives.push(Drive::Psu);
-        }
+        let drives: Vec<_> = FanSlot::ORDER
+            .into_iter()
+            .filter(|&s| self.layout.installed(s))
+            .map(|s| Drive::Header(s as usize))
+            .chain([Drive::Cpu, Drive::Psu])
+            .collect();
         if let Some(i) = drives.iter().position(|&d| d == current) {
             self.inspect_fan(drives[(i as i32 + delta).rem_euclid(drives.len() as i32) as usize]);
         }
@@ -178,7 +174,7 @@ impl View {
     pub fn hover(&mut self, cursor: Option<(i32, i32)>) -> Option<bool> {
         let over = cursor.is_some_and(|(x, y)| self.pick(x, y) == Part::Display);
         let base_changed = std::mem::replace(&mut self.over_base, over) != over;
-        let fan = cursor.and_then(|(x, y)| self.fan_at(x, y));
+        let fan = cursor.and_then(|(x, y)| self.case_fan_at(x, y));
         let entering = fan.is_some();
         let changed =
             if self.hover.cursor.is_some() != entering || (entering && self.hover_fan != fan) {

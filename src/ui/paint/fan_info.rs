@@ -68,14 +68,14 @@ fn gpu_cards(pins: Pins) -> [Option<Area>; 3] {
     cards
 }
 
-pub(super) fn gpu_hit(pins: Pins, x: i32, y: i32) -> Option<Action> {
-    for (i, area) in gpu_cards(pins).into_iter().enumerate() {
-        if area.is_some_and(|r| inside(r, x, y)) || inside((X + 106 * i as i32, 534, 98, 68), x, y)
-        {
-            return Some(Action::InspectFan(Drive::Gpu(i)));
-        }
-    }
-    inside(POWER, x, y).then_some(Action::Body)
+// Absorb clicks on the readouts so they cannot hit the background and
+// dismiss the card. The sidebar is already covered by the inspector.
+pub(super) fn gpu_readout_at(pins: Pins, x: i32, y: i32) -> bool {
+    inside(POWER, x, y)
+        || gpu_cards(pins)
+            .into_iter()
+            .flatten()
+            .any(|r| inside(r, x, y))
 }
 
 fn header(settings: &Settings, drive: Drive) -> Option<&str> {
@@ -169,28 +169,27 @@ impl Canvas {
             self.block(x - 1, y - 1, w + 2, h + 2, 10, 0xc9dfdd);
             self.block(x, y, w, h, 9, BACK);
             self.fan_icon(
-                x + 23,
+                x + w / 2 - 27,
                 y + 20,
                 10,
                 a.view.fan_phase(Drive::Gpu(i)),
                 if value.is_some() { TEAL } else { DIM },
             );
             self.text(
-                (x + 40, y + 6, 80, 28),
+                (x + w / 2 - 10, y + 6, 80, 28),
                 &format!("风扇 {}", i + 1),
                 14,
                 true,
                 SOFT,
                 DT_LEFT,
             );
-            self.text((x + w - 32, y + 6, 22, 26), "›", 19, false, TEAL, DT_CENTER);
             self.text(
                 (x + 12, y + 30, w - 24, 34),
                 &rpm(value),
                 20,
                 true,
                 if value.is_some() { INK } else { DIM },
-                DT_LEFT,
+                DT_CENTER,
             );
         }
         if cards.iter().all(Option::is_none) {
@@ -279,7 +278,7 @@ impl Canvas {
             None => match drive {
                 Drive::Cpu => format!("接口  {}", s.fan),
                 Drive::Psu => "无转速测点".to_string(),
-                _ => "点击查看风扇详情".to_string(),
+                _ => String::new(),
             },
         };
         let w = HOVER_WIDTH;
@@ -294,8 +293,9 @@ impl Canvas {
         } else {
             y + 18
         } + twin::TOP;
-        self.block(l - 1, t - 1, w + 2, 84, 10, 0xb5d6d3);
-        self.block(l, t, w, 82, 9, BACK);
+        let h = if caption.is_empty() { 58 } else { 82 };
+        self.block(l - 1, t - 1, w + 2, h + 2, 10, 0xb5d6d3);
+        self.block(l, t, w, h, 9, BACK);
         self.block(l + 12, t + 13, 7, 7, 4, ACCENT);
         self.name_text(
             (l + 26, t + 4, w - 33, 24),
@@ -313,14 +313,16 @@ impl Canvas {
             TEAL,
             DT_LEFT,
         );
-        self.text(
-            (l + 11, t + 52, w - 22, 24),
-            &caption,
-            12,
-            false,
-            SOFT,
-            DT_LEFT,
-        );
+        if !caption.is_empty() {
+            self.text(
+                (l + 11, t + 52, w - 22, 24),
+                &caption,
+                12,
+                false,
+                SOFT,
+                DT_LEFT,
+            );
+        }
     }
 
     pub(super) fn fan_detail(&self, a: &App, drive: Drive) {
@@ -329,7 +331,7 @@ impl Canvas {
         let slot = drive.slot();
         let key = match drive {
             Drive::Cpu => "CPU 散热器",
-            Drive::Gpu(_) => "GPU 散热器",
+            Drive::Gpu(_) => return,
             Drive::Psu => "电源",
             Drive::Header(_) => "机箱",
         };
@@ -440,9 +442,8 @@ impl Canvas {
             DT_CENTER,
         );
         self.block(X, 444, W, 1, 0, RULE);
-        match drive {
-            Drive::Header(_) => {
-                let loc = slot.expect("model fan slot");
+        match slot {
+            Some(loc) => {
                 let spec = s.dynamics.fans.positions[loc as usize];
                 self.title(304, "安装规格", loc.name());
                 self.item(
@@ -465,7 +466,7 @@ impl Canvas {
                     },
                 );
             }
-            Drive::Cpu => {
+            None if drive == Drive::Cpu => {
                 self.title(304, "CPU 监测", "处理器");
                 self.item(337, "封装温度", &temp(s, snap.cpu.map(|m| m.temp_c)));
                 self.item(368, "封装功耗", &watts(snap.cpu, snap.cpu_detail.package_w));
@@ -477,35 +478,7 @@ impl Canvas {
                         .map_or_else(|| "—".to_owned(), |m| format!("{}%", m.usage)),
                 );
             }
-            Drive::Gpu(i) => {
-                self.title(304, "显卡监测", &format!("风扇通道 {}", i + 1));
-                self.item(337, "GPU 温度", &temp(s, snap.gpu.map(|m| m.temp_c)));
-                self.item(368, "整卡功耗", &watts(snap.gpu, snap.gpu_detail.package_w));
-                self.item(
-                    399,
-                    "占用率",
-                    &snap
-                        .gpu
-                        .map_or_else(|| "—".to_owned(), |m| format!("{}%", m.usage)),
-                );
-                self.title(457, "其余风扇", source(snap.group(Hardware::Gpu)));
-                for (row, j) in (0..3).filter(|&j| j != i).enumerate() {
-                    self.item(
-                        494 + row as i32 * 34,
-                        &format!("显卡风扇 {}", j + 1),
-                        &rpm(reading(s, snap, Drive::Gpu(j))),
-                    );
-                }
-                self.text(
-                    (X, 570, W, 30),
-                    "各通道独立显示，横线表示没有读数。",
-                    13,
-                    false,
-                    SOFT,
-                    DT_LEFT,
-                );
-            }
-            Drive::Psu => {
+            None => {
                 self.title(304, "电源信息", "参考模型");
                 self.item(337, "规格", "ATX");
                 self.item(368, "风扇尺寸", "120 mm");
@@ -693,7 +666,7 @@ mod tests {
 
     #[test]
     fn fan_hits_are_limited_to_the_actions_visible_for_each_drive() {
-        for drive in [Drive::Cpu, Drive::Header(5), Drive::Psu, Drive::Gpu(1)] {
+        for drive in [Drive::Cpu, Drive::Header(5), Drive::Psu] {
             let button = |x, y| hit(drive, false, x, y);
             let editable = matches!(drive, Drive::Header(_) | Drive::Cpu);
             assert_eq!(
@@ -733,28 +706,18 @@ mod tests {
     #[test]
     fn gpu_fan_cards_follow_projection_without_renumbering_missing_channels() {
         let mut pins = [Some((466, 310)), Some((299, 310)), Some((132, 310)), None];
-        for (x, i) in [(125, 2), (295, 1), (465, 0)] {
-            assert_eq!(
-                gpu_hit(pins, x, 162),
-                Some(Action::InspectFan(Drive::Gpu(i)))
-            );
-            assert_eq!(
-                gpu_hit(pins, 650 + 106 * i as i32, 547),
-                Some(Action::InspectFan(Drive::Gpu(i)))
-            );
+        let centers = |pins| gpu_cards(pins).map(|area| area.map(|(x, _, w, _)| x + w / 2));
+        assert_eq!(centers(pins), [Some(465), Some(295), Some(125)]);
+        for x in [125, 295, 465] {
+            assert!(gpu_readout_at(pins, x, 162));
         }
         pins[1] = None;
-        assert_eq!(
-            gpu_hit(pins, 210, 162),
-            Some(Action::InspectFan(Drive::Gpu(2)))
-        );
+        assert_eq!(centers(pins), [Some(380), None, Some(210)]);
         pins.swap(0, 2);
-        assert_eq!(
-            gpu_hit(pins, 210, 162),
-            Some(Action::InspectFan(Drive::Gpu(0)))
-        );
-        assert_eq!(gpu_hit([None; 4], 295, 162), None);
-        assert_eq!(gpu_hit(pins, 300, 590), Some(Action::Body));
+        assert_eq!(centers(pins), [Some(210), None, Some(380)]);
+        assert!(!gpu_readout_at([None; 4], 295, 162));
+        assert!(gpu_readout_at(pins, 300, 590));
+        assert!(!gpu_readout_at(pins, 299, 378));
     }
 
     #[test]

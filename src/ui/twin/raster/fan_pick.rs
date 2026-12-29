@@ -273,6 +273,30 @@ mod tests {
     }
 
     #[test]
+    fn case_gpu_rotors_open_the_card_and_keep_their_own_hover_channel() {
+        let mut v = View::default();
+        v.camera.yaw = 1.15;
+        v.camera.pitch = 0.05;
+        v.toggle_explode();
+        let case = v.camera;
+        for (i, center) in graphics::FAN_CENTERS.into_iter().enumerate() {
+            v.draw(960, 632, None, None, |_| {});
+            let p = Projection::new(v.camera, 960, 632);
+            let pos = p.point(center + p.offset(Part::Gpu) + X * 8.);
+            let (x, y) = (pos.0.round() as i32, pos.1.round() as i32);
+            v.hover(Some((x, y)));
+            assert_eq!(v.hover_fan, Some(Drive::Gpu(i)));
+            v.down(x, y, false);
+            assert!(!v.up(x, y));
+            assert_eq!(v.active_fan, None);
+            assert_eq!(v.selected, Part::Gpu);
+            assert_eq!(v.camera.card, 1.);
+            assert!(v.dismiss());
+            assert_eq!(v.camera, case);
+        }
+    }
+
+    #[test]
     fn graphics_uses_sensor_order_and_preserves_the_shroud_and_backplate() {
         let mut v = View::default();
         v.inspect(Part::Gpu, 0, 0);

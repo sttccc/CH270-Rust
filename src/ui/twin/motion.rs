@@ -559,7 +559,6 @@ mod tests {
         let card = v.camera;
         assert_ne!(card, View::card_pose());
         v.inspect_fan(mesh::Drive::Gpu(2));
-        v.inspect(Part::Gpu, 0, 0);
         assert!(v.active_fan.is_none());
         assert_eq!(v.selected, Part::Gpu);
         assert_eq!(v.camera, card);

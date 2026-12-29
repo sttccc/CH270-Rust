@@ -1245,7 +1245,6 @@ fn inspect_action(hwnd: HWND, action: Action) {
             a.view.inspect(part, 0, 0);
             a.follow_disk();
         }
-        Action::InspectFan(drive) => a.view.inspect_fan(drive),
         Action::FanPrevious => a.view.cycle_fan(-1),
         Action::FanNext => a.view.cycle_fan(1),
         Action::FanFlip => a.view.flip_fan(),
@@ -1395,7 +1394,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         } else {
                             IDC_HAND
                         }
-                    } else if a.view.pick(x, y) == twin::Part::Empty {
+                    } else if a.view.pick(x, y) == twin::Part::Empty || a.view.on_card_rotor(x, y) {
                         IDC_SIZEALL
                     } else {
                         IDC_HAND
