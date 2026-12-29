@@ -7,6 +7,7 @@ use twin::Part;
 mod fans;
 mod general;
 pub(super) mod inspector;
+mod names;
 mod navigation;
 mod sensors;
 const BACK: u32 = 0xffffff;
@@ -60,6 +61,7 @@ impl Surface {
                     dc: mem,
                     dpi,
                     fonts: Default::default(),
+                    hints: Default::default(),
                 },
                 bitmap,
                 old,
@@ -98,6 +100,7 @@ impl Drop for Surface {
 struct Canvas {
     dc: HDC,
     dpi: u32,
+    hints: RefCell<Vec<(RECT, String)>>,
     fonts: RefCell<std::collections::HashMap<(i32, bool, bool), HFONT>>,
 }
 
@@ -278,7 +281,11 @@ impl Canvas {
         if a.panel.sheet() {
             self.text(
                 (0, HEIGHT - 51, PANEL.left, 51),
-                "点击空白处或按 Esc 返回原视角",
+                if a.panel == Panel::Names {
+                    "按 Esc 返回常规设置    ·    点击空白处返回原视角"
+                } else {
+                    "点击空白处或按 Esc 返回原视角"
+                },
                 13,
                 false,
                 SOFT,
@@ -287,6 +294,7 @@ impl Canvas {
             self.sheet(PANEL);
             match a.panel {
                 Panel::General => self.general(a),
+                Panel::Names => self.name_sheet(a),
                 Panel::Sources | Panel::Points => self.sensor_sheet(a),
                 Panel::Base => self.base(a),
                 Panel::Fans => self.fan_layout(a),
@@ -346,9 +354,9 @@ impl Canvas {
     }
     fn board_labels(&self, a: &App, image: &twin::Image) {
         self.block(36, 80, 518, 28, 6, BACK);
-        self.text(
+        self.name_text(
             (46, 80, 306, 28),
-            "模型  ·  MPG B850M EDGE TI MAX WIFI",
+            "参考模型  ·  MPG B850M EDGE TI MAX WIFI",
             14,
             true,
             TEAL,
@@ -392,7 +400,7 @@ impl Canvas {
             }
             self.block(x - 20, y - 11, 40, 22, 5, fill);
             self.text((x - 20, y - 11, 40, 22), text, 12, true, BACK, DT_CENTER);
-            if key.is_some() {
+            if let Some(disk) = key {
                 let caption = if let Some(i) = index {
                     let temp = a.status.snapshot.disks[i].temp_c;
                     temp.map_or_else(
@@ -402,6 +410,20 @@ impl Canvas {
                 } else {
                     "未检测".to_owned()
                 };
+                if let Some(name) = a.settings.names.get(&NameKey::Disk(disk.clone())) {
+                    // Three adjacent M.2 pins have only 53 logical pixels each.
+                    self.block(x - 25, y + 17, 50, 40, 5, TINT);
+                    self.name_text((x - 23, y + 17, 46, 20), name, 13, true, INK, DT_CENTER);
+                    self.text(
+                        (x - 25, y + 37, 50, 18),
+                        &caption,
+                        12,
+                        true,
+                        TEAL,
+                        DT_CENTER,
+                    );
+                    continue;
+                }
                 self.block(x - 25, y + 17, 50, 20, 4, TINT);
                 self.text(
                     (x - 25, y + 17, 50, 20),
@@ -461,11 +483,19 @@ impl Canvas {
         for (i, tag) in image.labels.iter().enumerate() {
             let (x, top) = tag.pos;
             let part = tag.part;
+            let custom = match part {
+                Part::Cpu => s.names.get(&NameKey::Cpu),
+                Part::Gpu => s.names.get(&NameKey::Gpu),
+                Part::Fan => s.names.get(&NameKey::CpuFan),
+                Part::Top | Part::Side => {
+                    tag.slot.and_then(|slot| s.names.get(&NameKey::Fan(slot)))
+                }
+                _ => None,
+            };
             let name = match part {
                 Part::Cpu => "CPU   处理器",
                 Part::Gpu => "GPU   显卡",
                 Part::Side | Part::Top => tag.slot.unwrap().name(),
-                Part::Psu if angle != twin::Angle::Orbit => "ATX   电源",
                 Part::Psu => "PSU   电源",
                 _ => "FAN   风扇",
             };
@@ -505,8 +535,24 @@ impl Canvas {
                     if focus { TINT } else { BACK },
                 );
             }
-            self.block(x, y + 7, 3, 14, 1, ACCENT);
-            self.text((x + 12, y, 120, 27), name, 14, true, TEAL, DT_LEFT);
+            // Keep the entire four-line label within the same hit box.
+            let header = if custom.is_some() { 20 } else { 27 };
+            self.block(x, y + (header - 13) / 2, 3, 14, 1, ACCENT);
+            let icon = part == Part::Fan || (part == Part::Psu && angle == twin::Angle::Orbit);
+            self.name_text(
+                (x + 12, y, if icon { 86 } else { 120 }, header),
+                name,
+                14,
+                true,
+                TEAL,
+                DT_LEFT,
+            );
+            let (value_top, value_height, caption_top) = if let Some(alias) = custom {
+                self.name_text((x, y + 20, 132, 19), alias, 15, true, INK, DT_LEFT);
+                (37, 30, 64)
+            } else {
+                (23, 37, 59)
+            };
             let label = |v: String, unit: &str, caption: String| {
                 let ww = if unit == "RPM" {
                     81
@@ -515,9 +561,30 @@ impl Canvas {
                 } else {
                     39
                 };
-                self.text((x, y + 23, ww + 2, 37), &v, 28, true, INK, DT_LEFT);
-                self.text((x + ww, y + 29, 50, 30), unit, 14, true, TEAL, DT_LEFT);
-                self.text((x, y + 59, 132, 21), &caption, 13, false, SOFT, DT_LEFT);
+                self.text(
+                    (x, y + value_top, ww + 2, value_height),
+                    &v,
+                    28,
+                    true,
+                    INK,
+                    DT_LEFT,
+                );
+                self.text(
+                    (x + ww, y + value_top + 6, 50, value_height - 7),
+                    unit,
+                    14,
+                    true,
+                    TEAL,
+                    DT_LEFT,
+                );
+                self.text(
+                    (x, y + caption_top, 132, 80 - caption_top),
+                    &caption,
+                    13,
+                    false,
+                    SOFT,
+                    DT_LEFT,
+                );
             };
             match part {
                 Part::Psu if angle != twin::Angle::Orbit => {
@@ -527,7 +594,14 @@ impl Canvas {
                     } else {
                         format!("{d} × {h} mm")
                     };
-                    self.text((x, y + 23, 132, 37), "PQ650P", 23, true, INK, DT_LEFT);
+                    self.name_text(
+                        (x, y + 23, 132, 37),
+                        s.names.get(&NameKey::Psu).unwrap_or("ATX"),
+                        23,
+                        true,
+                        INK,
+                        DT_LEFT,
+                    );
                     self.text((x, y + 59, 132, 21), &dims, 14, false, SOFT, DT_LEFT);
                 }
                 Part::Side | Part::Top => {
@@ -552,20 +626,25 @@ impl Canvas {
                 }
                 Part::Psu => {
                     self.fan_icon(x + 112, y + 13, 11, a.view.fan_phase(Drive::Psu), TEAL);
-                    self.text(
-                        (x, y + 29, 132, 26),
-                        "PQ650P  ·  风扇示意",
-                        13,
-                        false,
-                        SOFT,
-                        DT_LEFT,
-                    );
+                    if let Some(psu) = s.names.get(&NameKey::Psu) {
+                        self.name_text((x, y + 25, 132, 21), psu, 15, true, INK, DT_LEFT);
+                        self.text((x, y + 44, 132, 18), "风扇示意", 12, false, SOFT, DT_LEFT);
+                    } else {
+                        self.text(
+                            (x, y + 29, 132, 26),
+                            "ATX  ·  风扇示意",
+                            13,
+                            false,
+                            SOFT,
+                            DT_LEFT,
+                        );
+                    }
                 }
                 Part::Fan => {
                     let rpm = snap.fans.get(&s.fan);
                     self.fan_icon(
                         x + 112,
-                        y + 13,
+                        y + header / 2,
                         11,
                         a.view.fan_phase(Drive::Cpu),
                         if rpm.is_some_and(|n| *n > 0) {
@@ -679,7 +758,7 @@ impl Canvas {
                 Some(f) => format!("所选接口  {}     /     {f} RPM", s.fan),
                 None => format!("所选接口  {} 暂无转速读数", s.fan),
             },
-            Part::Psu => "PQ650P    /    150 × 140 × 86 mm    /    风扇动画仅作示意".into(),
+            Part::Psu => "参考模型 PQ650P    /    150 × 140 × 86 mm    /    风扇示意".into(),
             Part::Top | Part::Side | Part::Bottom => {
                 let slots: &[FanSlot] = match p {
                     Part::Top => &FanSlot::TOP,
@@ -704,6 +783,11 @@ impl Canvas {
                         FanSlot::Bottom => "120 mm".to_string(),
                         _ => slot.name().chars().last().unwrap().to_string(),
                     };
+                    let pos = if slot == FanSlot::Bottom {
+                        &pos
+                    } else {
+                        s.names.get(&NameKey::Fan(slot)).unwrap_or(&pos)
+                    };
                     values.push(format!("{pos} {}  {rpm}", spec.flow()));
                 }
                 if values.len() < 3 {
@@ -716,15 +800,32 @@ impl Canvas {
             Part::Board => "后置 I/O 朝下    /    4 个 DDR5 插槽    /    4 个 M.2 插槽".into(),
         };
         self.block(28, HEIGHT - 34, 3, 16, 1, ACCENT);
-        self.text(
-            (42, HEIGHT - 51, 113, 51),
-            p.label(),
-            14,
-            true,
-            TEAL,
-            DT_LEFT,
-        );
-        self.text((165, HEIGHT - 51, 452, 51), &line, 14, false, INK, DT_LEFT);
+        let name_key = match p {
+            Part::Psu => Some(NameKey::Psu),
+            Part::Fan => Some(NameKey::CpuFan),
+            Part::Bottom => Some(NameKey::Fan(FanSlot::Bottom)),
+            _ => a.detail_key(p),
+        };
+        let title = name_key
+            .as_ref()
+            .and_then(|k| s.names.get(k))
+            .unwrap_or(p.label());
+        self.name_text((42, HEIGHT - 51, 113, 51), title, 14, true, TEAL, DT_LEFT);
+        if matches!(p, Part::Cpu | Part::Fan)
+            && let Some(cooler) = s.names.get(&NameKey::Cooler)
+        {
+            self.name_text(
+                (165, HEIGHT - 50, 452, 24),
+                &format!("散热器   {cooler}"),
+                14,
+                true,
+                INK,
+                DT_LEFT,
+            );
+            self.name_text((165, HEIGHT - 27, 452, 24), &line, 13, false, SOFT, DT_LEFT);
+        } else {
+            self.name_text((165, HEIGHT - 51, 452, 51), &line, 14, false, INK, DT_LEFT);
+        }
         self.text(
             (623, HEIGHT - 51, 109, 51),
             "空白处 / Esc 返回",
@@ -919,7 +1020,12 @@ impl Canvas {
             Page::CpuFan => "选择底座显示的转速来源",
             _ => "仅在 CPU 转速模式下可选",
         };
-        self.text((654, 544, 254, 37), tip, 13, false, SOFT, DT_RIGHT);
+        let tip = if a.enabled(FAN) {
+            a.settings.names.get(&NameKey::CpuFan).unwrap_or(tip)
+        } else {
+            tip
+        };
+        self.name_text((696, 544, 212, 37), tip, 13, false, SOFT, DT_RIGHT);
         self.block(500, 671, 408, 1, 0, RULE);
         let (level, detail) = a.display_hint();
         let (status, tint) = match &a.status.output {
@@ -1017,9 +1123,14 @@ impl Canvas {
         {
             let x = 500 + i as i32 * 104;
             self.block(x, 329, 96, 57, 9, FILL);
-            self.text((x + 10, 332, 54, 24), name, 13, true, SOFT, DT_LEFT);
+            let name = if i == 0 {
+                s.names.get(&NameKey::CpuFan).unwrap_or(name)
+            } else {
+                name
+            };
+            self.name_text((x + 4, 332, 65, 24), name, 13, true, SOFT, DT_LEFT);
             self.fan_icon(
-                x + 75,
+                x + 81,
                 345,
                 11,
                 a.view.fan_phase(drive),
@@ -1046,18 +1157,22 @@ impl Canvas {
         for (i, slot) in FanSlot::ORDER.into_iter().enumerate() {
             let y = 394 + 40 * i as i32;
             let active = s.dynamics.fans.installed(slot);
-            self.text(
-                (500, y, 60, 35),
-                slot.name(),
-                14,
-                true,
-                if active { INK } else { DIM },
-                DT_LEFT,
-            );
+            let ink = if active { INK } else { DIM };
+            if let Some(name) = s.names.get(&NameKey::Fan(slot)) {
+                self.name_text((500, y - 1, 108, 19), name, 14, true, ink, DT_LEFT);
+                self.text((500, y + 17, 60, 18), slot.name(), 12, false, SOFT, DT_LEFT);
+            } else {
+                self.text((500, y, 60, 35), slot.name(), 14, true, ink, DT_LEFT);
+            }
             if active {
                 let fan = s.dynamics.fans.positions[slot as usize];
+                let (ty, h) = if s.names.get(&NameKey::Fan(slot)).is_some() {
+                    (y + 17, 18)
+                } else {
+                    (y, 35)
+                };
                 self.text(
-                    (562, y, 50, 35),
+                    (562, ty, 50, h),
                     fan.flow(),
                     12,
                     true,
@@ -1125,6 +1240,7 @@ impl Canvas {
             (FILL, INK)
         };
         match b.id {
+            OPEN_NAMES | BACK_GENERAL | NAME_FIRST..=NAME_LAST => self.name_button(b, app, pressed),
             OPEN_VIEW | OPEN_CHASSIS | OPEN_GENERAL => self.nav_button(b, selected, pressed),
             MONITOR | EDIT_LAYOUT | GENERAL_TAB..=POINTS_TAB => {
                 self.tab_button(b, selected, pressed)
@@ -1341,7 +1457,7 @@ impl Canvas {
     }
 }
 
-pub(super) fn window(hwnd: HWND, dc: HDC, a: &App) {
+pub(super) fn window(hwnd: HWND, dc: HDC, a: &App) -> Vec<(RECT, String)> {
     let mut r = RECT::default();
     unsafe {
         GetClientRect(hwnd, &mut r);
@@ -1357,13 +1473,17 @@ pub(super) fn window(hwnd: HWND, dc: HDC, a: &App) {
     if let Some(s) = surface.as_ref() {
         s.canvas.window(a);
         s.present(dc);
+        return s.canvas.hints.take();
     }
+    Vec::new()
 }
-pub(super) fn button_face(hwnd: HWND, di: &DRAWITEMSTRUCT, app: &App) {
+pub(super) fn button_face(hwnd: HWND, di: &DRAWITEMSTRUCT, app: &App) -> Vec<(RECT, String)> {
     if let Some(b) = BUTTONS.iter().find(|b| b.id == di.CtlID as usize)
         && let Some(s) = Surface::new(di.hDC, di.rcItem.right, di.rcItem.bottom, scale(hwnd))
     {
         s.canvas.button(*b, app, di.itemState);
         s.present(di.hDC);
+        return s.canvas.hints.take();
     }
+    Vec::new()
 }

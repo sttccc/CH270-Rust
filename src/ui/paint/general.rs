@@ -43,7 +43,7 @@ impl Canvas {
         let (behavior, detail, tint) = if a.tray_ok {
             (
                 "保留在系统托盘",
-                "关闭窗口后继续采集数据。单击托盘图标可重新打开窗口，右键可使用快捷菜单。",
+                "收起后继续采集。单击托盘图标打开，右键查看快捷菜单。",
                 TEAL,
             )
         } else {
@@ -54,7 +54,7 @@ impl Canvas {
             )
         };
         self.text((667, 554, 241, 32), behavior, 13, true, tint, DT_RIGHT);
-        self.wrap(500, 595, 408, 56, detail, SOFT);
+        self.text((500, 582, 408, 26), detail, 13, false, SOFT, DT_LEFT);
     }
 
     // Sensor health is independent of the display switch and the USB connection.

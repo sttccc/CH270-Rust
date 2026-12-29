@@ -12,6 +12,7 @@ const TAB: i32 = W / 5;
 pub(in crate::ui) enum Action {
     Tab(Part),
     Close,
+    Rename,
     Disk(i32),
     Assign(Option<usize>),
     Locate(usize),
@@ -21,14 +22,47 @@ pub(in crate::ui) enum Action {
     Body,
 }
 
+impl App {
+    pub(in crate::ui) fn inspector_key(&self) -> Option<NameKey> {
+        self.detail_key(self.view.selected)
+    }
+
+    // The outgoing inspector still shows its old part while sliding away.
+    pub(in crate::ui) fn detail_key(&self, part: Part) -> Option<NameKey> {
+        Some(match part {
+            Part::Cpu => NameKey::Cpu,
+            Part::Gpu => NameKey::Gpu,
+            Part::Board => NameKey::Board,
+            Part::Memory => NameKey::Memory,
+            Part::Storage => NameKey::Disk(self.status.snapshot.disk_key(self.disk_index)?.clone()),
+            _ => return None,
+        })
+    }
+}
+
+fn rename_area(part: Part) -> (i32, i32, i32, i32) {
+    if part == Part::Storage {
+        // Leave the disk selection counter and both arrow buttons above.
+        (RIGHT - 64, 239, 54, 32)
+    } else {
+        (RIGHT - 54, 189, 54, 32)
+    }
+}
+
 fn hit_at(part: Part, disks: usize, x: i32, y: i32) -> Option<Action> {
     if !twin::DETAILS.contains(&part) || !(LEFT..936).contains(&x) || !(86..678).contains(&y) {
         return None;
     }
+    let (ex, ey, ew, eh) = rename_area(part);
     Some(if (883..921).contains(&x) && (96..134).contains(&y) {
         Action::Close
     } else if (X..RIGHT).contains(&x) && (143..177).contains(&y) {
         Action::Tab(twin::DETAILS[((x - X) / TAB) as usize])
+    } else if (part != Part::Storage || disks > 0)
+        && (ex..ex + ew).contains(&x)
+        && (ey..ey + eh).contains(&y)
+    {
+        Action::Rename
     } else if matches!(part, Part::Cpu | Part::Gpu)
         && (773..RIGHT).contains(&x)
         && (627..665).contains(&y)
@@ -83,8 +117,9 @@ pub(in crate::ui) fn hit(a: &App, x: i32, y: i32) -> Option<Action> {
         x - shift,
         y + twin::TOP,
     )?;
-    let disabled =
-        matches!(action, Action::Assign(_)) && a.status.snapshot.disk_key(a.disk_index).is_none();
+    let disabled = part == Part::Storage
+        && matches!(action, Action::Assign(_) | Action::Rename)
+        && a.status.snapshot.disk_key(a.disk_index).is_none();
     Some(if a.view.details() && !disabled {
         action
     } else {
@@ -131,7 +166,7 @@ impl Canvas {
         self.block(36, 80, 518, 30, 6, BACK);
         self.text(
             (46, 80, 306, 30),
-            "模型  ·  AMD Ryzen 9 9950X",
+            "参考模型  ·  AMD Ryzen 9 9950X",
             15,
             true,
             TEAL,
@@ -186,7 +221,7 @@ impl Canvas {
         self.block(36, 80, 518, 30, 6, BACK);
         self.text(
             (46, 80, 356, 30),
-            "模型  ·  七彩虹 iGame RTX 5060 Ti Ultra Z OC",
+            "参考模型  ·  七彩虹 iGame RTX 5060 Ti Ultra Z OC",
             14,
             true,
             TEAL,
@@ -305,23 +340,11 @@ impl Canvas {
             );
         }
 
-        let name = match p {
-            Part::Gpu => &snap.gpu_detail.name,
-            Part::Cpu => &snap.cpu_detail.name,
-            Part::Board => &snap.board.name,
-            Part::Memory => "系统物理内存",
-            Part::Storage => "存储设备",
-            _ => return,
-        };
-        let name = if name.is_empty() { p.label() } else { name };
-        self.text(
-            (X, 185, W, 38),
-            name,
-            if name.chars().count() > 29 { 15 } else { 17 },
-            true,
-            INK,
-            DT_LEFT,
-        );
+        if p == Part::Storage {
+            self.text((X, 185, 130, 38), p.label(), 17, true, INK, DT_LEFT);
+        } else if let Some(key) = a.detail_key(p) {
+            self.inspector_name(a, p, Some(&key), key.original(snap));
+        }
 
         let note = match p {
             Part::Cpu => {
@@ -380,6 +403,38 @@ impl Canvas {
         );
     }
 
+    fn inspector_name(&self, a: &App, part: Part, key: Option<&NameKey>, original: &str) {
+        let names = &a.settings.names;
+        let (bx, by, bw, bh) = rename_area(part);
+        let x = if part == Part::Storage { X + 12 } else { X };
+        let width = bx - x - 7;
+        if let Some(key) = key
+            && let Some(name) = names.get(key)
+        {
+            self.name_text((x, by - 7, width, 25), name, 17, true, INK, DT_LEFT);
+            let warning = names
+                .changed(key, &a.status.snapshot)
+                .then(|| format!("型号有变  ·  {original}"));
+            self.name_text(
+                (x, by + 18, width, 20),
+                warning.as_deref().unwrap_or(original),
+                12,
+                false,
+                if warning.is_some() { WARN } else { SOFT },
+                DT_LEFT,
+            );
+        } else {
+            self.name_text((x, by, width, bh), original, 17, true, INK, DT_LEFT);
+        }
+        let (bg, fg) = if key.is_some() {
+            (TINT, TEAL)
+        } else {
+            (BACK, DIM)
+        };
+        self.block(bx, by, bw, bh, 7, bg);
+        self.text((bx, by, bw, bh), "改名", 13, true, fg, DT_CENTER);
+    }
+
     fn summary(&self, values: [(&str, String); 3]) {
         self.block(X, 230, W, 74, 10, 0xeef8f6);
         for (i, (label, value)) in values.into_iter().enumerate() {
@@ -418,7 +473,7 @@ impl Canvas {
     fn pair(&self, y: i32, values: [(&str, String); 2]) {
         for (i, (name, text)) in values.into_iter().enumerate() {
             let x = X + 163 * i as i32;
-            self.text((x, y, 67, 31), name, 13, false, SOFT, DT_LEFT);
+            self.name_text((x, y, 58, 31), name, 13, false, SOFT, DT_LEFT);
             self.text((x + 60, y, 87, 31), &text, 14, true, INK, DT_RIGHT);
         }
     }
@@ -523,7 +578,10 @@ impl Canvas {
                     "频率",
                     clock(snap.cpu.filter(|m| m.mhz > 0).map(|m| m.mhz.into())),
                 ),
-                ("风扇", rpm(snap.fans.get(&s.fan).copied())),
+                (
+                    s.names.get(&NameKey::CpuFan).unwrap_or("风扇"),
+                    rpm(snap.fans.get(&s.fan).copied()),
+                ),
             ],
         );
         self.title(392, "各核心频率", "MHz");
@@ -702,7 +760,12 @@ impl Canvas {
         } else {
             d.name.clone()
         };
-        self.text((X + 12, 229, W - 24, 52), &name, 16, true, INK, DT_LEFT);
+        self.inspector_name(
+            a,
+            Part::Storage,
+            a.detail_key(Part::Storage).as_ref(),
+            &name,
+        );
         self.title(
             294,
             "安装位置",
@@ -757,6 +820,20 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rename_button_follows_the_name_row_without_hiding_disk_switches() {
+        for p in [Part::Cpu, Part::Gpu, Part::Board, Part::Memory] {
+            assert_eq!(hit_at(p, 0, 888, 205), Some(Action::Rename));
+            assert_eq!(hit_at(p, 0, 853, 205), Some(Action::Body));
+        }
+        assert_eq!(hit_at(Part::Storage, 2, 888, 205), Some(Action::Disk(1)));
+        assert_eq!(hit_at(Part::Storage, 2, 878, 255), Some(Action::Rename));
+        assert_eq!(hit_at(Part::Storage, 1, 878, 255), Some(Action::Rename));
+        assert_eq!(hit_at(Part::Storage, 0, 878, 255), Some(Action::Body));
+        assert_eq!(hit_at(Part::Storage, 1, 878, 271), Some(Action::Body));
+    }
+
     #[test]
     fn inspector_intercepts_only_its_visible_bounds_and_controls() {
         for (i, p) in twin::DETAILS.into_iter().enumerate() {

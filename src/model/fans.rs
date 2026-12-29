@@ -1,7 +1,8 @@
 //! Case fans only. The CPU cooler, graphics card and power supply own their fans.
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 #[repr(usize)]
 pub enum FanSlot {
     TopLeft,

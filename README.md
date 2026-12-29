@@ -1,16 +1,20 @@
 # CH270 Rust
 
-**v0.5.6 正式版 · Windows 10 / 11 x64**　[下载 ZIP](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip) · [SHA-256 校验文件](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip.sha256) · [发布说明](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.6) · [English](#english)
+**v0.5.7 本地预览版 · Windows 10 / 11 x64**　[硬件名称管理](#硬件名称管理) · [从源码构建](#从源码构建) · [English](#english)
+
+**最新正式版 v0.5.6**　[下载 ZIP](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip) · [SHA-256 校验文件](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip.sha256) · [发布说明](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.6)
 
 CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显底座控制软件。你可以让实体底座一直显示 CPU 温度和风扇转速，同时在电脑上转动 3D 机箱，点开显卡看功耗，或翻到主板背面查看硬盘温度。
 
-**v0.5.6 支持按硬件选择传感器来源。** 可以让 PawnIO 读 CPU 和主板，让 NVIDIA 驱动直接提供显卡数据。按 `F5` 查看原始测点、设置别名或指定某一栏用哪个读数。旋转机箱时保留抗锯齿，查看硬件时可直接切换到设置，再按 `Esc` 回到原来的视角。
+**v0.5.7 新增硬件名称管理。** 按 `F6` 给硬盘起名「系统盘」「游戏盘」，给机箱风扇标上「顶部排风」「显卡进风」。这个功能需要 v0.5.7 本地预览版，以上 v0.5.6 正式包仍使用默认硬件名称。
 
 **解压 ZIP 后运行 `ch270.exe`。** 程序可单独运行，压缩包另附操作演示、使用说明、可编辑的 GLB 模型和第三方许可。可用 PawnIO 或 HWiNFO 独立采集，也可沿用 DeepCool 传感器服务。
 
 [开始使用](#开始使用) · [风扇布局](#风扇布局) · [传感器来源](#传感器来源) · [测点管理](#测点管理) · [登录启动](#登录启动) · [开发历程](#开发历程) · [开发文档](#开发文档)
 
-## v0.5.6 操作入口
+## 操作入口
+
+硬件名称管理截图来自 v0.5.7，其他截图和演示沿用 v0.5.6 或更早版本。
 
 ![CH270 Rust v0.5.6 主界面](docs/images/CH270.png)
 
@@ -21,12 +25,29 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 | 设置 → [常规](docs/images/CH270-general.png) | 选择全局来源、打开安装选项、检查权限、管理登录启动或退出程序 | `Ctrl+,` |
 | 设置 → [硬件来源](docs/images/CH270-sources.png) | 为六类硬件分别选源，查看各组实际来源和异常提示 | — |
 | 设置 → [测点管理](docs/images/CH270-points.png) | 查看读数、修改别名、绑定测点 | `F5` |
+| 设置 → 常规 → [硬件名称管理](#硬件名称管理) | 给部件、风扇和硬盘改名，恢复默认名称（v0.5.7） | `F6` |
 | [点击数显底座](docs/images/CH270-settings.png) | 预览四项读数，切换数显开关、显示模式、温度单位、第四栏和 CPU 风扇接口 | `F2` |
 | 点击硬件或标注 | 查看部件详情 | `F4` 依次查看 |
 
-面板打开时可直接点顶栏切换。在「设置」或「动态监测」中也能点数显底座。点“完成”、×、面板外空白处或按 `Esc` 返回原来的部件和视角。
+面板打开时可直接点顶栏切换。在「设置」或「动态监测」中也能点数显底座。点“完成”、× 或面板外空白处返回原来的部件和视角。在「硬件名称管理」中按 `Esc` 先返回「常规」，再按一次关闭面板。
 
 从 v0.5.4 升级后，数据来源和登录启动都在「设置」里。点击模型底座只调整数显。
+
+## 硬件名称管理
+
+在 **v0.5.7** 中按 `F6`，或打开 **设置 → 常规 → 硬件名称管理**。选择「核心硬件」「风扇」或「硬盘」，点击要改名的那一行，输入最多 30 个字符，点「保存」。也可以在硬件详情里点名称旁的「改名」，或在「机箱 → 风扇布局」选中已安装的风扇后点「改名」。
+
+![v0.5.7 硬件名称管理](docs/images/CH270-names.png)
+
+| 分类 | 名称如何保留 |
+| --- | --- |
+| 核心硬件 | CPU、显卡、主板、内存、电源和 CPU 散热器可分别命名。切换传感器来源会保留名称。若同一来源报告的 CPU、显卡或主板型号发生变化，程序会提示核对。确认后再保存即可。 |
+| 风扇 | CPU 风扇可单独命名。机箱风扇的名称跟随安装位置，更换转速接口或移除后重新添加风扇都会保留。 |
+| 硬盘 | 名称跟随可唯一识别的设备。同一设备标识下，调整 M.2 插槽或磁盘顺序仍能保留名称。换源后设备标识可能不同，无法唯一识别的硬盘会停用改名。 |
+
+自定义名称会出现在对应的 3D 标注和详情中。详情保留可读取的原始型号，鼠标悬停可查看被省略的长名称。改名只影响软件显示，实体底座的数字、传感器来源、`F5` 测点别名和绑定保持不变。
+
+**恢复单项**时，清空输入框或点「恢复默认」，再点「保存」。**恢复全部**时，在名称管理页点「恢复全部默认」并确认。正常运行时名称会保存到本机，使用 `--preview` 时只在本次会话生效。
 
 ## 软件特色
 
@@ -77,7 +98,7 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 在 **设置 → 硬件来源** 查看各组实际来源。横线表示该项缺少读数。用普通权限单独看 NVIDIA 显卡时，可将 GPU 设为 **NVML**，按 `F4` 查看显卡详情。不同来源对显存频率的定义可能不同，界面显示来源返回的 MHz 数值。
 
-PawnIO 在查看硬盘详情或硬盘测点时按需读取硬盘。已绑定插槽时，主板页也会请求盘温。切换后等下一轮采样即可。HWiNFO 只读取已共享的项目。缺少实时温度时不会用告警阈值代替。
+PawnIO 在查看硬盘详情、硬盘测点或「硬件名称管理 → 硬盘」时按需读取硬盘。已绑定插槽时，主板页也会请求盘温。切换后等下一轮采样即可。HWiNFO 只读取已共享的项目。缺少实时温度时不会用告警阈值代替。
 
 ### 主板和硬盘位置
 
@@ -153,7 +174,7 @@ CPU 散热器、顶盖、两块 CCD、I/O 芯片、CPU 插座、GPU、显存、�
 | 单击[底部风扇](docs/images/CH270-intake.png) | 从下方查看 120 mm 底扇和镂空滤网。按 `F3` 在“底部”一行绑定实际接口 |
 | “视图”中的硬件标注、拆解视图、重置视角 | 隐藏或显示读数，分开查看内部件，恢复初始视图 |
 | 单击数显底座或按 `F2` | 调整显示模式、温度单位、第四栏和 CPU 风扇接口，或关闭数显。模型底座与面板中的预览同步更新 |
-| 点“完成”、面板右上角的 ×、面板外空白处或按 `Esc` | 恢复原来的视角和部件选择。正常运行时更改即时生效，关闭面板不会撤销更改 |
+| 点“完成”、面板右上角的 ×、面板外空白处或按 `Esc` | 恢复原来的视角和部件选择。名称管理页按 `Esc` 先返回常规。关闭面板不会撤销已保存的更改 |
 
 外形参考 [CH270 DIGITAL 产品规格](https://global.deepcool.com/products/Cases/CH270-Digital-WH-High-Airflow-Vertical-M-ATX-Compact-Case-with-Data-Screen/2025/20033.shtml)。内部按一套装机样例近似建模，省略线材。尺寸标注用于查看模型，不能用于校核实际装机间隙。
 
@@ -202,12 +223,13 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 | [v0.5.4 · 公开测试版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.4) | 新增风扇布局。支持逐把增删、正反叶与正反装、侧面三把 120 mm 或两把 140 mm，以及独立转速绑定。点击底扇可从下方查看中空底座和进风网。 |
 | v0.5.5 · 本地预览版 | 顶栏精简为视图、机箱、设置。动态监测和风扇布局可直接切换。数据来源和登录启动移到设置，底座只保留数显控制。 |
 | [v0.5.6 · 正式版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.6) | 合入 v0.5.5 的导航改进。六类硬件独立选源，支持 NVML、测点别名和手动绑定。改进转场、旋转抗锯齿和风扇局部重绘。 |
+| v0.5.7 · 本地预览版 | 支持自定义硬件名称。按 `F6` 集中管理，或直接在硬件详情和风扇布局中改名。 |
 
 后续先完善 v0.5.x 的硬件兼容性和交互，再规划 v0.6.0。
 
 ## 开始使用
 
-1. 下载 Windows x64 ZIP 并解压到固定目录。从旧版升级时，请先在托盘菜单中退出旧版，关闭主窗口只会收进托盘。原有设置保存在用户目录。采集模块需要 .NET Framework 4.7.2 或更高版本。
+1. 将 v0.5.7 本地预览包或 [v0.5.6 正式包](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.6) 解压到固定目录。从旧版升级时，请先在托盘菜单中退出旧版，关闭主窗口只会收进托盘。原有设置保存在用户目录。采集模块需要 .NET Framework 4.7.2 或更高版本。
 2. 如正在运行 DeepCool 桌面程序，请从托盘退出它。无需卸载或停服务。若原厂软件同时负责调速，先确认退出它不会影响你的调速方案。
 3. 打开 `ch270.exe`。未检测到 PawnIO、DeepCool 或可用的 HWiNFO 共享内存时，程序会显示“安装选项”。可以前往 [PawnIO 官网](https://pawnio.eu/) 安装标准签名版驱动，或访问 [DeepCool 下载中心](https://global.deepcool.com/downloadpage/)。也可跳过，之后从 **设置 → 常规 → 安装选项** 再打开。程序不会静默安装驱动。
 4. 按 `Ctrl+,` 打开 **设置 → 常规**，选择全局来源，需要时在 **硬件来源** 为个别硬件单独选择。使用 PawnIO 读取 CPU 和主板风扇时，推荐按下方[登录启动](#登录启动)设置一次。只想本次使用时，点击“以管理员身份重启”。HWiNFO、DeepCool 服务和 NVML 可按普通权限读取。
@@ -314,7 +336,21 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 
 ## English
 
-CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGITAL** case display (USB `3633:0016`). Inspect live temperatures in the 3D case while your physical display keeps showing the CPU or GPU page you chose. The app reads fan speeds without changing fan curves. [Download v0.5.6 for Windows x64](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip) · [SHA-256](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip.sha256) · [19-second demo](docs/images/CH270-tour.webp)
+CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGITAL** case display (USB `3633:0016`). Inspect live temperatures in the 3D case while your physical display keeps showing the CPU or GPU page you chose. The app reads fan speeds without changing fan curves.
+
+**Latest stable release**　[Download v0.5.6 for Windows x64](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip) · [SHA-256](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip.sha256) · [19-second demo](docs/images/CH270-tour.webp)
+
+### Custom hardware names in the v0.5.7 local preview
+
+Press `F6` or open **设置 → 常规 → 硬件名称管理** ([Hardware names](docs/images/CH270-names.png)). Choose **核心硬件** (components), **风扇** (fans) or **硬盘** (drives). Click a row, enter up to 30 characters and select **保存** (Save). You can also select **改名** (Rename) in a hardware detail panel or for an installed fan in the fan layout. Press `Esc` to return to General. Other screenshots and the demo show earlier versions.
+
+Your names appear in 3D labels and hardware details. The detail panel keeps the detected model visible when available. Hover over a shortened name to read it in full.
+
+- Name the CPU, GPU, motherboard, memory, PSU and CPU cooler independently. Changing sensor sources preserves these names. If the same source reports a different CPU, GPU or motherboard model, review the name and save it again to acknowledge the change.
+- The CPU fan has its own name. Case fan names stay with the mounting positions when you change headers. A drive keeps its name across slot changes while its unique identifier stays the same. A different source may supply a different identifier. Ambiguous drives cannot be renamed.
+- To restore a single name, clear the field or choose **恢复默认**, then save. To reset every hardware name, choose **恢复全部默认** and confirm. Sensor aliases, bindings and the physical display stay unchanged. Names persist in normal mode. Changes made with `--preview` last only for that session.
+
+### Sensor sources and controls
 
 Press `Ctrl+,` to open **设置 → 常规** and choose a global source. In [硬件来源 (Hardware sources)](docs/images/CH270-sources.png), each group can follow the global setting, use automatic selection or use a specific source. Automatic selection tries PawnIO, HWiNFO, DeepCool and then NVIDIA NVML (GPU index 0 only), skipping unsupported sources. Each group uses one source at a time. If a pinned source goes offline, that group reports the problem while the others continue.
 
@@ -328,7 +364,7 @@ Click the CPU or its temperature on the motherboard to inspect the [CPU package]
 
 Click the GPU or press `F4` to reveal an illustrative graphics card PCB. The die, memory, power connector and PCIe edge show live sensor readings when available. The four memory packages share one junction temperature. Select **查看整卡** to return to the cooler. The actual adapter name appears in the side panel.
 
-Under **硬盘**, use the arrow keys to pick a drive and assign M2_1 through M2_4 by hand. M2_4 is on the back of the motherboard model. **未绑定** clears the assignment. Assignments persist in normal mode only. PawnIO queries storage while viewing drive details, drive sensor readings or a board with assigned drives. Anonymous or ambiguous readings cannot be assigned. Inspecting parts leaves the selected base page unchanged.
+Under **硬盘**, use the arrow keys to pick a drive and assign M2_1 through M2_4 by hand. M2_4 is on the back of the motherboard model. **未绑定** clears the assignment. Assignments persist in normal mode only. PawnIO queries storage while viewing drive details, drive names, drive sensor readings or a board with assigned drives. Anonymous or ambiguous readings cannot be assigned. Inspecting parts leaves the selected base page unchanged.
 
 Select **机箱 → 风扇布局** to [edit case fans](docs/images/CH270-fans.png). Add or remove individual fans, switch between three 120 mm or two 140 mm side positions and inspect each fan from either side. The open face points into the case in the normal mounting position. Reversing the blade pitch or flipping the mount reverses the indicated airflow. These settings affect only the model.
 

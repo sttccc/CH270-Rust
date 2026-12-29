@@ -1,6 +1,12 @@
 //! Windows UI. The UI thread owns controls and menus. All device and pipe I/O
 //! takes place on a separate worker, including when the window is in the tray.
 mod instance;
+mod name_tips;
+mod names;
+use names::{
+    BACK_GENERAL, NAME_COMPONENTS, NAME_DISKS, NAME_FANS, NAME_FIRST, NAME_LAST, NAME_NEXT,
+    NAME_PREV, NameList, OPEN_NAMES, RENAME_FAN, RESET_NAMES,
+};
 #[cfg(test)]
 mod navigation_tests;
 mod paint;
@@ -14,8 +20,8 @@ use paint::inspector::{self, Action};
 
 use ch270::{
     model::{
-        CpuField, DiskKey, FanSlot, Hardware, Mode, Page, Point, PsuField, Settings, SideSize,
-        Source, Target, Unit,
+        CpuField, DiskKey, FanSlot, Hardware, Mode, NameKey, Page, Point, PsuField, Settings,
+        SideSize, Source, Target, Unit,
     },
     runner::{Output, Status, Worker},
     startup::{self, Login},
@@ -122,11 +128,15 @@ enum Panel {
     General,
     Sources,
     Points,
+    Names,
 }
 
 impl Panel {
     fn settings(self) -> bool {
-        matches!(self, Self::General | Self::Sources | Self::Points)
+        matches!(
+            self,
+            Self::General | Self::Sources | Self::Points | Self::Names
+        )
     }
     fn chassis(self) -> bool {
         matches!(self, Self::Dynamics | Self::Fans)
@@ -152,6 +162,7 @@ impl Panel {
             VK_F2 => Self::Base,
             VK_F3 => Self::Dynamics,
             VK_F5 => Self::Points,
+            VK_F6 => Self::Names,
             VK_OEM_COMMA if ctrl => Self::General,
             _ => return None,
         }))
@@ -164,7 +175,8 @@ impl Panel {
             OPEN_CHASSIS | MONITOR => Self::Dynamics,
             EDIT_LAYOUT => Self::Fans,
             OPEN_GENERAL if self.settings() => Self::Closed,
-            OPEN_GENERAL | GENERAL_TAB => Self::General,
+            OPEN_GENERAL | GENERAL_TAB | BACK_GENERAL => Self::General,
+            OPEN_NAMES => Self::Names,
             SOURCES_TAB => Self::Sources,
             POINTS_TAB => Self::Points,
             OPEN_BASE => Self::Base,
@@ -202,8 +214,12 @@ impl Button {
             OPEN_BASE => !panel.sheet(),
             CLOSE_PANEL | DONE => panel.sheet(),
             POWER..=CLOCK_OR_POWER => panel == Panel::Base,
-            AUTO..=SETUP => panel == Panel::General,
-            GENERAL_TAB..=POINTS_TAB => panel.settings(),
+            AUTO..=SETUP | OPEN_NAMES => panel == Panel::General,
+            BACK_GENERAL..=RESET_NAMES => panel == Panel::Names,
+            RENAME_FAN => panel == Panel::Fans,
+            GENERAL_TAB..=POINTS_TAB => {
+                matches!(panel, Panel::General | Panel::Sources | Panel::Points)
+            }
             GROUP_FIRST..=ROUTE_LAST => panel == Panel::Sources,
             FILTER_FIRST..=CLEAR_BINDINGS => panel == Panel::Points,
             MONITOR | EDIT_LAYOUT => panel.chassis(),
@@ -275,6 +291,22 @@ const BUTTONS: &[Button] = &[
     button(ADMIN, "以管理员身份重启", 738, 351, 170, 36),
     button(AUTO, "登录时自动启动", 500, 447, 179, 36),
     button(QUIT, "退出程序", 500, 683, 100, 38),
+    button(OPEN_NAMES, "硬件名称管理", 500, 615, 408, 42),
+    button(BACK_GENERAL, "返回常规", 500, 96, 78, 32),
+    button(NAME_COMPONENTS, "核心硬件", 500, 150, 130, 36),
+    button(NAME_FANS, "风扇", 639, 150, 130, 36),
+    button(NAME_DISKS, "硬盘", 778, 150, 130, 36),
+    button(NAME_FIRST, "硬件 1", 500, 202, 408, 49),
+    button(196, "硬件 2", 500, 256, 408, 49),
+    button(197, "硬件 3", 500, 310, 408, 49),
+    button(198, "硬件 4", 500, 364, 408, 49),
+    button(199, "硬件 5", 500, 418, 408, 49),
+    button(200, "硬件 6", 500, 472, 408, 49),
+    button(NAME_LAST, "硬件 7", 500, 526, 408, 49),
+    button(NAME_PREV, "上一页", 500, 585, 82, 32),
+    button(NAME_NEXT, "下一页", 826, 585, 82, 32),
+    button(RESET_NAMES, "恢复全部默认", 500, 683, 130, 38),
+    button(RENAME_FAN, "改名", 720, 465, 64, 36),
     button(MONITOR, "动态监测", 500, 92, 104, 44),
     button(EDIT_LAYOUT, "风扇布局", 612, 92, 104, 44),
     button(THERMAL, "温度着色", 856, 147, 52, 34),
@@ -311,6 +343,7 @@ struct App {
     last_disk: Option<DiskKey>,
     panel: Panel,
     points: Selection,
+    names: NameList,
     fan_slot: FanSlot,
     fan_view: twin::FanView,
     settings: Settings,
@@ -348,6 +381,8 @@ impl App {
             FAN => self.settings.page() == Page::CpuFan && !self.status.snapshot.fans.is_empty(),
             RPM | CLOCK_OR_POWER => self.settings.mode != Mode::Gpu,
             GROUP_FIRST..=CLEAR_BINDINGS => self.sensor_enabled(id),
+            NAME_FIRST..=RESET_NAMES => self.names.enabled(id, &self.settings),
+            RENAME_FAN => d.fans.installed(self.fan_slot),
             AUTO => !self.preview,
             ADMIN => !self.preview && !self.admin,
             _ => true,
@@ -366,6 +401,7 @@ impl App {
             SOURCES_TAB => self.panel == Panel::Sources,
             POINTS_TAB => self.panel == Panel::Points,
             GROUP_FIRST..=CLEAR_BINDINGS => self.sensor_selected(id),
+            NAME_COMPONENTS..=NAME_DISKS => self.names.selected(id),
             MONITOR => self.panel == Panel::Dynamics,
             EDIT_LAYOUT => self.panel == Panel::Fans,
             SIDE_120 => layout.side == SideSize::Mm120,
@@ -467,6 +503,7 @@ impl App {
             // A scene-only preference must not trigger an extra device write.
             if self.settings.dynamics == s.dynamics
                 && self.settings.sensors.aliases == s.sensors.aliases
+                && self.settings.names == s.names
             {
                 if self.settings.source != s.source || self.settings.sensors != s.sensors {
                     self.status = Status::default();
@@ -547,6 +584,16 @@ impl App {
 // a modal UI call, which can dispatch further messages synchronously.
 thread_local! {
     static APP:RefCell<Option<App>>=const {RefCell::new(None)};
+    static NAME_TIPS:RefCell<name_tips::NameTips>=RefCell::default();
+}
+
+// Native tooltip setup may dispatch messages into the owner window.
+fn tips(f: impl FnOnce(&mut name_tips::NameTips)) {
+    NAME_TIPS.with(|cell| {
+        if let Ok(mut value) = cell.try_borrow_mut() {
+            f(&mut value);
+        }
+    });
 }
 
 fn with_app<T>(f: impl FnOnce(&App) -> T) -> T {
@@ -681,6 +728,10 @@ fn refresh(hwnd: HWND) {
         InvalidateRect(hwnd, null(), 0);
         for b in BUTTONS {
             let btn = GetDlgItem(hwnd, b.id as i32);
+            if (NAME_FIRST..=NAME_NEXT).contains(&b.id) {
+                names::update_button(hwnd, *b);
+                continue;
+            }
             if (GROUP_FIRST..=CLEAR_BINDINGS).contains(&b.id) {
                 sensor_ui::update_button(hwnd, *b);
                 continue;
@@ -719,6 +770,7 @@ fn show_panel(hwnd: HWND, next: Panel) {
     if with_app(|a| a.panel == next) {
         return;
     }
+    tips(name_tips::NameTips::clear);
     unsafe {
         if GetCapture() == hwnd {
             ReleaseCapture();
@@ -729,12 +781,19 @@ fn show_panel(hwnd: HWND, next: Panel) {
                 a.view.panel(next.sheet(), PANEL.left / 2);
             }
             a.panel = next;
+            if next == Panel::Names {
+                a.rebuild_names();
+            }
             if next == Panel::Points {
                 a.track_point();
             }
         });
         for b in BUTTONS {
-            let mode = if b.visible(next) { SW_SHOWNA } else { SW_HIDE };
+            let mode = if b.visible(next) && with_app(|a| a.names.visible(b.id)) {
+                SW_SHOWNA
+            } else {
+                SW_HIDE
+            };
             ShowWindow(GetDlgItem(hwnd, b.id as i32), mode);
         }
         if IsWindowVisible(hwnd) != 0 && GetActiveWindow() == hwnd {
@@ -743,6 +802,7 @@ fn show_panel(hwnd: HWND, next: Panel) {
                 Panel::View => GetDlgItem(hwnd, TOP_VIEW as i32),
                 Panel::Dynamics => GetDlgItem(hwnd, MONITOR as i32),
                 Panel::Fans => GetDlgItem(hwnd, EDIT_LAYOUT as i32),
+                Panel::Names => GetDlgItem(hwnd, BACK_GENERAL as i32),
                 _ => GetDlgItem(hwnd, CLOSE_PANEL as i32),
             };
             SetFocus(focus);
@@ -852,6 +912,7 @@ fn command(hwnd: HWND, id: usize) {
             show(hwnd);
         }
         GROUP_FIRST..=CLEAR_BINDINGS => sensor_ui::handle(hwnd, id),
+        NAME_COMPONENTS..=RENAME_FAN => names::handle(hwnd, id),
         AUTO => apply_startup(hwnd, true),
         SETUP if with_app(|a| a.enabled(SETUP)) => setup::choose(hwnd),
         ADMIN if with_app(|a| a.enabled(ADMIN)) => {
@@ -901,6 +962,7 @@ fn sync_scene(hwnd: HWND) {
         a.worker.watch_storage(
             visible
                 && (a.panel == Panel::Sources
+                    || (a.panel == Panel::Names && a.names.selected(NAME_DISKS))
                     || (a.panel == Panel::Points && a.points.hardware == Hardware::Storage)
                     || (!a.panel.sheet()
                         && (a.view.selected == twin::Part::Storage
@@ -937,6 +999,9 @@ fn poll(hwnd: HWND) {
             a.disk_index = 0;
         }
         a.status = current;
+        if redraw && a.panel == Panel::Names {
+            a.rebuild_names();
+        }
         if redraw && a.panel == Panel::Points {
             a.track_point();
         }
@@ -965,6 +1030,14 @@ fn poll(hwnd: HWND) {
             }
         }
         if redraw && IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
+            if with_app(|a| a.panel == Panel::Names) {
+                for b in BUTTONS
+                    .iter()
+                    .filter(|b| (NAME_FIRST..=NAME_NEXT).contains(&b.id))
+                {
+                    names::update_button(hwnd, *b);
+                }
+            }
             if with_app(|a| matches!(a.panel, Panel::Sources | Panel::Points)) {
                 for b in BUTTONS
                     .iter()
@@ -1017,6 +1090,7 @@ fn schedule_motion(hwnd: HWND) {
 }
 
 fn suspend_view(hwnd: HWND) {
+    tips(name_tips::NameTips::clear);
     unsafe {
         KillTimer(hwnd, ANIMATION);
     }
@@ -1072,6 +1146,12 @@ fn assign_disk(hwnd: HWND, slot: Option<usize>) -> io::Result<()> {
 }
 
 fn inspect_action(hwnd: HWND, action: Action) {
+    if action == Action::Rename {
+        if let Some(key) = with_app(App::inspector_key) {
+            names::edit(hwnd, key);
+        }
+        return;
+    }
     if let Action::Assign(slot) = action
         && let Err(e) = assign_disk(hwnd, slot)
     {
@@ -1186,8 +1266,14 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             WM_MOUSEWHEEL => {
                 let (x, y) = pointer(hwnd, lp, true);
-                if with_app(|a| a.panel == Panel::Points && (PANEL.left..PANEL.right).contains(&x))
-                {
+                if with_app(|a| a.panel == Panel::Names && (PANEL.left..PANEL.right).contains(&x)) {
+                    let delta = (wp >> 16) as i16;
+                    if delta != 0 {
+                        names::handle(hwnd, if delta > 0 { NAME_PREV } else { NAME_NEXT });
+                    }
+                } else if with_app(|a| {
+                    a.panel == Panel::Points && (PANEL.left..PANEL.right).contains(&x)
+                }) {
                     let delta = (wp >> 16) as i16;
                     if delta != 0 {
                         sensor_ui::handle(hwnd, if delta > 0 { PREV_POINTS } else { NEXT_POINTS });
@@ -1229,11 +1315,15 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let mut ps = PAINTSTRUCT::default();
                 let dc = BeginPaint(hwnd, &mut ps);
                 if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 && !dc.is_null() {
-                    let renderer_changed = with_app(|app| {
+                    let (renderer_changed, hints) = with_app(|app| {
                         let accelerated = app.view.using_gpu();
-                        paint::window(hwnd, dc, app);
-                        app.view.spinning() && accelerated != app.view.using_gpu()
+                        let hints = paint::window(hwnd, dc, app);
+                        (
+                            app.view.spinning() && accelerated != app.view.using_gpu(),
+                            hints,
+                        )
                     });
+                    tips(|list| list.sync(hwnd, &hints));
                     if renderer_changed {
                         schedule_motion(hwnd);
                     }
@@ -1242,7 +1332,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 return 0;
             }
             WM_PRINTCLIENT if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 && wp != 0 => {
-                with_app(|app| paint::window(hwnd, wp as HDC, app))
+                with_app(|app| paint::window(hwnd, wp as HDC, app));
             }
             WM_SHOWWINDOW if wp == 0 => suspend_view(hwnd),
             WM_SIZE if wp as u32 == SIZE_MINIMIZED => suspend_view(hwnd),
@@ -1263,7 +1353,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             WM_DRAWITEM if lp != 0 && wp != 0 => {
                 let di = &*(lp as *const DRAWITEMSTRUCT);
                 if di.CtlType == ODT_BUTTON {
-                    with_app(|a| paint::button_face(hwnd, di, a));
+                    let hints = with_app(|a| paint::button_face(hwnd, di, a));
+                    tips(|list| list.sync_child(hwnd, di.hwndItem, &hints));
                     return 1;
                 }
             }
@@ -1347,6 +1438,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 DestroyWindow(hwnd);
             }
             WM_DESTROY => {
+                tips(name_tips::NameTips::clear);
                 KillTimer(hwnd, 1);
                 KillTimer(hwnd, ANIMATION);
                 tray::remove(hwnd);
@@ -1438,6 +1530,7 @@ pub fn run() -> io::Result<()> {
             last_disk: None,
             panel: Panel::Closed,
             points: Selection::default(),
+            names: NameList::default(),
             fan_slot: FanSlot::SideUpper,
             fan_view: twin::FanView::Inside,
             worker: Worker::start(settings.clone(), preview),
@@ -1529,7 +1622,9 @@ pub fn run() -> io::Result<()> {
                 if msg.lParam & (1 << 30) != 0 {
                     continue;
                 }
-                if with_app(|a| a.panel != Panel::Closed) {
+                if with_app(|a| a.panel == Panel::Names) {
+                    show_panel(hwnd, Panel::General);
+                } else if with_app(|a| a.panel != Panel::Closed) {
                     show_panel(hwnd, Panel::Closed);
                 } else if change_app(|a| a.view.dismiss()) {
                     sync_scene(hwnd);

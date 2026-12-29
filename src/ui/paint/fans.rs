@@ -5,6 +5,7 @@ impl Canvas {
         let layout = app.settings.dynamics.fans;
         let slot = app.fan_slot;
         let fan = layout.positions[slot as usize];
+        let custom = app.settings.names.get(&NameKey::Fan(slot));
         let installed = layout.installed(slot);
         let diameter = layout.diameter(slot);
         self.chassis_tabs(&format!("已安装 {} 把", layout.count()));
@@ -20,9 +21,13 @@ impl Canvas {
         ] {
             self.text((x, 192, 107, 27), name, 13, false, SOFT, DT_LEFT);
         }
-        self.text(
-            (500, 465, 278, 36),
-            &format!("{}    ·    {diameter} mm", slot.name()),
+        let position = format!("{}    ·    {diameter} mm", slot.name());
+        if custom.is_some() {
+            self.text((500, 484, 212, 20), &position, 12, false, SOFT, DT_LEFT);
+        }
+        self.name_text(
+            (500, 465, 212, if custom.is_some() { 20 } else { 36 }),
+            custom.unwrap_or(&position),
             17,
             true,
             INK,
@@ -89,9 +94,9 @@ impl Canvas {
         );
         let assembly = !installed || app.fan_view == twin::FanView::Assembly;
         if !assembly {
-            self.text(
+            self.name_text(
                 (20, 102, 432, 38),
-                &format!("{}   ·   {diameter} mm", slot.name()),
+                custom.unwrap_or(&position),
                 21,
                 true,
                 INK,
@@ -124,7 +129,12 @@ impl Canvas {
         if selected {
             self.block(1, 1, b.w - 2, b.h - 2, 6, fill);
         }
-        self.text((15, 0, 90, b.h), slot.name(), 14, true, ink, DT_LEFT);
+        let label = app
+            .settings
+            .names
+            .get(&NameKey::Fan(slot))
+            .unwrap_or(slot.name());
+        self.name_text((15, 0, 86, b.h), label, 14, true, ink, DT_LEFT);
         if !layout.fits(slot) {
             self.text(
                 (106, 0, 288, b.h),

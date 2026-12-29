@@ -1,6 +1,6 @@
 use super::*;
 
-const PANELS: [Panel; 8] = [
+const PANELS: [Panel; 9] = [
     Panel::Closed,
     Panel::View,
     Panel::Base,
@@ -9,6 +9,7 @@ const PANELS: [Panel; 8] = [
     Panel::General,
     Panel::Sources,
     Panel::Points,
+    Panel::Names,
 ];
 
 #[test]
@@ -45,7 +46,11 @@ fn base_and_general_settings_are_exclusive() {
         for b in BUTTONS {
             let group = match b.id {
                 POWER | CPU | GPU | PSU | C | F | FAN | RPM | CLOCK_OR_POWER => Panel::Base,
-                SOURCE_AUTO..=SOURCE_DEEPCOOL | ADMIN | SETUP | AUTO | QUIT => Panel::General,
+                SOURCE_AUTO..=SOURCE_DEEPCOOL | ADMIN | SETUP | AUTO | QUIT | OPEN_NAMES => {
+                    Panel::General
+                }
+                BACK_GENERAL..=RESET_NAMES => Panel::Names,
+                RENAME_FAN => Panel::Fans,
                 GROUP_FIRST..=ROUTE_LAST => Panel::Sources,
                 FILTER_FIRST..=CLEAR_BINDINGS => Panel::Points,
                 TOP_VIEW | LEFT_VIEW | RESET | LABELS | EXPLODE => Panel::View,
@@ -73,6 +78,12 @@ fn all_destinations_are_reachable_without_closing_the_current_sheet() {
         assert_eq!(
             panel.shortcut(VK_F5, false),
             Some(panel.toggle(Panel::Points))
+        );
+        assert_eq!(panel.navigate(OPEN_NAMES), Some(Panel::Names));
+        assert_eq!(panel.navigate(BACK_GENERAL), Some(Panel::General));
+        assert_eq!(
+            panel.shortcut(VK_F6, false),
+            Some(panel.toggle(Panel::Names))
         );
         assert_eq!(panel.navigate(SOURCES_TAB), Some(Panel::Sources));
         assert_eq!(panel.navigate(POINTS_TAB), Some(Panel::Points));

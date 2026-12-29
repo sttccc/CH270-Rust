@@ -84,6 +84,8 @@ mod sensors;
 pub use sensors::{GroupStatus, Hardware, Kind, Point, SensorConfig, Target};
 mod fans;
 pub use fans::{FanLayout, FanSlot, FanSpec, SideSize};
+mod names;
+pub use names::{HardwareNames, NameKey};
 
 /// Presentation only. Physical header numbers have no inherent spatial meaning.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +127,8 @@ pub struct Settings {
     pub source: Source,
     pub sensors: SensorConfig,
     pub dynamics: Dynamics,
+    #[serde(skip_serializing_if = "HardwareNames::is_empty")]
+    pub names: HardwareNames,
 }
 
 impl Default for Settings {
@@ -139,6 +143,7 @@ impl Default for Settings {
             source: Source::Auto,
             sensors: SensorConfig::default(),
             dynamics: Dynamics::default(),
+            names: HardwareNames::default(),
         }
     }
 }
@@ -154,6 +159,9 @@ impl Settings {
         let mut s: Self = serde_json::from_slice(bytes)?;
         if s.source == Source::Nvml || !s.sensors.valid() {
             return Err(io::Error::other("配置中的数据来源或测点设置无效"));
+        }
+        if !s.names.valid() {
+            return Err(io::Error::other("配置中的硬件名称无效或重复"));
         }
         let invalid = |name: &str| name.chars().count() > 100 || name.chars().any(char::is_control);
         if invalid(&s.fan)
@@ -311,7 +319,7 @@ pub struct MemoryDetail {
 
 /// The collector sends a digest of a Windows device instance, never the raw
 /// device path. HWiNFO has no such ID, so retain its exact unique group name.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DiskKey {
     pub name: String,
     pub instance: Option<String>,

@@ -13,7 +13,7 @@ const HELP: &str = "最多 30 个字符。留空并保存即可恢复原名。";
 
 // Standard DLGTEMPLATE in dialog units. Each DLGITEMTEMPLATE starts on
 // a DWORD boundary. Only fixed UI strings go into the template.
-fn template() -> Vec<u32> {
+fn template(title: &str) -> Vec<u32> {
     const BUTTON_CLASS: u16 = 0x80;
     const EDIT_CLASS: u16 = 0x81;
     const STATIC_CLASS: u16 = 0x82;
@@ -65,7 +65,7 @@ fn template() -> Vec<u32> {
         0,
         0,
     ];
-    words.extend(wide("设置测点别名"));
+    words.extend(wide(title));
     words.push(10);
     words.extend(wide("Microsoft YaHei UI"));
     for (id, class, style, rect, text) in items {
@@ -91,6 +91,8 @@ fn template() -> Vec<u32> {
 struct Prompt {
     original: Vec<u16>,
     current: Vec<u16>,
+    cue: Vec<u16>,
+    help: &'static str,
     result: Cell<Option<String>>,
 }
 
@@ -124,10 +126,11 @@ unsafe extern "system" fn procedure(dialog: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     EDIT,
                     EM_SETCUEBANNER,
                     1,
-                    w!("输入测点别名") as isize,
+                    state.cue.as_ptr() as isize,
                 );
                 SetDlgItemTextW(dialog, EDIT, state.current.as_ptr());
                 SendDlgItemMessageW(dialog, EDIT, EM_SETSEL, 0, -1);
+                SetDlgItemTextW(dialog, HINT, wide(state.help).as_ptr());
                 // A remote close request may send the owner to the tray.
                 SetTimer(dialog, 1, 300, None);
             }
@@ -135,8 +138,9 @@ unsafe extern "system" fn procedure(dialog: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 EDIT if wp >> 16 == EN_CHANGE as usize => {
                     let valid = read(dialog).is_some();
                     EnableWindow(GetDlgItem(dialog, IDOK), valid as i32);
-                    let hint = if valid {
-                        HELP
+                    let state = GetWindowLongPtrW(dialog, GWLP_USERDATA) as *const Prompt;
+                    let hint = if valid && !state.is_null() {
+                        (*state).help
                     } else {
                         "请使用 30 个以内的可见字符。"
                     };
@@ -184,9 +188,50 @@ unsafe extern "system" fn procedure(dialog: HWND, msg: u32, wp: WPARAM, lp: LPAR
 }
 
 pub(super) fn prompt(hwnd: HWND, original: &str, current: &str) -> Option<String> {
-    let template = template();
+    show_prompt(
+        hwnd,
+        "设置测点别名",
+        &format!("原名    {original}"),
+        current,
+        "输入测点别名",
+        HELP,
+    )
+}
+
+pub(super) fn hardware(
+    hwnd: HWND,
+    category: &str,
+    original: &str,
+    current: &str,
+    changed: bool,
+) -> Option<String> {
+    let help = if changed {
+        "检测到型号变化。请核对名称，保存后确认。"
+    } else {
+        HELP
+    };
+    show_prompt(
+        hwnd,
+        &format!("编辑硬件名称  ·  {category}"),
+        &format!("原名    {original}"),
+        current,
+        "输入硬件显示名称",
+        help,
+    )
+}
+fn show_prompt(
+    hwnd: HWND,
+    title: &str,
+    original: &str,
+    current: &str,
+    cue: &str,
+    help: &'static str,
+) -> Option<String> {
+    let template = template(title);
     let state = Prompt {
-        original: wide(&format!("原名    {original}")),
+        original: wide(original),
+        cue: wide(cue),
+        help,
         current: wide(current),
         result: Cell::new(None),
     };
