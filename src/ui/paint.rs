@@ -251,23 +251,6 @@ impl Canvas {
             INK,
             DT_LEFT,
         );
-        self.block(247, 24, 1, 20, 0, RULE);
-        self.text(
-            (267, 0, 78, twin::TOP),
-            "数字孪生",
-            16,
-            false,
-            SOFT,
-            DT_LEFT,
-        );
-        self.text(
-            (346, 1, 60, twin::TOP),
-            concat!("v", env!("CARGO_PKG_VERSION")),
-            13,
-            false,
-            DIM,
-            DT_LEFT,
-        );
 
         let w = self.s(twin::WIDTH) as usize;
         let h = (self.s(twin::TOP + twin::HEIGHT) - self.s(twin::TOP)) as usize;
@@ -291,13 +274,6 @@ impl Canvas {
                 }
             },
         );
-        let (label, fill, ink) = if a.view.using_gpu() {
-            ("GPU 渲染", TINT, TEAL)
-        } else {
-            ("软件渲染", FILL, SOFT)
-        };
-        self.block(391, 22, 62, 24, 6, fill);
-        self.text((391, 22, 62, 24), label, 12, true, ink, DT_CENTER);
         self.block(0, HEIGHT - 52, WIDTH, 1, 0, RULE);
         if a.panel.sheet() {
             self.text(
