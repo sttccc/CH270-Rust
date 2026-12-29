@@ -67,6 +67,26 @@ impl Canvas {
         }
     }
 
+    pub(super) fn view_menu(&self, a: &App) {
+        self.sheet(VIEW_MENU);
+        self.block(606, 143, 314, 1, 0, RULE);
+        self.block(762, 161, 1, 22, 0, RULE);
+        self.block(606, 201, 314, 1, 0, RULE);
+        self.text((615, 212, 48, 36), "画质", 14, true, INK, DT_LEFT);
+        // Read the actual backend after drawing. A device loss can switch to
+        // software while the menu stays open, without changing the preference.
+        let hint = if a.view.using_gpu() {
+            match a.settings.quality {
+                Quality::Eco => "以原生分辨率绘制，降低显卡负载。",
+                Quality::Balanced => "优先平滑边缘，兼顾画质与流畅度。",
+                Quality::High => "增强部件间的阴影，突出结构细节。",
+            }
+        } else {
+            "当前使用软件渲染，画质选项仅对 GPU 生效。"
+        };
+        self.text((615, 253, 305, 24), hint, 13, false, SOFT, DT_LEFT);
+    }
+
     pub(super) fn view_toggle(&self, b: Button, on: bool, pressed: bool) {
         if pressed {
             self.block(0, 0, b.w, b.h, 7, FILL);

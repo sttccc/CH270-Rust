@@ -115,6 +115,48 @@ impl Image {
         }
     }
 
+    // Both backends use the same visible pixels for hover and digits.
+    // Only rows intersecting the display need to query neighbouring IDs
+    // and recover a world-space position from the depth buffer.
+    fn display_row(
+        &mut self,
+        y: usize,
+        proj: &Projection,
+        ss: usize,
+        quick: bool,
+        part: impl Fn(usize, usize) -> Part,
+        depth: impl Fn(usize, f32, f32) -> f32,
+    ) {
+        let edge = (2 * self.width / WIDTH as usize).max(1);
+        let shift = proj.offset(Part::Display);
+        let v = (y * ss) as f32 + 0.5;
+        for x in 0..self.width {
+            let index = y * self.width + x;
+            if self.ids[index] != Part::Display {
+                continue;
+            }
+            let c = self.pixels[index];
+            if !quick
+                && x >= edge
+                && x + edge < self.width
+                && y >= edge
+                && y + edge < self.height
+                && [(x - edge, y), (x + edge, y), (x, y - edge), (x, y + edge)]
+                    .into_iter()
+                    .any(|(x, y)| part(x, y) != Part::Display)
+            {
+                self.base_edge.push((index, c));
+            }
+            let u = (x * ss) as f32 + 0.5;
+            let z = depth(x, u, v);
+            if z.is_finite()
+                && let Some(s) = spot(proj.world(u, v, z) - shift, index, c)
+            {
+                self.spots.push(s);
+            }
+        }
+    }
+
     pub(super) fn update(&mut self, values: Option<[u16; 4]>, highlight: bool) {
         for &(pixel, original) in &self.base_edge {
             self.pixels[pixel] = if highlight {
@@ -766,6 +808,7 @@ impl Software {
             quick,
             spinning,
             frame,
+            ..
         } = key;
         // Keep full shading at native resolution during continuous motion.
         // Restore supersampling once there are no animated inputs.
@@ -842,6 +885,7 @@ fn render(
     Software::default().render(
         scene,
         super::RenderKey {
+            quality: Default::default(),
             camera,
             selected,
             width,
@@ -853,31 +897,53 @@ fn render(
     )
 }
 
-// Both paths resolve RGB, part and depth at the same sample locations.
-// Build only the small dynamic overlays here. A tick reuses the projected image.
+// Resolve the software frame and build only the small dynamic overlays.
 fn finish(
-    mut reuse: Image,
+    reuse: Image,
     key: super::RenderKey,
     layout: ch270::model::FanLayout,
     ss: usize,
     proj: &Projection,
     sample: impl Fn(usize, usize) -> (u32, Part, f32),
 ) -> Image {
+    let mut out = prepare(reuse, key, layout);
+    for y in 0..key.height {
+        let mut display = false;
+        for x in 0..key.width {
+            let (c, part, _) = sample(x, y);
+            let index = y * key.width + x;
+            out.pixels[index] = c;
+            out.ids[index] = part;
+            out.visible |= 1u16 << (part as u8);
+            display |= part == Part::Display;
+        }
+        if display {
+            out.display_row(
+                y,
+                proj,
+                ss,
+                key.quick,
+                |x, y| sample(x, y).1,
+                |x, _, _| sample(x, y).2,
+            );
+        }
+    }
+    annotate(out, proj, ss)
+}
+
+fn prepare(mut reuse: Image, key: super::RenderKey, layout: ch270::model::FanLayout) -> Image {
     let super::RenderKey {
         width,
         height,
         camera: cam,
-        quick,
         ..
     } = key;
-    let sx = WIDTH as f32 / (width * ss) as f32;
-    let sy = HEIGHT as f32 / (height * ss) as f32;
     // Dimensions are unchanged for almost every frame of a camera move.
     reuse.pixels.resize(width * height, 0);
     reuse.ids.resize(width * height, Part::Empty);
     reuse.spots.clear();
     reuse.base_edge.clear();
-    let mut out = Image {
+    Image {
         angle: cam.angle,
         labels: cam.angle.labels(layout),
         width,
@@ -887,45 +953,14 @@ fn finish(
         spots: reuse.spots,
         base_edge: reuse.base_edge,
         ..Default::default()
-    };
-    // Cache the visible outline while the ID buffer is
-    // available. Hovering shouldn't trigger another 3D render.
-    let edge = (2 * width / WIDTH as usize).max(1);
-    let display_shift = proj.offset(Part::Display);
-    for (y, (pixels, ids)) in out
-        .pixels
-        .chunks_exact_mut(width)
-        .zip(out.ids.chunks_exact_mut(width))
-        .enumerate()
-    {
-        for (x, (pixel, id)) in pixels.iter_mut().zip(ids).enumerate() {
-            let (c, part, depth) = sample(x, y);
-            *pixel = c;
-            *id = part;
-            out.visible |= 1u16 << (part as u8);
-            if part != Part::Display {
-                continue;
-            }
-            let index = y * width + x;
-            if !quick
-                && x >= edge
-                && x + edge < width
-                && y >= edge
-                && y + edge < height
-                && [(x - edge, y), (x + edge, y), (x, y - edge), (x, y + edge)]
-                    .into_iter()
-                    .any(|(x, y)| sample(x, y).1 != Part::Display)
-            {
-                out.base_edge.push((index, c));
-            }
-            let (u, v) = (x as f32 * ss as f32 + 0.5, y as f32 * ss as f32 + 0.5);
-            if depth.is_finite()
-                && let Some(s) = spot(proj.world(u, v, depth) - display_shift, index, c)
-            {
-                out.spots.push(s);
-            }
-        }
     }
+}
+
+// Shared by the software rasterizer and the packed GPU readback. Labels
+// and all click targets are determined from the same depth-tested IDs.
+fn annotate(mut out: Image, proj: &Projection, ss: usize) -> Image {
+    let sx = WIDTH as f32 / (out.width * ss) as f32;
+    let sy = HEIGHT as f32 / (out.height * ss) as f32;
     out.locate_labels(proj, ss);
     // Use the exact projection and ID buffer behind the visible surface.
     // Do not draw through the PCB or allow foreshortened labels to overlap.

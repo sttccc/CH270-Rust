@@ -56,6 +56,16 @@ pub enum PsuField {
     Power,
 }
 
+/// Preference for the 3D viewport only. Older settings use the balanced preset.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Quality {
+    Eco,
+    #[default]
+    Balanced,
+    High,
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
@@ -126,6 +136,7 @@ pub struct Settings {
     pub fan: String,
     pub source: Source,
     pub sensors: SensorConfig,
+    pub quality: Quality,
     pub dynamics: Dynamics,
     #[serde(skip_serializing_if = "HardwareNames::is_empty")]
     pub names: HardwareNames,
@@ -142,6 +153,7 @@ impl Default for Settings {
             fan: "CPU".into(),
             source: Source::Auto,
             sensors: SensorConfig::default(),
+            quality: Quality::default(),
             dynamics: Dynamics::default(),
             names: HardwareNames::default(),
         }
@@ -505,6 +517,25 @@ mod tests {
         assert!(!serde_json::to_string(&s).unwrap().contains("interval"));
         let no_fan = Settings::decode(br#"{"interval":7,"fan":""}"#).unwrap();
         assert_eq!(no_fan.page(), Page::CpuClock);
+    }
+
+    #[test]
+    fn quality_round_trips_without_changing_the_display() {
+        let mut s = Settings::decode(br#"{"mode":"GPU","source":"hwinfo"}"#).unwrap();
+        assert_eq!(s.quality, Quality::Balanced);
+        for (quality, name) in [
+            (Quality::Eco, "eco"),
+            (Quality::Balanced, "balanced"),
+            (Quality::High, "high"),
+        ] {
+            s.quality = quality;
+            assert_eq!(serde_json::to_value(&s).unwrap()["quality"], name);
+            let back = Settings::decode(&serde_json::to_vec(&s).unwrap()).unwrap();
+            assert_eq!(back, s);
+            assert_eq!(back.page(), Page::Gpu);
+            assert_eq!(back.source, Source::Hwinfo);
+        }
+        assert!(Settings::decode(br#"{"quality":"unknown"}"#).is_err());
     }
 
     #[test]

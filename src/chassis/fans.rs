@@ -249,6 +249,9 @@ impl Mesh {
         // edge. More samples near the tip preserve the outline during motion.
         let start = self.faces.len();
         let hand = if reverse { -1. } else { 1. };
+        // Moulded plastic from root to tip. Let the curvature supply the
+        // highlight instead of painting bright bands across each blade.
+        const BLADE: u32 = 0xb8d0df;
         for i in 0..9 {
             let phase = seed + TAU * i as f32 / 9.;
             const SPANS: usize = 8;
@@ -258,7 +261,8 @@ impl Mesh {
                 let width = 0.41 + 0.17 * t;
                 let pitch = 1.07 - 0.33 * t;
                 let sweep = hand * (0.46 * t * t - 0.06 * t);
-                [-0.5, -0.36, -0.02, 0.36, 0.5].map(|k| {
+                // Equal chord steps reduce the longest facet around the tip.
+                [-0.5, -0.25, 0., 0.25, 0.5].map(|k| {
                     let radius = r * (0.284 + 0.618 * t - 0.072 * k * k * t.powi(5));
                     let radial = ray(phase + sweep - k * width);
                     let tangent = n.cross(radial);
@@ -272,24 +276,28 @@ impl Mesh {
                     (center + radial * radius + n * height, dt.cross(dk).unit())
                 })
             });
-            let bevel = n * (0.68 * hand);
             for rows in grid.windows(2) {
-                for (k, col) in [0xd1e4ec, 0xb8d0df, 0xb8d0df, 0x93afc4]
-                    .into_iter()
-                    .enumerate()
-                {
-                    self.smooth_quad(
-                        col,
-                        [rows[0][k], rows[1][k], rows[1][k + 1], rows[0][k + 1]],
-                    );
+                for (a, b) in rows[0].windows(2).zip(rows[1].windows(2)) {
+                    self.smooth_quad(BLADE, [a[0], b[0], b[1], a[1]]);
                 }
-                let (a, b) = (rows[0][0].0, rows[1][0].0);
-                self.quad(WHITE, a, b, b - bevel, a - bevel);
             }
-            for edge in grid[SPANS].windows(2) {
-                let (a, b) = (edge[0].0, edge[1].0);
-                self.quad(SILVER, a, b, b - bevel, a - bevel);
-            }
+            // Average tangents along each rim, keeping the crease where
+            // the swept leading edge meets the circumferential tip.
+            let bevel = n * (0.68 * hand);
+            let mut rim = |points: &[V]| {
+                let normal = |i: usize| {
+                    let t = points[(i + 1).min(points.len() - 1)] - points[i.saturating_sub(1)];
+                    bevel.cross(t).unit()
+                };
+                let mut na = normal(0);
+                for (j, pair) in points.windows(2).enumerate() {
+                    let (a, b, nb) = (pair[0], pair[1], normal(j + 1));
+                    self.smooth_quad(BLADE, [(a, na), (b, nb), (b - bevel, nb), (a - bevel, na)]);
+                    na = nb;
+                }
+            };
+            rim(&grid.map(|row| row[0].0));
+            rim(&grid[SPANS].map(|p| p.0));
         }
         // The enamel on the front cap turns with the impeller. The surface
         // underneath is rotationally symmetric and stays in the static layer.
@@ -319,6 +327,41 @@ mod tests {
     use super::*;
     use crate::chassis::{Face, case};
     use crate::model::SideSize;
+
+    #[test]
+    fn moving_blades_have_a_continuous_finish_and_sub_mm_tip_error() {
+        let mut layout = FanLayout {
+            side: SideSize::Mm140,
+            ..Default::default()
+        };
+        let slot = FanSlot::SideUpper;
+        let r = f32::from(layout.diameter(slot)) / 2.;
+        for reverse in [false, true] {
+            layout.positions[slot as usize].reverse_blade = reverse;
+            let mesh = Mesh::fan_preview(layout, slot);
+            let radius = |p: V| p.0.hypot(p.1);
+            let mut material = None;
+            let mut worst = 0_f32;
+            for f in &mesh.faces {
+                // Exclude the motor's painted emblem.
+                if f.rotor.is_none() || radius(f.vertices[0]) < 0.2 * r {
+                    continue;
+                }
+                let finish = f.finish();
+                assert_eq!(finish, *material.get_or_insert(finish));
+                assert!(f.has_smooth_normals() && finish.metal == 0);
+                let [a, b, c] = f.vertices;
+                for (p, q) in [(a, b), (b, c), (c, a)] {
+                    if radius(p).min(radius(q)) > 0.88 * r {
+                        // Radial error at the midpoint of a tip chord, in mm.
+                        let sag = (radius(p) + radius(q)) * 0.5 - radius((p + q) * 0.5);
+                        worst = worst.max(sag);
+                    }
+                }
+            }
+            assert!(worst > 0. && worst < 0.2, "tip error {worst} mm");
+        }
+    }
 
     #[test]
     fn fan_surfaces_follow_their_winding_and_rotors_clear_the_inlet() {

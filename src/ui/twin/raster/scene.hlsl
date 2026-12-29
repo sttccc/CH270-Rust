@@ -7,7 +7,7 @@ cbuffer Camera : register(b0) {
     float4 horizontal, vertical, eye; // eye.w = PCB inspection light
     float4 projection; // centre in pixels, scale, eye distance
     float4 canvas;     // raster size, samples per axis, selected part
-    float4 mode;       // perspective, part separation, ground opacity, reserved
+    float4 mode;       // perspective, part separation, ground opacity, quality (eco=0, high=2)
     float4 viewport;   // logical size, zoom, highlight strength
     float4 delta[16]; // translation and hidden flag, shared with the CPU renderer
     Spin spins[11];
@@ -100,8 +100,6 @@ Fragment geometry(Vertex v) {
     if (v.color == 0x0bb7d8deu) {
         // Front glass alone. Wire mesh remains a separate coverage integral.
         f.gloss = -1;
-        float q = 1 - abs(eye.z);
-        a += (uint)(63 * q * q * q * q * q);
     }
     f.wire = v.zoneOrWire > 255u ? v.zoneOrWire : 0;
     uint zone = f.wire ? 0 : v.zoneOrWire;
@@ -125,11 +123,22 @@ float2 wireIntegral(float2 t, float duty) {
 float4 surface(Fragment f) : SV_Target {
     float3 c = f.color.rgb;
     if (f.gloss < 0) {
-        // Faint moving softbox on the glass, no change to depth or picks.
-        float slant = f.local.x - 0.38*f.local.y + 210*eye.x;
-        float beam = saturate(1 - abs(slant) / 54);
-        beam = max(beam, 0.53*saturate(1 - abs(slant + 64) / 8));
-        return float4(lerp(c, 1, beam), f.color.a + beam*beam*0.088);
+        // A continuous reflection across both triangles of the pane.
+        // A straight-on look through the window stays almost clear, while
+        // grazing angles pick up the reflected strip light and bevel.
+        float3 v = normalize(eye.xyz * projection.w -
+                             (f.local + delta[1].xyz) * mode.x);
+        float q = saturate(1 - abs(v.z));
+        float rim = q*q*q*q*q;
+        float slant = (f.local.x+22) - 0.34*(f.local.y-29) + 236*eye.x + 48*eye.y;
+        float beam = 1 - smoothstep(4, 62, abs(slant));
+        beam += 0.42*(1 - smoothstep(0, 10, abs(slant+69)));
+        float2 border = float2(118,206) - abs(f.local.xy - float2(-22,29));
+        float edge = 1 - smoothstep(0, 1.8, min(border.x,border.y));
+        float light = (0.032 + 0.075*q)*beam + 0.11*edge;
+        float alpha = f.color.a * 0.67 + 0.26*rim + light;
+        float3 glass = lerp(c, float3(0.94,0.99,1), saturate(beam + 0.7*edge + rim));
+        return float4(glass, alpha);
     }
     if (f.gloss > 0) {
         float t = dot(f.local, float3(1, 0.31, 0.32)) * 0.006;
@@ -149,6 +158,9 @@ float4 surface(Fragment f) : SV_Target {
         float2 span = max(fwidth(t), 0.0001);
         float2 area = saturate((wireIntegral(t + span * 0.5, duty)
                               - wireIntegral(t - span * 0.5, duty)) / span);
+        // Keep the mean transmission of the screen as cells approach
+        // the Nyquist limit of the final image. Filter each axis separately.
+        area = lerp(area, duty, smoothstep(0.37, 1.10, span * canvas.z));
         // No extra wire along the border where the panel meets the frame.
         float2 last = roof ? float2(17, 12) : float2(12, 25);
         area *= saturate((last + 0.5 - abs(uv / 8)) / span + 0.5);
@@ -206,28 +218,48 @@ float4 studio(float4 pos : SV_Position) : SV_Target {
 Texture2D<float4> colors : register(t0);
 Texture2D<float> depths : register(t1);
 
+// A pair of opposite depth samples distinguishes a recess from a
+// tilted surface. On a flat plane the opposing slopes cancel. Reject
+// distant layers so blades cast local shadows, not halos across the case.
+float occlusion(int2 p, int2 o, float z) {
+    float2 d = 2 * (float2(depths[p-o], depths[p+o]) - z);
+    float2 delta = saturate((d - 0.00085) * 430) * saturate((0.055 - d) * 40);
+    float crease = saturate((d.x + d.y) * 680 + 0.10);
+    float silhouette = saturate(-min(d.x,d.y) * 20);
+    return (delta.x + delta.y) * max(crease, 0.38*silhouette);
+}
+
 float3 shaded(int2 p, int ss) {
     float4 c = colors[p];
     if (c.a == 0) return c.rgb;
     int r = max(2, (int)(canvas.y / 200.0));
+    // All taps fit in Sweep::guard including the extra reconstruction texel.
     if (any(p < 2*r) || any(p + 2*r >= canvas.xy)) return c.rgb;
-    int2 offsets[4] = { int2(1,0), int2(0,1), int2(2,2), int2(-2,2) };
-    float z = depths[p];
     float shade = 0;
-    [unroll] for (int i = 0; i < 4; ++i) {
-        int2 o = offsets[i] * r;
-        float2 d = 2 * (float2(depths[p-o], depths[p+o]) - z);
-        // Gradual depth rejection prevents a dark pixel popping in and
-        // out as a blade passes over a fin or the user rotates the case.
-        float2 contact = saturate((d - 0.0018) * 340) * saturate((0.065 - d) * 46);
-        shade += 19 * (contact.x + contact.y);
+    [branch] if (mode.w > 0) {
+        float z = depths[p];
+        int h = (r + 1) >> 1;
+        // Complementary pairs within a 2x2 footprint. No temporal jitter
+        // or frame history, so animation and partial redraws are identical.
+        bool diagonal = ss == 2 && ((p.x ^ p.y) & 1);
+        int2 a = diagonal ? int2(r,h) : int2(r,0);
+        int2 b = diagonal ? int2(-h,r) : int2(0,r);
+        float near = occlusion(p,a,z) + occlusion(p,b,z);
+        [branch] if (mode.w > 1) {
+            near += occlusion(p,int2(h,h),z) + occlusion(p,int2(h,-h),z);
+            float wide = occlusion(p,int2(2*r,h),z) + occlusion(p,int2(-h,2*r),z)
+                       + occlusion(p,int2(r,2*r),z) + occlusion(p,int2(2*r,-r),z);
+            shade = near * 21 + wide * 11;
+        } else {
+            shade = near * 33;
+        }
     }
     if (round(c.a * 255) == canvas.w) {
         int2 x = int2(ss, 0), y = int2(0, ss);
         if (any(float4(colors[p-x].a, colors[p+x].a, colors[p-y].a, colors[p+y].a) != c.a))
             return lerp(c.rgb, float3(0, 167, 142) / 255, viewport.w);
     }
-    return lerp(c.rgb, float3(15, 35, 49) / 255, shade / 256);
+    return lerp(c.rgb, float3(15, 35, 49) / 255, min(shade / 256, 0.45));
 }
 
 // A narrow reconstruction filter extends one subpixel beyond the central

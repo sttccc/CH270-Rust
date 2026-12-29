@@ -1,6 +1,6 @@
 # CH270 Rust
 
-**v0.5.8 本地材质与光照实验版 · Windows 10 / 11 x64**　[硬件名称管理](#硬件名称管理) · [从源码构建](#从源码构建) · [English](#english)
+**v0.5.8 本地画质优化版 · Windows 10 / 11 x64**　[硬件名称管理](#硬件名称管理) · [从源码构建](#从源码构建) · [English](#english)
 
 **最新正式版 v0.5.6**　[下载 ZIP](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip) · [SHA-256 校验文件](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.6/CH270-Rust-v0.5.6-Windows-x64.zip.sha256) · [发布说明](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.6)
 
@@ -8,7 +8,9 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 **试用 v0.5.8**　解压本地实验包后，在程序目录运行 `.\ch270.exe --preview`。拖动机箱观察前玻璃的反光和金属、塑料的高光变化，按 `F3` 开关温度着色。预览可与旧版并行，不写入底座、设置或登录任务。
 
-![v0.5.8 实验版窗口，展示新材质、光照和局部温度提示](docs/images/CH270-studio.png)
+**调整画质**　打开 [视图 → 画质](docs/images/CH270-view.png)，在同一视角切换三档。默认「均衡」。画质选项只改变电脑上的 3D 画面，正常运行时会记住选择，只读预览下仅本次有效。
+
+![v0.5.8 画质优化版窗口](docs/images/CH270-studio.png)
 
 **硬件名称管理**　从 v0.5.7 起，可按 `F6` 给硬盘起名「系统盘」「游戏盘」，给机箱风扇标上「顶部排风」「显卡进风」。以上 v0.5.6 正式包仍使用默认硬件名称。
 
@@ -18,13 +20,13 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 ## 操作入口
 
-页首为 v0.5.8 实验版窗口，硬件名称管理截图来自 v0.5.7，其余截图和演示沿用 v0.5.6 或更早版本。
+页首和视图菜单来自 v0.5.8 画质优化版，硬件名称管理截图来自 v0.5.7，其余截图和演示沿用 v0.5.6 或更早版本。
 
 [对照查看 v0.5.6 正式版主界面](docs/images/CH270.png)
 
 | 入口 | 常用操作 | 快捷键 |
 | --- | --- | --- |
-| [视图](docs/images/CH270-view.png) | 俯视、左视、硬件标注、拆解视图、重置视角 | — |
+| [视图](docs/images/CH270-view.png) | 俯视、左视、硬件标注、拆解视图、重置视角、画质 | — |
 | 机箱 | 在[动态监测](docs/images/CH270-dynamics.png)切换温度着色、风扇动画和转速绑定，在[风扇布局](docs/images/CH270-fans.png)调整安装位置和风向 | `F3` 打开动态监测 |
 | 设置 → [常规](docs/images/CH270-general.png) | 选择全局来源、打开安装选项、检查权限、管理登录启动或退出程序 | `Ctrl+,` |
 | 设置 → [硬件来源](docs/images/CH270-sources.png) | 为六类硬件分别选源，查看各组实际来源和异常提示 | — |
@@ -160,7 +162,15 @@ v0.5.8 将 CPU 温度提示集中到散热器的通风孔点阵和饰条，显�
 
 **v0.5.8 材质与光照**　编译时生成摄影棚环境贴图，预计算漫反射和五档粗糙度的 GGX 反射。绘制时根据材质的金属度、粗糙度和观察角度调整高光。窗口沿用 Direct3D 11 和 GDI，保留软件渲染回退。传感器采集和实体底座控制保持不变。
 
-打开 **机箱 → 风扇布局** 可以近看叶尖、轮毂和进风口的曲面。使用 GPU 时，默认窗口在 100% 至 200% 的系统缩放下，拖动、惯性转动和静止均使用 2 × 2 超采样。顶板和侧板按网线覆盖面积绘制，减少斜视时的闪烁。窗口像素过多或显存分配失败时，回退到原生分辨率并平滑边缘。连续点选硬件时，镜头沿当前运动方向平滑转向新目标。
+| 视图 → 画质 | GPU 绘制方式 | 使用建议 |
+| --- | --- | --- |
+| 低功耗 | 原生分辨率，保留边缘平滑，关闭屏幕空间环境光遮蔽 | 日常常开，或希望降低显存开销 |
+| 均衡（默认） | 优先 2 × 2 超采样，按相邻深度计算局部阴影 | 拖动、转场和查看实时读数 |
+| 精细 | 优先 2 × 2 超采样，用两组采样半径加强缝隙阴影 | 近看鳍片、风扇和 PCB 等细节 |
+
+软件渲染沿用自己的采样策略，菜单会保留你为 GPU 选择的档位。画质与温度显示、采集频率及风扇转速绑定相互独立。
+
+打开 **机箱 → 风扇布局** 可以近看叶尖、轮毂和进风口的曲面。使用 GPU 的均衡或精细档时，默认窗口在 100% 至 200% 的系统缩放下，拖动、惯性转动和静止均使用 2 × 2 超采样。顶板和侧板按网线覆盖面积绘制，减少斜视时的闪烁。窗口像素过多或显存分配失败时，回退到原生分辨率并平滑边缘。连续点选硬件时，镜头沿当前运动方向平滑转向新目标。
 
 视角固定且只有扇叶转动时，显卡只重绘风扇及其附近的阴影区域，只将变化区域传回内存。软件渲染会缓存机箱与背景，使用原生分辨率。叶片静止且画面未变时复用上一帧，温度颜色、布局或视角变化时重新绘制。最小化或收进托盘后释放模型和画面缓冲，保留可复用的显卡连接，继续采集和刷新底座。
 
@@ -230,7 +240,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 | v0.5.5 · 本地预览版 | 顶栏精简为视图、机箱、设置。动态监测和风扇布局可直接切换。数据来源和登录启动移到设置，底座只保留数显控制。 |
 | [v0.5.6 · 正式版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.6) | 合入 v0.5.5 的导航改进。六类硬件独立选源，支持 NVML、测点别名和手动绑定。改进转场、旋转抗锯齿和风扇局部重绘。 |
 | v0.5.7 · 本地预览版 | 支持自定义硬件名称。按 `F6` 集中管理，或直接在硬件详情和风扇布局中改名。 |
-| v0.5.8 · 本地实验版 | 改进 3D 材质、摄影棚光照和前玻璃反光。改用局部温度提示，保留芯片和 PCB 温区。 |
+| v0.5.8 · 本地画质优化版 | 加入三档画质并优化拖动响应。改进 3D 材质、摄影棚光照和前玻璃反光。改用局部温度提示，保留芯片和 PCB 温区。 |
 
 后续先完善 v0.5.x 的硬件兼容性和交互，再规划 v0.6.0。
 
@@ -351,6 +361,8 @@ CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGI
 ### Materials and lighting in the local v0.5.8 experiment
 
 Run `.\ch270.exe --preview` to see the [new window](docs/images/CH270-studio.png) alongside your current version. Rotate the case to compare glass reflections, metal and plastic. Press `F3` to toggle temperature colors. The CPU cooler uses its vent pattern and trim for temperature cues. The graphics card uses local accents. Chip and PCB readings retain their individual color zones.
+
+Open **视图 → 画质** to switch between Eco (native resolution), Balanced (default) and High (wider contact shadows). Changes apply immediately to the GPU viewport. Software rendering uses its own sampling policy. Preview mode does not save your choice.
 
 The build generates a studio environment map with diffuse lighting and five GGX roughness levels. The included GLB shares the base colors, metallic and roughness values. Direct3D 11 rendering, the software fallback, GDI composition, sensor collection and physical display control follow the existing design.
 

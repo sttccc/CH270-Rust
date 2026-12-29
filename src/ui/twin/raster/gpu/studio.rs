@@ -1,6 +1,6 @@
 //! Reproducible view timing and optional 32-bit BMP captures, without a window.
 use crate::ui::twin::{Camera, Image, Part, View, display};
-use ch270::model::{Metrics, Settings, Snapshot};
+use ch270::model::{Metrics, Quality, Settings, Snapshot};
 use std::{
     fs::File,
     io::{self, Write},
@@ -70,7 +70,17 @@ fn measure(
 #[test]
 #[ignore = "requires D3D11, uses simulated readings and no HID"]
 fn fixed_scene() {
-    let settings = Settings::default();
+    let quality = match std::env::var("CH270_STUDIO_QUALITY").as_deref() {
+        Ok("eco") => Quality::Eco,
+        Ok("high") => Quality::High,
+        Ok("balanced") | Err(_) => Quality::Balanced,
+        Ok(other) => panic!("unexpected studio preset {other}"),
+    };
+    println!("studio quality {quality:?}");
+    let settings = Settings {
+        quality,
+        ..Default::default()
+    };
     let mut snap = Snapshot {
         cpu: Some(Metrics {
             temp_c: 68.,
@@ -97,7 +107,8 @@ fn fixed_scene() {
         ..Default::default()
     };
     view.camera = front;
-    view.live.sync(&settings, &snap, true);
+    view.enable_motion(true);
+    view.synchronize(&settings, &snap, true);
     assert!(view.spinning());
     // Establish a deterministic step origin; discard the initial long gap.
     let start = Instant::now() + Duration::from_secs(1);
@@ -123,7 +134,7 @@ fn fixed_scene() {
         advance(v);
     });
     view.camera = front;
-    view.live.pause();
+    view.enable_motion(false);
     view.live.frame.phases.fill(0.);
     measure(&mut view, led, "cached", |_, _| {});
 

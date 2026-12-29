@@ -8,7 +8,7 @@ mod raster;
 #[cfg(test)]
 mod tests;
 
-use ch270::model::{FanLayout, FanSlot, Mode, Page, Settings, Snapshot};
+use ch270::model::{FanLayout, FanSlot, Mode, Page, Quality, Settings, Snapshot};
 use mesh::{Mesh, V};
 pub(super) use raster::Image;
 use std::cell::RefCell;
@@ -87,6 +87,7 @@ pub(super) struct View {
     moved: bool,
     pan: bool,
     prefer_gpu: bool,
+    quality: Quality,
     animations: bool,
     live: live::State,
     flight: Option<motion::Flight>,
@@ -108,6 +109,7 @@ struct Cache {
 
 #[derive(Clone, Copy, PartialEq)]
 struct RenderKey {
+    quality: Quality,
     camera: Camera,
     selected: Part,
     width: usize,
@@ -153,6 +155,7 @@ impl View {
         }
     }
     pub fn synchronize(&mut self, settings: &Settings, snap: &Snapshot, visible: bool) {
+        self.quality = settings.quality;
         let layout = settings.dynamics.fans;
         if self.layout != layout {
             self.layout = layout;
@@ -431,6 +434,7 @@ impl View {
         let quick = (self.dragging() && self.moved) || (self.animating() && !self.using_gpu());
         let frame = self.live.frame;
         let key = RenderKey {
+            quality: self.quality,
             camera,
             selected,
             width,

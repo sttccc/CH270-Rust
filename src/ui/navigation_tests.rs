@@ -53,7 +53,9 @@ fn base_and_general_settings_are_exclusive() {
                 RENAME_FAN => Panel::Fans,
                 GROUP_FIRST..=ROUTE_LAST => Panel::Sources,
                 FILTER_FIRST..=CLEAR_BINDINGS => Panel::Points,
-                TOP_VIEW | LEFT_VIEW | RESET | LABELS | EXPLODE => Panel::View,
+                TOP_VIEW | LEFT_VIEW | RESET | LABELS | EXPLODE | QUALITY_ECO..=QUALITY_HIGH => {
+                    Panel::View
+                }
                 _ => continue,
             };
             assert_eq!(b.visible(panel), panel == group, "{panel:?}: {}", b.text);

@@ -31,11 +31,7 @@ impl Face {
         // Paint and moulded plastics are dielectrics even on metal panels.
         if self.rotor.is_some() {
             return match c {
-                0xd1e4ec => F::new(0xe0e6eb, 0, 1),
                 0xb8d0df => F::new(0xc0cdda, 0, 2),
-                0x93afc4 => F::new(0x96a5b6, 0, 2),
-                SILVER => F::new(0xc4cdd5, 222, 1),
-                WHITE => F::new(0xf0f2f3, 0, 2),
                 _ => F::new(c, 0, 2),
             };
         }
@@ -48,7 +44,11 @@ impl Face {
             (Part::Case | Part::Display | Part::Psu, SILVER) => F::new(0xd9dee3, 22, 2),
             (Part::Display, 0x071921) => F::new(0x04151a, 0, 0),
             (Part::Cpu, WHITE) => F::new(0xf6f7f7, 40, 2),
-            (Part::Cpu, SILVER) => F::new(0xb6c1ce, 238, 1),
+            // Air gaps expose the two recessed faces of each cooler fin.
+            // Keep the thin outer edges light and shade the interior equally
+            // on every fin, independent of its index in the stack.
+            (Part::Cpu, SILVER) if self.normal.2.abs() > 0.99 => F::new(0x697989, 162, 3),
+            (Part::Cpu, SILVER) => F::new(0xe2eaf0, 132, 2),
             (Part::Cpu | Part::Gpu, EDGE) => F::new(0x6b7a88, 192, 2),
             (Part::CpuLid, _) | (_, 0xb4c8d1 | 0xb6c7ce | 0x91a7bd) => F::new(c, 218, 1),
             (Part::GpuPcb, 0x192f42) => F::new(0x101e2b, 0, 3),

@@ -61,6 +61,7 @@ fn changing_temperature_and_fan_motion_do_not_retain_stale_pixels() {
     let mesh = mesh::case();
     let mut software = raster::Software::default();
     let mut key = RenderKey {
+        quality: Quality::default(),
         camera: Camera {
             pitch: 0.7,
             ..Default::default()
@@ -95,6 +96,7 @@ fn one_tachometer_moves_only_its_own_visible_gpu_fan() {
     let mesh = mesh::case();
     let mut renderer = raster::Software::default();
     let mut key = RenderKey {
+        quality: Quality::default(),
         camera: view.camera,
         selected: view.selected,
         quick: false,
@@ -155,6 +157,7 @@ fn each_temperature_changes_visible_geometry_on_its_inspection_page() {
             view.toggle_lid();
         }
         let mut key = RenderKey {
+            quality: Quality::default(),
             camera: view.camera,
             selected: part,
             quick: true,
@@ -505,6 +508,7 @@ fn inspecting_the_intake_shows_the_moving_rotor_through_the_filter() {
     let mesh = mesh::case();
     let mut renderer = raster::Software::default();
     let mut key = RenderKey {
+        quality: Quality::default(),
         camera: v.camera,
         selected: v.selected,
         quick: false,

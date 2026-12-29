@@ -33,8 +33,23 @@ pub(super) struct Surface {
     old: HGDIOBJ,
 }
 
+fn bitmap_info(w: i32, h: i32) -> BITMAPINFO {
+    BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
 impl Surface {
-    fn new(dc: HDC, w: i32, h: i32, dpi: u32) -> Option<Self> {
+    fn new(dc: HDC, w: i32, h: i32, dpi: u32, window: bool) -> Option<Self> {
         if w <= 0 || h <= 0 {
             return None;
         }
@@ -43,7 +58,27 @@ impl Surface {
             if mem.is_null() {
                 return None;
             }
-            let bitmap = CreateCompatibleBitmap(dc, w, h);
+            // The model is already BGRX. Copy it directly into the reusable
+            // window bitmap instead of converting it on every camera move.
+            // Keep compatible bitmaps for controls and as a fallback.
+            let mut bits = null_mut();
+            let mut bitmap = null_mut();
+            if window {
+                bitmap = CreateDIBSection(
+                    dc,
+                    &bitmap_info(w, h),
+                    DIB_RGB_COLORS,
+                    &mut bits,
+                    null_mut(),
+                    0,
+                );
+            }
+            let dib = if bitmap.is_null() {
+                bitmap = CreateCompatibleBitmap(dc, w, h);
+                None
+            } else {
+                (!bits.is_null()).then_some((bits.cast::<u32>(), w, h))
+            };
             if bitmap.is_null() {
                 DeleteDC(mem);
                 return None;
@@ -60,6 +95,7 @@ impl Surface {
                 canvas: Canvas {
                     dc: mem,
                     dpi,
+                    dib,
                     fonts: Default::default(),
                     hints: Default::default(),
                 },
@@ -99,6 +135,7 @@ impl Drop for Surface {
 
 struct Canvas {
     dc: HDC,
+    dib: Option<(*mut u32, i32, i32)>,
     dpi: u32,
     hints: RefCell<Vec<(RECT, String)>>,
     fonts: RefCell<std::collections::HashMap<(i32, bool, bool), HFONT>>,
@@ -314,27 +351,35 @@ impl Canvas {
                 }
             }
             if a.panel == Panel::View {
-                self.sheet(VIEW_MENU);
-                self.block(606, 143, 314, 1, 0, RULE);
-                self.block(762, 161, 1, 22, 0, RULE);
+                self.view_menu(a);
             }
         }
     }
 
     fn model(&self, image: &twin::Image) {
         let (w, h) = (image.width as i32, image.height as i32);
-        let bitmap = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+        let y = self.s(twin::TOP);
+        if let Some((pixels, width, height)) = self.dib
+            && w == width
+            && y >= 0
+            && y + h <= height
+            && image.pixels.len() == image.width * image.height
+        {
+            // The 32-bit top-down DIB has exactly width * 4 bytes per row.
+            // Finish any queued GDI work before touching the selected bitmap.
+            // This canvas and the allocation are owned by the UI thread until
+            // Surface::drop restores the old bitmap.
+            unsafe {
+                GdiFlush();
+                std::ptr::copy_nonoverlapping(
+                    image.pixels.as_ptr(),
+                    pixels.add(y as usize * image.width),
+                    image.pixels.len(),
+                );
+            }
+            return;
+        }
+        let bitmap = bitmap_info(w, h);
         unsafe {
             SetDIBitsToDevice(
                 self.dc,
@@ -480,6 +525,9 @@ impl Canvas {
         let snap = &a.status.snapshot;
         let s = &a.settings;
         let angle = image.angle;
+        // The open view menu consumes clicks. Flow the entire right column
+        // below its shadow until the regular hit boxes become active again.
+        let mut next = VIEW_MENU.bottom + 30;
         for (i, tag) in image.labels.iter().enumerate() {
             let (x, top) = tag.pos;
             let part = tag.part;
@@ -499,9 +547,13 @@ impl Canvas {
                 Part::Psu => "PSU   电源",
                 _ => "FAN   风扇",
             };
-            let y = top + twin::TOP;
             let focus = a.view.selected == part;
             let right = x > twin::WIDTH / 2;
+            let mut y = top + twin::TOP;
+            if a.panel == Panel::View && right {
+                y = y.max(next);
+                next = y + 116;
+            }
             let start = if right { x - 4 } else { x + 136 };
             let mid = y + 14;
             if let Some((px, py)) = image.anchors[i] {
@@ -1468,7 +1520,7 @@ pub(super) fn window(hwnd: HWND, dc: HDC, a: &App) -> Vec<(RECT, String)> {
         .as_ref()
         .is_none_or(|s| s.size != (r.right, r.bottom) || s.canvas.dpi != dpi)
     {
-        *surface = Surface::new(dc, r.right, r.bottom, dpi);
+        *surface = Surface::new(dc, r.right, r.bottom, dpi, true);
     }
     if let Some(s) = surface.as_ref() {
         s.canvas.window(a);
@@ -1479,7 +1531,13 @@ pub(super) fn window(hwnd: HWND, dc: HDC, a: &App) -> Vec<(RECT, String)> {
 }
 pub(super) fn button_face(hwnd: HWND, di: &DRAWITEMSTRUCT, app: &App) -> Vec<(RECT, String)> {
     if let Some(b) = BUTTONS.iter().find(|b| b.id == di.CtlID as usize)
-        && let Some(s) = Surface::new(di.hDC, di.rcItem.right, di.rcItem.bottom, scale(hwnd))
+        && let Some(s) = Surface::new(
+            di.hDC,
+            di.rcItem.right,
+            di.rcItem.bottom,
+            scale(hwnd),
+            false,
+        )
     {
         s.canvas.button(*b, app, di.itemState);
         s.present(di.hDC);

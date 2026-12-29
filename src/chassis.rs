@@ -254,12 +254,12 @@ impl Mesh {
         let (base, smooth, fans) = if preview {
             (0, 0, 1)
         } else {
-            (26_000, 1024, 5 + layout.count())
+            (26_000, 1536, 5 + layout.count())
         };
         Self {
             layout,
             faces: Vec::with_capacity(base + 2700 * fans),
-            vertex_normals: Vec::with_capacity(smooth + 1344 * fans),
+            vertex_normals: Vec::with_capacity(smooth + 1560 * fans),
             rotors: Vec::with_capacity(fans),
             ..Default::default()
         }
@@ -347,7 +347,13 @@ impl Mesh {
         let w = (end - p).unit();
         let u = w.cross(if w.1.abs() < 0.9 { Y } else { Z }).unit() * r;
         let v = w.cross(u);
-        let steps = if r >= 3. { 12 } else { 8 };
+        let steps = if r < 0.5 {
+            6
+        } else if r < 3. {
+            8
+        } else {
+            12
+        };
         let ray = |i| {
             let (sin, cos) = (TAU * (i % steps) as f32 / steps as f32).sin_cos();
             u * cos + v * sin
@@ -505,14 +511,17 @@ impl Mesh {
                 V(2. * opening, 3., 5.),
             );
         }
+        // Rounded strands of the same finish avoid alternating specular
+        // flashes. Six sides cost the same as a closed rectangular strip.
+        // Bury the open ends in the frame and keep the two layers apart.
+        let span = opening + 0.5;
+        let radius = 0.4;
         for i in -12..=12 {
             let offset = i as f32 * opening / 13.;
-            self.block(EDGE, p + X * offset + Y * 0.28, V(0.72, 0.56, 2. * opening));
-            self.block(
-                SILVER,
-                p + Z * offset - Y * 0.28,
-                V(2. * opening, 0.56, 0.72),
-            );
+            let a = p + X * offset + Y * radius;
+            let b = p + Z * offset - Y * radius;
+            self.rod(EDGE, a - Z * span, a + Z * span, radius);
+            self.rod(EDGE, b - X * span, b + X * span, radius);
         }
     }
     fn psu(&mut self) {
@@ -574,15 +583,12 @@ impl Mesh {
             self.rod(SILVER, V(x, -36., -57.), V(x, -36., 72.), 3.2);
             self.rod(EDGE, V(x, -72., -57.), V(x, -72., 72.), 3.2);
         }
-        self.block(DARK, V(-26., -50., 13.), V(113., 61., 118.));
+        // One aluminium finish across the stack. Alternating paint and
+        // polished metal created a second, moving stripe pattern at distance.
+        self.block(0x536174, V(-26., -50., 13.), V(113., 61., 118.));
         for j in 0..36 {
             let z = -48. + j as f32 * 3.65;
-            self.shell(
-                if j % 2 == 0 { WHITE } else { SILVER },
-                V(-26., -50., z),
-                V(125., 67., 1.7),
-                3.6,
-            );
+            self.shell(SILVER, V(-26., -50., z), V(125., 67., 1.7), 3.6);
         }
         self.shell(DARK, V(-26., -50., 86.), V(128., 72., 5.), 3.);
         self.shell(WHITE, V(-26., -50., 89.), V(124., 68., 3.), 2.);

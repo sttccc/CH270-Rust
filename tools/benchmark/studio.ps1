@@ -9,12 +9,14 @@
 param(
     [ValidateRange(1, 30)][int]$Runs = 3,
     [string]$OutputDirectory = ".work/testing/studio-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')",
+    [ValidateSet('eco', 'balanced', 'high')][string]$Quality = 'balanced',
     [string]$BaselineExe
 )
 
 $ErrorActionPreference = 'Stop'
 $oldHome = $env:CARGO_HOME
 $oldCapture = $env:CH270_STUDIO_DIR
+$oldQuality = $env:CH270_STUDIO_QUALITY
 $test = 'ui::twin::raster::gpu::studio::fixed_scene'
 
 function Get-StudioMedian([double[]]$Numbers) {
@@ -29,6 +31,7 @@ try {
         $env:CARGO_HOME = (Resolve-Path -LiteralPath '.cargo-local').Path
     }
     if (Test-Path -LiteralPath $OutputDirectory) { throw 'Choose a new output directory.' }
+    $env:CH270_STUDIO_QUALITY = $Quality
     $binaries = [ordered]@{}
     if ($BaselineExe) {
         $binaries.baseline = (Resolve-Path -LiteralPath $BaselineExe).Path
@@ -58,7 +61,10 @@ try {
                 -RedirectStandardOutput $log -RedirectStandardError $err
             $text = Get-Content -LiteralPath $log -Raw
             if ($p.ExitCode -ne 0 -or !$text) { throw "Benchmark failed. Inspect $log and $err" }
-            Write-Output "Run $run/$Runs  $label"
+            if ($text -notmatch "studio quality $Quality" -and ($label -eq 'candidate' -or $Quality -ne 'balanced')) {
+                throw "Unexpected quality or unsupported requested preset in $log"
+            }
+            Write-Output "Run $run/$Runs  $label  $Quality"
             foreach ($stage in 'fans','orbit','cached') {
                 if ($text -notmatch "studio $stage 1200x790 n=140 p50=([\d.]+) p95=([\d.]+) ms") {
                     throw "Missing or incompatible benchmark output. Inspect $log"
@@ -83,5 +89,6 @@ try {
 } finally {
     $env:CARGO_HOME = $oldHome
     $env:CH270_STUDIO_DIR = $oldCapture
+    $env:CH270_STUDIO_QUALITY = $oldQuality
     Pop-Location
 }

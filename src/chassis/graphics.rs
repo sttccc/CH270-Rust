@@ -278,7 +278,9 @@ impl Mesh {
         }
         for z in [-60., 45.] {
             self.block(WHITE, p(38., -13.75, z), V(17., 296., 15.));
-            self.block(LILAC, p(45., -13.75, z), V(3., 276., 3.));
+            // Raise the light guide just above the shroud. A flush face at
+            // x = 46.5 mm fights the white panel when the camera rotates.
+            self.block(LILAC, p(45.12, -13.75, z), V(3., 276., 3.));
         }
         for y in [-62., 34.] {
             self.block(WHITE, p(38., y, -7.5), V(17., 7., 90.));

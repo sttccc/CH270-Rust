@@ -20,8 +20,8 @@ use paint::inspector::{self, Action};
 
 use ch270::{
     model::{
-        CpuField, DiskKey, FanSlot, Hardware, Mode, NameKey, Page, Point, PsuField, Settings,
-        SideSize, Source, Target, Unit,
+        CpuField, DiskKey, FanSlot, Hardware, Mode, NameKey, Page, Point, PsuField, Quality,
+        Settings, SideSize, Source, Target, Unit,
     },
     runner::{Output, Status, Worker},
     startup::{self, Login},
@@ -63,7 +63,7 @@ const VIEW_MENU: RECT = RECT {
     left: 590,
     top: twin::TOP + 12,
     right: 936,
-    bottom: 204,
+    bottom: 286,
 };
 const STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
 const TRAY: u32 = WM_APP + 1;
@@ -117,6 +117,10 @@ const FAN_OUTSIDE: usize = 154;
 
 const OPEN_VIEW: usize = 155;
 const OPEN_GENERAL: usize = 156;
+const QUALITY_ECO: usize = 206;
+const QUALITY_BALANCED: usize = 207;
+const QUALITY_HIGH: usize = 208;
+const QUALITIES: [Quality; 3] = [Quality::Eco, Quality::Balanced, Quality::High];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Panel {
@@ -210,7 +214,9 @@ impl Button {
     fn visible(self, panel: Panel) -> bool {
         match self.id {
             OPEN_VIEW | OPEN_CHASSIS | OPEN_GENERAL => true,
-            TOP_VIEW | LEFT_VIEW | LABELS | EXPLODE | RESET => panel == Panel::View,
+            TOP_VIEW | LEFT_VIEW | LABELS | EXPLODE | RESET | QUALITY_ECO..=QUALITY_HIGH => {
+                panel == Panel::View
+            }
             OPEN_BASE => !panel.sheet(),
             CLOSE_PANEL | DONE => panel.sheet(),
             POWER..=CLOCK_OR_POWER => panel == Panel::Base,
@@ -237,6 +243,9 @@ const BUTTONS: &[Button] = &[
     button(RESET, "重置视角", 804, 96, 116, 36),
     button(LABELS, "硬件标注", 606, 153, 148, 38),
     button(EXPLODE, "拆解视图", 772, 153, 148, 38),
+    button(QUALITY_ECO, "低功耗", 670, 212, 78, 36),
+    button(QUALITY_BALANCED, "均衡", 756, 212, 78, 36),
+    button(QUALITY_HIGH, "精细", 842, 212, 78, 36),
     button(OPEN_CHASSIS, "机箱", 712, 15, 106, 38),
     button(OPEN_GENERAL, "设置", 826, 15, 106, 38),
     button(OPEN_BASE, "底座显示", 762, HEIGHT - 44, 170, 36),
@@ -418,6 +427,7 @@ impl App {
             LEFT_VIEW => self.view.angle() == twin::Angle::Left,
             LABELS => self.view.labels_visible(),
             EXPLODE => self.view.exploded(),
+            QUALITY_ECO..=QUALITY_HIGH => s.quality == QUALITIES[id - QUALITY_ECO],
             POWER => s.enabled,
             SPIN => s.dynamics.spin,
             THERMAL => s.dynamics.thermal,
@@ -452,6 +462,7 @@ impl App {
             MOUNT_NORMAL | MOUNT_FLIPPED => spec.flipped = id == MOUNT_FLIPPED,
             SPIN => s.dynamics.spin = !s.dynamics.spin,
             THERMAL => s.dynamics.thermal = !s.dynamics.thermal,
+            QUALITY_ECO..=QUALITY_HIGH => s.quality = QUALITIES[id - QUALITY_ECO],
             HEADER_FIRST..=HEADER_LAST => {
                 if let Some(name) = fan {
                     s.dynamics.set_header(
@@ -501,7 +512,8 @@ impl App {
                 s.save()?;
             }
             // A scene-only preference must not trigger an extra device write.
-            if self.settings.dynamics == s.dynamics
+            if self.settings.quality == s.quality
+                && self.settings.dynamics == s.dynamics
                 && self.settings.sensors.aliases == s.sensors.aliases
                 && self.settings.names == s.names
             {
@@ -1575,6 +1587,8 @@ pub fn run() -> io::Result<()> {
             4,
         );
         layout(hwnd, true)?;
+        // Apply the saved quality and fan layout before allocating the first frame.
+        sync_scene(hwnd);
         tray::update(hwnd, true);
         refresh(hwnd);
         if !hidden || !with_app(|a| a.tray_ok) {

@@ -4,8 +4,11 @@ use super::{
     super::RenderKey,
     region::{Rect, Sweep},
 };
-use super::{Camera, DIST, HEIGHT, Image, Mesh, Part, Projection, V, WIDTH, finish, live};
+use super::{
+    Camera, DIST, HEIGHT, Image, Mesh, Part, Projection, V, WIDTH, annotate, live, prepare,
+};
 use ch270::chassis::{ROOF_PANEL, ROOF_WIRE, ROTORS, Rotor, SIDE_PANEL, SIDE_WIRE, ZONES};
+use ch270::model::Quality;
 use windows::{
     Win32::{
         Foundation::{E_FAIL, HMODULE, RECT},
@@ -32,6 +35,54 @@ pub(super) const PARTS: [Part; 16] = [
     Part::CpuPackage,
     Part::CpuLid,
 ];
+
+const DISPLAY_BIT: u16 = 1 << (Part::Display as u8);
+
+fn part(word: u32) -> Part {
+    PARTS[((word >> 24) & 15) as usize]
+}
+
+// Every resolved pixel carries its pick ID and an optional front-plane
+// flag. Long runs of background or one component need one lookup per
+// eight pixels. Use the scalar path at silhouettes and for odd widths.
+fn unpack(src: &[u32], pixels: &mut [u32], ids: &mut [Part], track: bool) -> (u16, bool) {
+    debug_assert_eq!(src.len(), pixels.len());
+    debug_assert_eq!(src.len(), ids.len());
+    let mut visible = 0;
+    let mut changed = false;
+    let (words, tail) = src.as_chunks::<8>();
+    let (colors, rest) = pixels.as_chunks_mut::<8>();
+    let (tags, last) = ids.as_chunks_mut::<8>();
+    for ((block, rgb), dst) in words.iter().zip(colors).zip(tags) {
+        *rgb = block.map(|v| v & 0xffffff);
+        let first = part(block[0]);
+        if block
+            .iter()
+            .all(|&v| v & 0x0f00_0000 == block[0] & 0x0f00_0000)
+        {
+            visible |= 1u16 << first as u8;
+            if track && (first == Part::Display || dst.contains(&Part::Display)) {
+                changed |= dst.iter().any(|&v| v != first);
+            }
+            *dst = [first; 8];
+        } else {
+            for (&word, id) in block.iter().zip(dst) {
+                let p = part(word);
+                visible |= 1u16 << p as u8;
+                changed |= track && (*id == Part::Display) != (p == Part::Display);
+                *id = p;
+            }
+        }
+    }
+    for ((&word, pixel), id) in tail.iter().zip(rest).zip(last) {
+        *pixel = word & 0xffffff;
+        let p = part(word);
+        visible |= 1u16 << p as u8;
+        changed |= track && (*id == Part::Display) != (p == Part::Display);
+        *id = p;
+    }
+    (visible, changed)
+}
 
 fn create<T>(f: impl FnOnce(*mut Option<T>) -> Result<()>) -> Result<T> {
     let mut object = None;
@@ -65,6 +116,7 @@ struct Uniforms {
 struct Targets {
     size: (usize, usize),
     ss: usize,
+    requested_ss: usize,
     color: ID3D11RenderTargetView,
     depth: ID3D11DepthStencilView,
     inputs: [Option<ID3D11ShaderResourceView>; 2],
@@ -84,15 +136,26 @@ fn samples(width: usize, height: usize) -> usize {
 }
 
 impl Targets {
-    fn new(device: &ID3D11Device, width: usize, height: usize) -> Result<Self> {
-        let ss = samples(width, height);
-        match Self::allocate(device, width, height, ss) {
-            Err(_) if ss > 1 => Self::allocate(device, width, height, 1),
+    fn new(
+        device: &ID3D11Device,
+        width: usize,
+        height: usize,
+        requested_ss: usize,
+    ) -> Result<Self> {
+        let allocate = |ss| Self::allocate(device, width, height, requested_ss, ss);
+        match allocate(requested_ss) {
+            Err(_) if requested_ss > 1 => allocate(1),
             result => result,
         }
     }
 
-    fn allocate(device: &ID3D11Device, width: usize, height: usize, ss: usize) -> Result<Self> {
+    fn allocate(
+        device: &ID3D11Device,
+        width: usize,
+        height: usize,
+        requested_ss: usize,
+        ss: usize,
+    ) -> Result<Self> {
         let full = D3D11_TEXTURE2D_DESC {
             Width: (width * ss) as u32,
             Height: (height * ss) as u32,
@@ -150,6 +213,7 @@ impl Targets {
         unsafe {
             Ok(Self {
                 size: (width, height),
+                requested_ss,
                 ss,
                 color: create(|o| device.CreateRenderTargetView(&rgb, None, Some(o)))?,
                 depth: create(|o| device.CreateDepthStencilView(&z, Some(&write_depth), Some(o)))?,
@@ -465,6 +529,7 @@ impl Renderer {
         let mut image = Image::default();
         self.draw(
             RenderKey {
+                quality: Quality::default(),
                 camera: cam,
                 selected: focus,
                 width,
@@ -493,10 +558,19 @@ impl Renderer {
             frame,
             ..
         } = key;
-        let resized = self.targets.as_ref().map(|t| t.size) != Some((width, height));
+        // Retain the successful fallback when the driver could not allocate 2x2.
+        let requested_ss = if key.quality == Quality::Eco {
+            1
+        } else {
+            samples(width, height)
+        };
+        let resized = self
+            .targets
+            .as_ref()
+            .is_none_or(|t| t.size != (width, height) || t.requested_ss != requested_ss);
         if resized {
             self.targets = None;
-            self.targets = Some(Targets::new(&self.device, width, height)?);
+            self.targets = Some(Targets::new(&self.device, width, height, requested_ss)?);
         }
         let t = self
             .targets
@@ -541,7 +615,11 @@ impl Renderer {
                 proj.perspective,
                 proj.spread.max(proj.clearance),
                 super::lens(cam).floor,
-                0.,
+                match key.quality {
+                    Quality::Eco => 0.,
+                    Quality::Balanced => 1.,
+                    Quality::High => 2.,
+                },
             ],
             viewport: [WIDTH as f32, HEIGHT as f32, cam.zoom, proj.emphasis],
             shifts: PARTS.map(|p| {
@@ -646,69 +724,77 @@ impl Renderer {
             // RowPitch may include padding between rows. Use only the valid
             // texels of each row, never the padding at the end of a texture.
             let stride = mapped.RowPitch as usize;
-            if mapped.pData.is_null() || stride < width * 4 {
+            if mapped.pData.is_null()
+                || stride < width * 4
+                || !mapped.pData.cast::<u32>().is_aligned()
+                || !stride.is_multiple_of(4)
+            {
                 ctx.Unmap(&t.staging, 0);
                 return Err(Error::from_hresult(E_FAIL));
             }
             // A staging texture retains the last complete frame outside the
             // copied rectangle. Never assume RowPitch is exactly width * 4.
-            let sample = |x: usize, y: usize| {
-                mapped
-                    .pData
-                    .byte_add(y * stride + x * 4)
-                    .cast::<u32>()
-                    .read_unaligned()
-            };
+            // Decode from a contiguous row at a time, respecting RowPitch.
+            // A spinning fan normally has no overlap with the LED strip.
             let mut rebuild = dirty == full;
+            let row = |y: usize| {
+                std::slice::from_raw_parts(mapped.pData.byte_add(y * stride).cast::<u32>(), width)
+            };
             if !rebuild {
-                // With a fixed camera the digit/outline masks are invariant
-                // unless a blade actually covers or uncovers a display pixel.
-                'rows: for y in dirty.y0..dirty.y1 {
-                    for x in dirty.x0..dirty.x1 {
-                        let word = sample(x, y);
-                        let part = PARTS[((word >> 24) & 15) as usize];
-                        let i = y * width + x;
-                        if (image.ids[i] == Part::Display) != (part == Part::Display) {
-                            rebuild = true;
-                            break 'rows;
-                        }
-                        image.ids[i] = part;
-                        image.visible |= 1u16 << (part as u8);
-                        image.pixels[i] = word & 0xffffff;
+                for y in dirty.y0..dirty.y1 {
+                    let i = y * width;
+                    let range = i + dirty.x0..i + dirty.x1;
+                    let (mask, changed) = unpack(
+                        &row(y)[dirty.x0..dirty.x1],
+                        &mut image.pixels[range.clone()],
+                        &mut image.ids[range],
+                        true,
+                    );
+                    image.visible |= mask;
+                    if changed {
+                        rebuild = true;
+                        break;
                     }
                 }
             }
             if rebuild {
-                // Intersect a marked pixel ray with the front LED plane only.
-                // The renderer needs no CPU depth buffer for any other pixel.
-                let plane = 111.8 + proj.offset(Part::Display).2;
-                let denominator = proj.eye.2 * DIST - proj.perspective * plane;
-                *image = finish(
-                    std::mem::take(image),
-                    key,
-                    self.fan_layout,
-                    ss,
-                    &proj,
-                    |x, y| {
-                        let word = sample(x, y);
-                        let part = PARTS[((word >> 24) & 15) as usize];
-                        let depth = if word & (16 << 24) != 0 && denominator.abs() > 0.0001 {
-                            let u = (x as f32 * ss as f32 + 0.5 - proj.width) / proj.scale;
-                            let v = (proj.height - y as f32 * ss as f32 - 0.5) / proj.scale;
-                            1. + (plane - proj.right.2 * u - proj.up.2 * v) / denominator
-                        } else {
-                            f32::NAN
-                        };
-                        (word & 0xffffff, part, depth)
-                    },
-                );
+                let mut out = prepare(std::mem::take(image), key, self.fan_layout);
+                let shift = proj.offset(Part::Display);
+                let plane = 111.8 + shift.2;
+                let denom = proj.eye.2 * DIST - proj.perspective * plane;
+                for y in 0..height {
+                    let r = y * width..(y + 1) * width;
+                    let words = row(y);
+                    let (mask, _) =
+                        unpack(words, &mut out.pixels[r.clone()], &mut out.ids[r], false);
+                    out.visible |= mask;
+                    if mask & DISPLAY_BIT == 0 {
+                        continue;
+                    }
+                    out.display_row(
+                        y,
+                        &proj,
+                        ss,
+                        key.quick,
+                        |x, y| part(row(y)[x]),
+                        |x, px, py| {
+                            if words[x] & (16 << 24) == 0 || denom.abs() <= 0.0001 {
+                                return f32::NAN;
+                            }
+                            let u = (px - proj.width) / proj.scale;
+                            let v = (proj.height - py) / proj.scale;
+                            1. + (plane - proj.right.2 * u - proj.up.2 * v) / denom
+                        },
+                    );
+                }
+                *image = annotate(out, &proj, ss);
             } else {
                 // The prior image may already contain lit digits. Read mask
                 // base colours from the clean resolved texture, not image.pixels.
                 let restore = |i: usize, base: &mut u32| {
                     let (x, y) = (i % width, i / width);
                     if (dirty.x0..dirty.x1).contains(&x) && (dirty.y0..dirty.y1).contains(&y) {
-                        *base = sample(x, y) & 0xffffff;
+                        *base = row(y)[x] & 0xffffff;
                     }
                 };
                 for s in &mut image.spots {
@@ -731,6 +817,80 @@ mod tests {
     use super::*;
     use crate::ui::twin::Angle;
     use std::time::Instant;
+
+    #[test]
+    fn readback_chunks_preserve_ids_led_changes_and_tail_pixels() {
+        for width in 1..=35 {
+            for id in 0..16 {
+                for flat in [true, false] {
+                    let words: Vec<u32> = (0..width)
+                        .map(|x| {
+                            let face = if flat { id } else { (x + id) & 15 };
+                            ((face as u32) << 24) | (((x & 1) as u32) << 28) | (x as u32 * 7139)
+                        })
+                        .collect();
+                    let mut colors = vec![0; width];
+                    let mut ids = vec![Part::Empty; width];
+                    let expected: Vec<Part> = words.iter().map(|&v| part(v)).collect();
+                    let mask = expected.iter().fold(0, |m, p| m | 1u16 << (*p as u8));
+                    assert_eq!(
+                        unpack(&words, &mut colors, &mut ids, true),
+                        (mask, expected.contains(&Part::Display))
+                    );
+                    assert_eq!(ids, expected);
+                    assert!(colors.iter().zip(&words).all(|(&a, &b)| a == b & 0xffffff));
+                    assert_eq!(unpack(&words, &mut colors, &mut ids, true), (mask, false));
+                    let x = width / 2;
+                    ids[x] = if ids[x] == Part::Display {
+                        Part::Case
+                    } else {
+                        Part::Display
+                    };
+                    assert_eq!(unpack(&words, &mut colors, &mut ids, true), (mask, true));
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a D3D11 adapter, no sensors or HID"]
+    fn changing_quality_rebuilds_pixels_and_keeps_the_same_camera() {
+        use crate::ui::twin::View;
+        let mut view = View::new(true);
+        let mut presets = Vec::new();
+        for (quality, ss) in [
+            (Quality::Balanced, 2),
+            (Quality::High, 2),
+            (Quality::Eco, 1),
+            (Quality::Balanced, 2),
+        ] {
+            let settings = ch270::model::Settings {
+                quality,
+                ..Default::default()
+            };
+            view.synchronize(&settings, &Default::default(), true);
+            view.draw(960, 632, None, Some([44, 36, 2, 1105]), |img| {
+                assert_eq!(img.pick(430, 537, false), Part::Display);
+                assert!(!img.spots.is_empty() && !img.base_edge.is_empty());
+                presets.push((img.pixels.clone(), img.ids.clone()));
+            });
+            assert_eq!(
+                view.cache
+                    .borrow()
+                    .renderer
+                    .as_ref()
+                    .unwrap()
+                    .targets
+                    .as_ref()
+                    .unwrap()
+                    .ss,
+                ss
+            );
+        }
+        assert!(presets[0].0 != presets[1].0 && presets[1].0 != presets[2].0);
+        assert!(presets[0].1 == presets[1].1);
+        assert!(presets[0] == presets[3]);
+    }
 
     #[test]
     fn vertex_and_shader_layout_match() {
@@ -819,54 +979,60 @@ mod tests {
                 exploded,
                 ..Default::default()
             };
-            let mut key = RenderKey {
-                camera,
-                selected: Part::Empty,
-                width,
-                height,
-                quick: false,
-                spinning: true,
-                frame: Default::default(),
-            };
-            let mut image = Image::default();
-            renderer.draw(key, None, &mut image)?;
-            image.update(Some([38, 34, 7, 1030]), true);
-            for i in 0..4 {
-                let last = key;
-                match i {
-                    0 => {
-                        key.frame.phases[0] = 0.28;
-                        key.frame.phases[ROTORS - 1] = 0.52;
+            for quality in [Quality::Eco, Quality::Balanced, Quality::High] {
+                let mut key = RenderKey {
+                    quality,
+                    camera,
+                    selected: Part::Empty,
+                    width,
+                    height,
+                    quick: false,
+                    spinning: true,
+                    frame: Default::default(),
+                };
+                let mut image = Image::default();
+                renderer.draw(key, None, &mut image)?;
+                image.update(Some([38, 34, 7, 1030]), true);
+                for i in 0..4 {
+                    let last = key;
+                    match i {
+                        0 => {
+                            key.frame.phases[0] = 0.28;
+                            key.frame.phases[ROTORS - 1] = 0.52;
+                        }
+                        1 => key.frame.phases[4] = 1.3,
+                        2 => key.frame.phases.fill(2.14),
+                        _ => key.frame.tints[0] = Some(0xf8a529),
                     }
-                    1 => key.frame.phases[4] = 1.3,
-                    2 => key.frame.phases.fill(2.14),
-                    _ => key.frame.tints[0] = Some(0xf8a529),
+                    if width == 1200 && i == 0 && quality == Quality::Balanced {
+                        let ss = renderer.targets.as_ref().unwrap().ss;
+                        let proj = Projection::new(camera, width * ss, height * ss);
+                        let r = Sweep::changed(&renderer.sweeps, Some(last), key, &proj, ss);
+                        area = (r.x1 - r.x0) * (r.y1 - r.y0);
+                        assert!(area > 0 && area < width * height / 4);
+                    }
+                    renderer.draw(key, Some(last), &mut image)?;
+                    let mut reference = Image::default();
+                    renderer.draw(key, None, &mut reference)?;
+                    let digits = (i % 2 == 0).then_some([44, 39, 2, 1105]);
+                    image.update(digits, i % 2 != 0);
+                    reference.update(digits, i % 2 != 0);
+                    assert_eq!(image.anchors, reference.anchors);
+                    assert!(
+                        image.ids == reference.ids,
+                        "{quality:?} / {width} / {angle:?} / {i}: different picking surfaces"
+                    );
+                    let mismatch = image
+                        .pixels
+                        .iter()
+                        .zip(&reference.pixels)
+                        .filter(|(a, b)| a != b)
+                        .count();
+                    assert_eq!(
+                        mismatch, 0,
+                        "{quality:?} / {width} / {angle:?} / {i}: stale pixels"
+                    );
                 }
-                if width == 1200 && i == 0 {
-                    let ss = renderer.targets.as_ref().unwrap().ss;
-                    let proj = Projection::new(camera, width * ss, height * ss);
-                    let r = Sweep::changed(&renderer.sweeps, Some(last), key, &proj, ss);
-                    area = (r.x1 - r.x0) * (r.y1 - r.y0);
-                    assert!(area > 0 && area < width * height / 4);
-                }
-                renderer.draw(key, Some(last), &mut image)?;
-                let mut reference =
-                    renderer.render(camera, Part::Empty, width, height, false, key.frame)?;
-                let digits = (i % 2 == 0).then_some([44, 39, 2, 1105]);
-                image.update(digits, i % 2 != 0);
-                reference.update(digits, i % 2 != 0);
-                assert_eq!(image.anchors, reference.anchors);
-                assert!(
-                    image.ids == reference.ids,
-                    "{width} / {angle:?} / {i}: different picking surfaces"
-                );
-                let mismatch = image
-                    .pixels
-                    .iter()
-                    .zip(&reference.pixels)
-                    .filter(|(a, b)| a != b)
-                    .count();
-                assert_eq!(mismatch, 0, "{width} / {angle:?} / {i}: stale pixels");
             }
         }
         println!("Fan-only transfer: {} bytes at 1200x790", area * 4);
