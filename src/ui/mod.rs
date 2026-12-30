@@ -50,6 +50,11 @@ use windows_sys::{
 const CLASS: PCWSTR = w!("Ch270Rust.MainWindow");
 const PREVIEW_CLASS: PCWSTR = w!("Ch270Rust.PreviewWindow");
 const TITLE: &str = concat!("CH270 DIGITAL · 数显底座  v", env!("CARGO_PKG_VERSION"));
+const PREVIEW_TITLE: &str = concat!(
+    "CH270 DIGITAL · 只读预览  v",
+    env!("CARGO_PKG_VERSION"),
+    " · 关闭后不保存"
+);
 const WIDTH: i32 = twin::WIDTH;
 const ACCENT: u32 = 0x00c9a7;
 const HEIGHT: i32 = twin::TOP + twin::HEIGHT + 52;
@@ -1656,7 +1661,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             },
             OPEN => show(hwnd),
             WM_CLOSE => {
-                if with_app(|a| a.tray_ok) {
+                if with_app(|a| !a.preview && a.tray_ok) {
                     ShowWindow(hwnd, SW_HIDE);
                     show_panel(hwnd, Panel::Closed);
                 } else {
@@ -1724,8 +1729,15 @@ pub fn run() -> io::Result<()> {
     }
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        // A read-only preview can run alongside the user's old installation.
-        let class_name = if preview { PREVIEW_CLASS } else { CLASS };
+        // Reopening a preview must not reload settings or start another worker.
+        let (class_name, title, preview_instance) = if preview {
+            let Some(instance) = instance::Preview::claim(hidden)? else {
+                return Ok(());
+            };
+            (PREVIEW_CLASS, PREVIEW_TITLE, Some(instance))
+        } else {
+            (CLASS, TITLE, None)
+        };
         let settings = Settings::load().map_err(|e| {
             io::Error::other(format!(
                 "无法加载 %APPDATA%\\CH270-Rust\\settings.json\n{e}"
@@ -1782,7 +1794,7 @@ pub fn run() -> io::Result<()> {
         let hwnd = CreateWindowExW(
             0,
             class_name,
-            wide(TITLE).as_ptr(),
+            wide(title).as_ptr(),
             STYLE,
             x,
             y,
@@ -1818,6 +1830,16 @@ pub fn run() -> io::Result<()> {
         }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            // Reuse the 500 ms status tick even when the preview is hidden.
+            if msg.hwnd == hwnd
+                && msg.message == WM_TIMER
+                && msg.wParam == 1
+                && preview_instance
+                    .as_ref()
+                    .is_some_and(instance::Preview::take_open_request)
+            {
+                show(hwnd);
+            }
             if msg.message == WM_KEYDOWN
                 && let Some(panel) = with_app(|a| {
                     a.panel

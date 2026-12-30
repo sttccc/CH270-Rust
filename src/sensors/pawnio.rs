@@ -7,7 +7,10 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     os::windows::process::CommandExt,
     process::{Child, ChildStdin, Command, Stdio},
-    sync::mpsc::{Receiver, sync_channel},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, sync_channel},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -71,6 +74,37 @@ pub(super) struct Collector {
     first: bool,
 }
 
+fn wait_reply(
+    replies: &Receiver<io::Result<Reply>>,
+    timeout: Duration,
+    preview_stop: Option<&AtomicBool>,
+) -> io::Result<Reply> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let mut wait = deadline.saturating_duration_since(Instant::now());
+        // A preview can close during the initial 12 s enumeration. Only
+        // that mode interrupts long waits. A normal reply wakes immediately.
+        if let Some(stop) = preview_stop {
+            if stop.load(Ordering::Relaxed) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            wait = wait.min(Duration::from_millis(100));
+        }
+        match replies.recv_timeout(wait) {
+            Ok(reply) => return reply,
+            Err(RecvTimeoutError::Timeout) if Instant::now() < deadline => continue,
+            Err(RecvTimeoutError::Timeout) => {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "PawnIO 采集超时"));
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(io::Error::other(
+                    "采集模块已退出，请检查 .NET Framework 和防护软件的隔离记录",
+                ));
+            }
+        }
+    }
+}
+
 impl Collector {
     pub(super) fn start() -> io::Result<Self> {
         let dir = crate::runtime::collector_dir()?;
@@ -120,6 +154,7 @@ impl Collector {
         &mut self,
         details: Option<&mut String>,
         storage: bool,
+        preview_stop: Option<&AtomicBool>,
     ) -> io::Result<Snapshot> {
         self.input.as_mut().unwrap().write_all(if storage {
             b"read+storage\n"
@@ -128,15 +163,7 @@ impl Collector {
         })?;
         let timeout = if self.first { 12 } else { 3 };
         self.first = false;
-        let data = self
-            .replies
-            .recv_timeout(Duration::from_secs(timeout))
-            .map_err(|e| match e {
-                std::sync::mpsc::RecvTimeoutError::Timeout => {
-                    io::Error::new(io::ErrorKind::TimedOut, "PawnIO 采集超时")
-                }
-                _ => io::Error::other("采集模块已退出，请检查 .NET Framework 和防护软件的隔离记录"),
-            })??;
+        let data = wait_reply(&self.replies, Duration::from_secs(timeout), preview_stop)?;
         if let Some(dst) = details {
             data.describe(dst);
         }
@@ -174,5 +201,32 @@ impl Drop for Collector {
             }
             thread::sleep(Duration::from_millis(15));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_closing_preview_interrupts_an_in_flight_collector_wait() {
+        let (tx, replies) = sync_channel(1);
+        let stop = AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(20));
+                stop.store(true, Ordering::Relaxed);
+            });
+            let error = wait_reply(&replies, Duration::from_secs(2), Some(&stop))
+                .err()
+                .unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        });
+        // The controller and CLI have no preview cancellation signal.
+        let timeout = wait_reply(&replies, Duration::ZERO, None).err().unwrap();
+        assert_eq!(timeout.kind(), io::ErrorKind::TimedOut);
+        drop(tx);
+        let closed = wait_reply(&replies, Duration::ZERO, None).err().unwrap();
+        assert!(closed.to_string().contains("采集模块已退出"));
     }
 }

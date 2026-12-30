@@ -1,5 +1,66 @@
 //! Display-independent routing and point selection in the settings sheet.
 use super::*;
+use ch270::model::GroupStatus;
+use std::time::SystemTime;
+use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+
+// Only the affected row and the selected group's detail show a failure. A
+// working fallback source may also carry a note about an earlier provider.
+pub(super) fn group_label(h: Hardware, source: Source, group: &GroupStatus) -> &'static str {
+    match (group.source, group.issue.is_some()) {
+        (Some(actual), _) => actual.label(),
+        (None, false) => "采集中",
+        (None, true) if h.supports(source) => "重试中",
+        (None, true) => "不支持",
+    }
+}
+
+fn local_timestamp(when: SystemTime) -> Option<String> {
+    // FILETIME counts 100 ns intervals since 1601. Use the Windows time zone
+    // at the sample instant, including a possible daylight saving transition.
+    let secs = when.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs();
+    let ticks = secs.checked_add(11_644_473_600)?.checked_mul(10_000_000)?;
+    let file = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut utc = SYSTEMTIME::default();
+    let mut local = SYSTEMTIME::default();
+    unsafe {
+        if FileTimeToSystemTime(&file, &mut utc) == 0
+            || SystemTimeToTzSpecificLocalTime(null(), &utc, &mut local) == 0
+        {
+            return None;
+        }
+    }
+    Some(format!(
+        "{:02}/{:02} {:02}:{:02}:{:02}",
+        local.wMonth, local.wDay, local.wHour, local.wMinute, local.wSecond
+    ))
+}
+
+pub(super) fn group_warning(
+    h: Hardware,
+    source: Source,
+    group: &GroupStatus,
+) -> Option<(String, String, &str)> {
+    let issue = group.issue.as_deref()?;
+    let action = if !h.supports(source) {
+        "请更换来源"
+    } else if group.source.is_some() {
+        "读数不全，正在重试"
+    } else {
+        "正在重试"
+    };
+    let last = match group.last_success {
+        Some(time) => local_timestamp(time)
+            .map(|s| format!("上次成功  {s}"))
+            .unwrap_or_default(),
+        None if h.supports(source) => "尚未成功采样".to_owned(),
+        None => String::new(),
+    };
+    Some((format!("{} · {action}", h.label()), last, issue))
+}
 
 pub(super) const GENERAL_TAB: usize = 157;
 pub(super) const SOURCES_TAB: usize = 158;
@@ -279,11 +340,15 @@ pub(super) fn update_button(hwnd: HWND, b: Button) {
             GROUP_FIRST..=GROUP_LAST => {
                 let h = Hardware::ALL[id - GROUP_FIRST];
                 let g = a.status.snapshot.group(h);
-                Some(format!(
-                    "{}  {}",
-                    b.text,
-                    g.source.map_or("暂无读数", Source::label)
-                ))
+                let source = a.settings.source_for(h);
+                let actual = group_label(h, source, g);
+                Some(
+                    if let Some((title, last, issue)) = group_warning(h, source, g) {
+                        format!("{}  {actual}  {title}  {last}  {issue}", b.text)
+                    } else {
+                        format!("{}  {actual}", b.text)
+                    },
+                )
             }
             _ => None,
         };
@@ -309,5 +374,48 @@ pub(super) fn update_button(hwnd: HWND, b: Button) {
             EnableWindow(btn, enabled as i32);
         }
         InvalidateRect(btn, null(), 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_warning_tracks_the_affected_group_and_does_not_blame_a_working_fallback() {
+        let h = Hardware::Cpu;
+        let mut g = GroupStatus {
+            issue: Some("连接已满".into()),
+            ..Default::default()
+        };
+        assert_eq!(group_label(h, Source::Auto, &g), "重试中");
+        let (title, last, reason) = group_warning(h, Source::Auto, &g).unwrap();
+        assert_eq!(title, "CPU · 正在重试");
+        assert_eq!(reason, "连接已满");
+        assert_eq!(last, "尚未成功采样");
+
+        g.last_success = Some(SystemTime::now());
+        g.source = Some(Source::DeepCool);
+        let (title, last, _) = group_warning(h, Source::Auto, &g).unwrap();
+        assert!(title.contains("读数不全"));
+        let local = last.strip_prefix("上次成功  ").unwrap();
+        assert_eq!(local.len(), "12/30 13:17:42".len());
+        assert_eq!(local.matches(':').count(), 2);
+        g.note = g.issue.take();
+        assert_eq!(group_label(h, Source::Auto, &g), "DeepCool");
+        assert!(group_warning(h, Source::Auto, &g).is_none());
+    }
+
+    #[test]
+    fn unsupported_route_and_startup_do_not_promise_retries() {
+        let h = Hardware::Board;
+        let mut g = GroupStatus::default();
+        assert_eq!(group_label(h, Source::Auto, &g), "采集中");
+        assert!(group_warning(h, Source::Auto, &g).is_none());
+        g.issue = Some("不支持".into());
+        let (title, last, _) = group_warning(h, Source::DeepCool, &g).unwrap();
+        assert_eq!(group_label(h, Source::DeepCool, &g), "不支持");
+        assert_eq!(title, "主板 · 请更换来源");
+        assert!(last.is_empty());
     }
 }

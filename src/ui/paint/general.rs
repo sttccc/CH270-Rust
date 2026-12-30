@@ -40,7 +40,13 @@ impl Canvas {
         };
         self.wrap(500, 490, 408, 46, login, SOFT);
 
-        let (behavior, detail, tint) = if a.tray_ok {
+        let (behavior, detail, tint) = if a.preview {
+            (
+                "退出只读预览",
+                "关闭后释放采集连接，本次预览中的设置不会保存。",
+                TEAL,
+            )
+        } else if a.tray_ok {
             (
                 "保留在系统托盘",
                 "收起后继续采集。单击托盘图标打开，右键查看快捷菜单。",

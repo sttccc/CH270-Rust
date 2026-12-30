@@ -17,11 +17,9 @@ fn icon(hwnd: HWND) -> NOTIFYICONDATAW {
 
 pub(super) fn update(hwnd: HWND, create: bool) {
     let (tip, add, changed) = with_app(|a| {
-        let text = format!(
-            "CH270 DIGITAL · {}\n{}",
-            a.settings.mode.label(),
-            a.hint().1
-        );
+        let mode = a.settings.mode.label();
+        let badge = if a.preview { " · 只读预览" } else { "" };
+        let text = format!("CH270 DIGITAL{badge} · {mode}\n{}", a.hint().1);
         let changed = text != a.last_tip;
         (text, create || !a.tray_ok, changed)
     });

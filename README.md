@@ -1,10 +1,10 @@
 # CH270 Rust
 
-**v0.5.10 · Windows 10 / 11 x64**　[English](#english)
+**v0.5.11 · Windows 10 / 11 x64**　[English](#english)
 
 **GitHub 正式版 v0.5.9**　[下载 ZIP](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.9/CH270-Rust-v0.5.9-Windows-x64.zip) · [SHA-256 校验文件](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.9/CH270-Rust-v0.5.9-Windows-x64.zip.sha256) · [发布说明](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.9)
 
-> 下文介绍本地版本 v0.5.10，尚未在 GitHub 发布。上方下载和校验文件对应 v0.5.9，使用该版时可按 `F6` 打开「设置 → 常规 → 硬件名称管理」。
+> 下文介绍本地版本 v0.5.11，尚未在 GitHub 发布。上方下载和校验文件对应 v0.5.9，使用该版时可按 `F6` 打开「设置 → 常规 → 硬件名称管理」。
 
 CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显底座控制软件。你可以让实体底座一直显示 CPU 温度和风扇转速，同时在电脑上转动 3D 机箱，点开显卡看功耗，或翻到主板背面查看硬盘温度。
 
@@ -12,7 +12,13 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 ![CH270 DIGITAL 的 3D 整机界面](docs/images/CH270-studio.png)
 
-### v0.5.10 更新
+### v0.5.11 更新
+
+- **预览点 × 就退出。** 同一 Windows 用户在同一会话中再次打开相同路径的只读预览，会唤回原窗口并保留临时调整。关闭预览会释放采集连接并丢弃临时设置。正常控制底座时，点 × 仍收进托盘。
+- **定位采集异常。** 在「设置 → 硬件来源」点选异常行，查看原因、重试状态和上次成功采样的本地时间。首次连接未成功时会提示“尚未成功采样”。读数恢复后警告自动收起。
+- **减少重复绘制。** 镜头静止且读数和高亮未变时，复用数显图像。风扇更新区域避开底座时跳过数字恢复。
+
+### v0.5.10 交互改进
 
 - **在整机上定位风扇。** 打开[机箱 → 风扇布局](#风扇布局)，选中的风扇会在原位柔和闪烁。按 `F4` 查看单扇正反面和转速接口。
 - **从详情直接查看来源和测点。** 点击来源标记定位到对应硬件组，按 `F5` 查看测点。在来源或测点页点底栏按钮即可返回所选硬件的详情。
@@ -31,7 +37,7 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 ## 操作入口
 
-设置页、风扇布局、单扇详情和显卡界面的截图展示 v0.5.10 的操作方式。其他截图和演示沿用之前的版本。
+常规和硬件来源截图来自 v0.5.11 的只读预览。风扇布局、单扇详情、硬件名称、测点和显卡界面沿用 v0.5.10 的截图。其他截图和演示沿用之前的版本。
 
 [对照查看 v0.5.6 正式版主界面](docs/images/CH270.png)
 
@@ -76,7 +82,7 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 - **在机箱上找读数。** 拖动旋转、滚轮缩放，在“视图”中点“拆解视图”分开部件。点 CPU 看开盖后的分区温度，点显卡看核心与显存，点主板看供电和芯片组。[查看硬件详情](#硬件详情)
 - **看温度和风扇一起变化。** 有读数的区域随温度变色，风扇按实际转速慢放。按 `F3` 可以为每把机箱风扇绑定主板接口。在硬盘页指定 M.2 插槽后，盘温会显示在对应位置。[查看动态监测](#动态监测)
 - **直接点底座换屏。** 点击模型底座或按 `F2`，预览实体屏的四项读数，切换 CPU / GPU、温度单位或熄屏。CPU 的第四栏可固定为转速或主频，不轮播。[查看底座显示](docs/images/CH270-settings.png)
-- **关闭窗口后继续刷新。** 程序收进托盘后释放 3D 场景，继续每秒更新底座。支持登录启动、唤醒后重新采样和设备重连。[查看显示与启动](#显示与启动)
+- **正式控制时关闭窗口后继续刷新。** 程序收进托盘后释放 3D 场景，继续每秒更新底座。支持登录启动、唤醒后重新采样和设备重连。[查看显示与启动](#显示与启动)
 
 ![v0.5.6 的 19 秒操作演示，查看显卡 PCB、硬件来源、测点管理、风扇布局和底座显示](docs/images/CH270-tour.webp)
 
@@ -84,7 +90,7 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 上方动图来自 v0.5.6 的只读预览。打开显卡详情后，可以直接切换到机箱、设置或底座显示，关闭面板后会回到显卡。实际读数取决于当前电脑和数据来源。程序读取传感器并更新数显底座，不调节风扇、水泵或灯效。
 
-> 想先试用 3D 界面，可以在下载目录打开 PowerShell，运行 `.\ch270.exe --preview`。只读预览可与旧版并行，不写底座、不保存设置。
+> 想先试用 3D 界面，可以在下载目录打开 PowerShell，运行 `.\ch270.exe --preview`。只读预览可与旧版并行，不写底座、不保存设置。如需对比两个构建，请放在不同目录。切换到 `--preview --software` 前先关闭同目录的预览。
 
 ## 硬件详情
 
@@ -279,21 +285,22 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 | v0.5.8 · 本地画质优化版 | 加入三档画质并优化拖动响应。改进 3D 材质、摄影棚光照和前玻璃反光。改用局部温度提示，保留芯片和 PCB 温区。 |
 | [v0.5.9 · 正式版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.9) | 合入 v0.5.7 的硬件命名和 v0.5.8 的三档画质，随视角细化机箱和硬件。显卡先看风扇面与整卡功耗，可再拆开查看 PCB。点击单扇查看转速、安装和接口。 |
 | v0.5.10 · 本地版本 | 整机风扇定位、同级设置标签、硬件详情与来源及测点互相直达。可在单扇详情中直接选择其他风扇。 |
+| v0.5.11 · 本地版本 | 预览按程序路径复用，关闭预览释放连接，分组显示采集异常和最近成功时间，复用未变化的数显图像。 |
 
 后续先完善 v0.5.x 的硬件兼容性和交互，再规划 v0.6.0。
 
 ## 开始使用
 
-1. 从旧版升级时，请先在托盘菜单中退出旧版，关闭主窗口只会收进托盘。将本地包 `CH270-Rust-v0.5.10-Windows-x64.zip` 解压到固定目录。原有设置保存在用户目录。采集模块需要 .NET Framework 4.7.2 或更高版本。
+1. 从旧版升级时，请先在托盘菜单中退出旧版，关闭主窗口只会收进托盘。将本地包 `CH270-Rust-v0.5.11-Windows-x64.zip` 解压到固定目录。原有设置保存在用户目录。采集模块需要 .NET Framework 4.7.2 或更高版本。
 2. 如正在运行 DeepCool 桌面程序，请从托盘退出它。无需卸载或停服务。若原厂软件同时负责调速，先确认退出它不会影响你的调速方案。
 3. 打开 `ch270.exe`。未检测到 PawnIO、DeepCool 或可用的 HWiNFO 共享内存时，程序会显示“安装选项”。可以前往 [PawnIO 官网](https://pawnio.eu/) 安装标准签名版驱动，或访问 [DeepCool 下载中心](https://global.deepcool.com/downloadpage/)。也可跳过，之后从 **设置 → 常规 → 安装选项** 再打开。程序不会静默安装驱动。
 4. 按 `Ctrl+,` 打开 **设置 → 常规**，选择全局来源，需要时在 **硬件来源** 为个别硬件单独选择。使用 PawnIO 读取 CPU 和主板风扇时，推荐按下方[登录启动](#登录启动)设置一次。只想本次使用时，点击“以管理员身份重启”。HWiNFO、DeepCool 服务和 NVML 可按普通权限读取。
 5. 按 `F2` 打开 **底座显示**，核对预览与实体屏的四项读数。默认显示 CPU、摄氏度和 CPU 风扇转速。如主板使用通用接口名，请手动选择对应风扇接口。
-6. 关闭窗口会收进托盘。单击托盘图标可显示机箱，右键可打开底座显示、动态监测、风扇布局和设置。切回旧版前请点“退出程序”。显示设置自动保存到 `%APPDATA%\CH270-Rust\settings.json`。
+6. 正式控制时关闭窗口会收进托盘。单击托盘图标可显示机箱，右键可打开底座显示、动态监测、风扇布局和设置。切回旧版前请点“退出程序”。显示设置自动保存到 `%APPDATA%\CH270-Rust\settings.json`。
 
 ## 登录启动
 
-**从旧版升级到 v0.5.10**　先退出旧版，再运行解压后的 `ch270.exe`。需要登录启动时，在新版「设置 → 常规」检查并启用该选项。只使用 `--preview` 时保留原启动项即可。
+**从旧版升级到 v0.5.11**　先退出旧版，再运行解压后的 `ch270.exe`。需要登录启动时，在新版「设置 → 常规」检查并启用该选项。只使用 `--preview` 时保留原启动项即可。
 
 **仅限 v0.5.9 同版本更新**　使用初版 v0.5.9 创建的 PawnIO 登录任务仍会运行原来的受保护副本。先从托盘退出旧版，在任务计划程序中查看当前用户的 `CH270-Rust-<用户 SID>` 任务。确认操作指向下文所列的 `0.5.9` 目录后，备份该目录中的 `ch270.exe`，用校验通过的 v0.5.9 显卡转速更新包中的同名文件替换它。保留原任务和 `--tray` 参数，运行该任务即可。若使用普通登录启动，维持原程序路径即可。
 
@@ -307,9 +314,13 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 
 ## 传感器来源
 
+「硬件来源」按组显示状态。某组离线时，其他正常的组仍会刷新。若提示 DeepCool 连接已满，请先退出不用的预览。若提示权限不足，请核对当前采集来源和启动权限。来源不支持当前硬件组时，可为该组另选来源。切换来源或更改绑定时，对应组的成功采样时间会重置。
+
 按 `Ctrl+,` 打开 **设置 → 常规**，全局可选自动、PawnIO、HWiNFO 或 DeepCool。切到 **硬件来源**，可分别设置 CPU、GPU、主板、内存、硬盘和风扇。举例来说，全局选 PawnIO，只把 GPU 改为 NVML，其余组保持“跟随全局”。
 
-![硬件来源，分别查看六组硬件的设置与实际来源](docs/images/CH270-sources.png)
+![硬件来源，CPU 需要权限时 GPU 等组仍能刷新](docs/images/CH270-sources.png)
+
+图中的预览以普通权限运行。CPU 指定了需要管理员权限的 PawnIO，GPU 通过 NVML 独立读取。主板显示「不支持」是因为这一组跟随全局选择了 DeepCool，可以单独指定其他来源。
 
 - **跟随全局** 会沿用常规页的选择。单独选 **自动** 会按下表顺序为这一组寻找完整读数，跳过不支持的来源。不同组可用不同来源，同一组只用一个来源。CPU 风扇接口属于风扇组。
 - **指定来源** 后，断开时该组会提示异常并等待恢复，其他组继续采集。底座当前页面缺少必要读数时会暂停显示。仅缺少所选风扇时，界面显示横线，底座转速栏暂时为零。
@@ -378,7 +389,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 .\build.ps1 -Package
 ```
 
-构建结果位于 `dist\preview\CH270-Rust-v0.5.10-Windows-x64\`。使用 `-Package` 时，`CH270-Rust-v0.5.10-Windows-x64.zip` 及其 `.sha256` 文件会生成在 `dist\packages\`。[GitHub Actions](https://github.com/sttccc/CH270-Rust/actions/workflows/windows.yml) 会对主分支、拉取请求和 `v*` 标签执行格式检查、Clippy、单元测试与打包。云端任务不写入硬件，正式的下载文件请从 Releases 获取。
+构建结果位于 `dist\preview\CH270-Rust-v0.5.11-Windows-x64\`。使用 `-Package` 时，`CH270-Rust-v0.5.11-Windows-x64.zip` 及其 `.sha256` 文件会生成在 `dist\packages\`。[GitHub Actions](https://github.com/sttccc/CH270-Rust/actions/workflows/windows.yml) 会对主分支、拉取请求和 `v*` 标签执行格式检查、Clippy、单元测试与打包。云端任务不写入硬件，正式的下载文件请从 Releases 获取。
 
 - 主程序使用 Rust 2024、MSVC x64 工具链和 Windows SDK。sensors/Collector.cs 使用 .NET Framework 自带的 x64 C# 编译器构建。采集子进程只接受读取请求，通过标准输入输出和 Rust 传输数据。用 `build.ps1` 构建会把采集模块、所需 DLL 和校验清单嵌入主程序。直接使用 `cargo build` 的开发版不含 PawnIO 采集组件，不能注册管理员登录任务。
 - 有完整依赖缓存时可加 `-Offline`。`sensors/packages.json` 列出了每个 NuGet 包的版本、文件及 SHA-256。第三方许可与源码说明随包附在 licenses 目录。
@@ -400,7 +411,11 @@ CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGI
 
 **Latest stable release**　[Download v0.5.9 for Windows x64](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.9/CH270-Rust-v0.5.9-Windows-x64.zip) · [SHA-256](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.9/CH270-Rust-v0.5.9-Windows-x64.zip.sha256) · [19-second demo](docs/images/CH270-tour.webp)
 
-**Local build v0.5.10** is not yet on GitHub. The links above point to the stable v0.5.9 release. For the local build, extract `CH270-Rust-v0.5.10-Windows-x64.zip` and run `.\ch270.exe --preview` from its program folder in PowerShell. Preview mode leaves the physical display, saved settings and startup entry unchanged.
+**Local build v0.5.11** is not yet on GitHub. The links above point to the stable v0.5.9 release. For the local build, extract `CH270-Rust-v0.5.11-Windows-x64.zip` and run `.\ch270.exe --preview` from its program folder in PowerShell. Preview mode leaves the physical display, saved settings and startup entry unchanged.
+
+### Changes in v0.5.11
+
+Reopening a preview from the same executable in the same Windows user session restores its window and temporary edits. Closing the preview exits and releases its sensor connections. The normal controller still stays in the tray. Open **设置 → 硬件来源** for the affected hardware group, retry status and last successful sample time. The renderer reuses unchanged display digits when possible.
 
 ### Changes in v0.5.10
 

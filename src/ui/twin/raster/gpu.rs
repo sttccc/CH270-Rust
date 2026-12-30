@@ -42,6 +42,29 @@ fn part(word: u32) -> Part {
     PARTS[((word >> 24) & 15) as usize]
 }
 
+// A partial readback normally covers only blades, leaving the existing
+// digits and hover outline intact. If it overlaps the strip, restore base
+// colours from the clean texture and let update() reapply the overlay.
+fn restore_display(image: &mut Image, dirty: Rect, pixel: impl Fn(usize, usize) -> u32) {
+    if dirty.y1 <= image.display_rows.start || dirty.y0 >= image.display_rows.end {
+        return;
+    }
+    image.display_overlay = None;
+    let width = image.width;
+    let restore = |i: usize, base: &mut u32| {
+        let (x, y) = (i % width, i / width);
+        if (dirty.x0..dirty.x1).contains(&x) && (dirty.y0..dirty.y1).contains(&y) {
+            *base = pixel(x, y) & 0xffffff;
+        }
+    };
+    for s in &mut image.spots {
+        restore(s.pixel, &mut s.base);
+    }
+    for (i, c) in &mut image.base_edge {
+        restore(*i, c);
+    }
+}
+
 // Every resolved pixel carries its pick ID and an optional front-plane
 // flag. Long runs of background or one component need one lookup per
 // eight pixels. Use the scalar path at silhouettes and for odd widths.
@@ -855,20 +878,7 @@ impl Renderer {
                 }
                 *image = annotate(out, &proj, ss);
             } else {
-                // The prior image may already contain lit digits. Read mask
-                // base colours from the clean resolved texture, not image.pixels.
-                let restore = |i: usize, base: &mut u32| {
-                    let (x, y) = (i % width, i / width);
-                    if (dirty.x0..dirty.x1).contains(&x) && (dirty.y0..dirty.y1).contains(&y) {
-                        *base = row(y)[x] & 0xffffff;
-                    }
-                };
-                for s in &mut image.spots {
-                    restore(s.pixel, &mut s.base);
-                }
-                for (i, c) in &mut image.base_edge {
-                    restore(*i, c);
-                }
+                restore_display(image, dirty, |x, y| row(y)[x]);
                 image.locate_labels(&proj, ss);
             }
             ctx.Unmap(&t.staging, 0);
@@ -883,6 +893,56 @@ mod tests {
     use super::*;
     use crate::ui::twin::Angle;
     use std::time::Instant;
+
+    #[test]
+    fn blade_updates_keep_the_overlay_until_the_strip_is_touched() {
+        let mut image = Image {
+            width: 3,
+            height: 3,
+            pixels: vec![0; 9],
+            display_rows: 1..2,
+            spots: vec![super::super::Spot {
+                pixel: 3,
+                base: 0,
+                column: 0,
+                digit: 0,
+                bit: 1,
+                coverage: 256,
+            }],
+            base_edge: vec![(4, 0), (5, 0)],
+            ..Default::default()
+        };
+        let led = Some([8, 0, 0, 0]);
+        image.update(led, true);
+        let lit = image.pixels.clone();
+        assert_ne!(lit[3], 0);
+        assert_ne!(lit[4], 0);
+        for y in [0, 2] {
+            let band = Rect {
+                x0: 0,
+                x1: 3,
+                y0: y,
+                y1: y + 1,
+            };
+            restore_display(&mut image, band, |_, _| panic!("read outside the strip"));
+            assert_eq!(image.display_overlay, Some((led, true)));
+        }
+
+        // A partial GPU copy overwrites two of the three lit pixels.
+        let overlap = Rect {
+            x0: 0,
+            x1: 2,
+            y0: 1,
+            y1: 2,
+        };
+        image.pixels[3..5].fill(0x123456);
+        restore_display(&mut image, overlap, |_, _| 0x80123456);
+        assert!(image.display_overlay.is_none());
+        image.update(led, true);
+        assert_eq!(image.pixels, lit);
+        image.update(None, false);
+        assert_eq!(&image.pixels[3..6], &[0x123456, 0x123456, 0]);
+    }
 
     #[test]
     fn readback_chunks_preserve_ids_led_changes_and_tail_pixels() {
@@ -1099,7 +1159,7 @@ mod tests {
                 let mut image = Image::default();
                 renderer.draw(key, None, &mut image)?;
                 image.update(Some([38, 34, 7, 1030]), true);
-                for i in 0..4 {
+                for i in 0..5 {
                     let last = key;
                     match i {
                         0 => {
@@ -1108,6 +1168,7 @@ mod tests {
                         }
                         1 => key.frame.phases[4] = 1.3,
                         2 => key.frame.phases.fill(2.14),
+                        3 => key.frame.phases[0] = 2.32,
                         _ => key.frame.tints[0] = Some(0xf8a529),
                     }
                     if width == 1200 && i == 0 && quality == Quality::Balanced {
@@ -1120,9 +1181,10 @@ mod tests {
                     renderer.draw(key, Some(last), &mut image)?;
                     let mut reference = Image::default();
                     renderer.draw(key, None, &mut reference)?;
-                    let digits = (i % 2 == 0).then_some([44, 39, 2, 1105]);
-                    image.update(digits, i % 2 != 0);
-                    reference.update(digits, i % 2 != 0);
+                    // Keep identical LEDs across one partial repaint and a full one.
+                    let digits = (i != 1).then_some([44, 39, 2, 1105]);
+                    image.update(digits, i == 1);
+                    reference.update(digits, i == 1);
                     assert_eq!(image.anchors, reference.anchors);
                     assert!(
                         image.ids == reference.ids,

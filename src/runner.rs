@@ -1,6 +1,6 @@
 use crate::{
     display::{self, Frame, Screen},
-    model::{Mode, Page, SensorConfig, Settings, Snapshot, Source},
+    model::{Hardware, Mode, Page, SensorConfig, Settings, Snapshot, Source, Target},
     sensors::Sensors,
     win,
 };
@@ -86,8 +86,8 @@ impl Controller {
         Ok(Output::Active)
     }
 
-    fn read(&mut self, s: &Settings) -> Status {
-        let snapshot = self.source.read_groups(s, None);
+    fn read(&mut self, s: &Settings, preview_stop: Option<&AtomicBool>) -> Status {
+        let snapshot = self.source.read_groups(s, None, preview_stop);
         let primary = snapshot.group(s.display_group());
         Status {
             page: Page::select(s, &snapshot),
@@ -146,17 +146,49 @@ enum Command {
 struct Published {
     current: Status,
     captured: Option<SystemTime>,
+    last_success: [Option<SystemTime>; Hardware::ALL.len()],
     source: Source,
     sensors: SensorConfig,
+    fan: String,
 }
 
 impl Published {
+    fn publish(&mut self, mut current: Status, captured: SystemTime) {
+        // Only accepted frames advance the clock. Unrequested storage has
+        // neither a source nor an issue and keeps its previous observation.
+        for (g, last) in current
+            .snapshot
+            .groups
+            .iter_mut()
+            .zip(&mut self.last_success)
+        {
+            if last.is_some_and(|t| t > captured) {
+                *last = None;
+            }
+            if g.issue.is_some() {
+                g.last_success = *last;
+            } else if g.source.is_some() {
+                *last = Some(captured);
+            }
+        }
+        self.current = current;
+        self.captured = Some(captured);
+    }
+
     fn get(&self, now: SystemTime) -> Status {
         if self.captured.is_some_and(|t| interrupted(t, now)) {
-            return Status {
+            let mut stale = Status {
                 output: Output::Unavailable("采集已中断，暂时隐藏过期读数".into()),
                 ..Default::default()
             };
+            for (i, g) in self.current.snapshot.groups.iter().enumerate() {
+                if g.source.is_some() || g.issue.is_some() {
+                    let group = &mut stale.snapshot.groups[i];
+                    group.issue = Some("采集已中断，等待新读数".into());
+                    group.last_success = self.last_success[i].filter(|&t| t <= now);
+                }
+            }
+            return stale;
         }
         self.current.clone()
     }
@@ -165,10 +197,27 @@ impl Published {
         self.captured = None;
     }
     fn change(&mut self, s: &Settings) {
+        if self.fan != s.fan {
+            self.last_success[Hardware::Fans as usize] = None;
+            self.fan.clone_from(&s.fan);
+        }
         if self.source != s.source
             || self.sensors.routes != s.sensors.routes
             || self.sensors.bindings != s.sensors.bindings
         {
+            // A different route or measurement invalidates only its own
+            // history, even when another group is currently offline.
+            for h in Hardware::ALL {
+                let old = self.sensors.routes.get(&h).copied().unwrap_or(self.source);
+                if old != s.source_for(h) {
+                    self.last_success[h as usize] = None;
+                }
+            }
+            for target in Target::ALL {
+                if self.sensors.bindings.get(target) != s.sensors.bindings.get(target) {
+                    self.last_success[target.hardware() as usize] = None;
+                }
+            }
             self.clear();
             self.source = s.source;
             self.sensors = s.sensors.clone();
@@ -181,6 +230,7 @@ impl Published {
 pub struct Worker {
     changes: mpsc::Sender<Command>,
     storage: Arc<AtomicBool>,
+    preview_stop: Option<Arc<AtomicBool>>,
     status: Arc<Mutex<Published>>,
     handle: Option<thread::JoinHandle<()>>,
 }
@@ -191,11 +241,14 @@ impl Worker {
         let status = Arc::new(Mutex::new(Published {
             source: settings.source,
             sensors: settings.sensors.clone(),
+            fan: settings.fan.clone(),
             ..Default::default()
         }));
         let visible = Arc::clone(&status);
         let storage = Arc::new(AtomicBool::new(false));
         let watch_storage = Arc::clone(&storage);
+        let preview_stop = preview.then(|| Arc::new(AtomicBool::new(false)));
+        let stop = preview_stop.clone();
         let handle = thread::spawn(move || {
             let mut controller = Controller::default();
             let mut last = None;
@@ -222,7 +275,7 @@ impl Worker {
                 let start = Instant::now();
                 let started = SystemTime::now();
                 controller.source.storage = watch_storage.load(Ordering::Relaxed);
-                let mut current = controller.read(&settings);
+                let mut current = controller.read(&settings, stop.as_deref());
                 // A power broadcast, shutdown or settings change can arrive while
                 // a driver is blocked. Never present that in-flight sample.
                 pending = commands.try_recv().ok();
@@ -247,8 +300,7 @@ impl Worker {
                     if pending.is_some() || interrupted(captured, SystemTime::now()) {
                         continue;
                     }
-                    published.current = current;
-                    published.captured = Some(captured);
+                    published.publish(current, captured);
                 }
                 let period = Duration::from_secs(1);
                 let delay = period.checked_sub(start.elapsed()).unwrap_or(period);
@@ -263,6 +315,7 @@ impl Worker {
         Self {
             changes,
             storage,
+            preview_stop,
             status,
             handle: Some(handle),
         }
@@ -291,7 +344,11 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
+        // Queue Stop first, so a cancelled preview read is always discarded.
         let _ = self.changes.send(Command::Stop);
+        if let Some(stop) = &self.preview_stop {
+            stop.store(true, Ordering::Relaxed);
+        }
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
@@ -320,6 +377,7 @@ mod tests {
             captured: Some(now),
             source: Source::Auto,
             sensors: SensorConfig::default(),
+            ..Default::default()
         };
         assert!(
             published
@@ -366,5 +424,104 @@ mod tests {
         assert!(interrupted(t, t + Duration::from_secs(5)));
         assert!(interrupted(t, t + Duration::from_secs(3600)));
         assert!(interrupted(t, t - Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn only_complete_published_groups_advance_last_success() {
+        let t = SystemTime::UNIX_EPOCH + Duration::from_secs(500);
+        let mut published = Published::default();
+        let mut good = Status::default();
+        for h in [Hardware::Cpu, Hardware::Gpu, Hardware::Storage] {
+            good.snapshot.groups[h as usize].source = Some(Source::Hwinfo);
+        }
+        let mut partial = good.clone();
+        partial.snapshot.groups[Hardware::Cpu as usize].issue = Some("缺少 CPU 频率".into());
+        partial.snapshot.groups[Hardware::Storage as usize] = Default::default();
+        published.publish(partial.clone(), t);
+        assert_eq!(
+            published.current.snapshot.group(Hardware::Cpu).last_success,
+            None
+        );
+
+        let t1 = t + Duration::from_secs(1);
+        published.publish(good.clone(), t1);
+        // Identical healthy frames should not trigger a repaint.
+        assert_eq!(published.current, good);
+        let t2 = t1 + Duration::from_secs(1);
+        published.publish(partial, t2);
+        assert_eq!(
+            published.current.snapshot.group(Hardware::Cpu).last_success,
+            Some(t1)
+        );
+        let interrupted = published.get(t2 + Duration::from_secs(5));
+        assert_eq!(
+            interrupted.snapshot.group(Hardware::Gpu).last_success,
+            Some(t2)
+        );
+        assert_eq!(
+            interrupted.snapshot.group(Hardware::Cpu).last_success,
+            Some(t1)
+        );
+        assert!(
+            interrupted
+                .snapshot
+                .group(Hardware::Storage)
+                .issue
+                .is_none()
+        );
+
+        published.clear(); // resume removes old data, not the last valid time
+        let mut failure = Status::default();
+        for g in &mut failure.snapshot.groups {
+            g.issue = Some("服务已断开".into());
+        }
+        published.publish(failure.clone(), t + Duration::from_secs(60));
+        assert_eq!(
+            published
+                .current
+                .snapshot
+                .group(Hardware::Storage)
+                .last_success,
+            Some(t1)
+        );
+        assert_eq!(
+            published.current.snapshot.group(Hardware::Gpu).last_success,
+            Some(t2)
+        );
+        published.publish(good.clone(), t + Duration::from_secs(61));
+        assert_eq!(published.current, good);
+        published.publish(failure, t); // clock moved backwards
+        assert!(
+            published
+                .current
+                .snapshot
+                .groups
+                .iter()
+                .all(|g| g.last_success.is_none())
+        );
+    }
+
+    #[test]
+    fn route_or_binding_changes_forget_only_the_affected_groups_history() {
+        let t = Some(SystemTime::UNIX_EPOCH);
+        let mut s = Settings::default();
+        s.sensors.routes.insert(Hardware::Gpu, Source::Nvml);
+        let mut published = Published {
+            fan: s.fan.clone(),
+            sensors: s.sensors.clone(),
+            last_success: [t; Hardware::ALL.len()],
+            ..Default::default()
+        };
+        s.sensors.aliases.insert("cpu".into(), "CPU".into());
+        published.change(&s);
+        assert_eq!(published.last_success, [t; Hardware::ALL.len()]);
+        s.sensors.routes.insert(Hardware::Memory, Source::PawnIo);
+        s.sensors.bindings.insert(Target::CpuPower, "watts".into());
+        s.fan = "System 1".into();
+        published.change(&s);
+        assert_eq!(published.last_success, [None, t, t, None, t, None]);
+        s.source = Source::Hwinfo;
+        published.change(&s);
+        assert_eq!(published.last_success, [None, t, None, None, None, None]);
     }
 }

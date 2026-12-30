@@ -17,8 +17,11 @@ use crate::{
 };
 use std::{
     io,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
+
+const PRIVILEGED_GROUPS: [Hardware; 3] = [Hardware::Cpu, Hardware::Board, Hardware::Fans];
 
 pub struct Sample {
     pub active: Source,
@@ -97,7 +100,7 @@ impl Sensors {
         s: &Settings,
         details: Option<&mut String>,
     ) -> io::Result<Sample> {
-        let snapshot = self.read_groups(s, details);
+        let snapshot = self.read_groups(s, details, None);
         display_sample(s, snapshot)
     }
 
@@ -105,6 +108,7 @@ impl Sensors {
         &mut self,
         s: &Settings,
         mut details: Option<&mut String>,
+        preview_stop: Option<&AtomicBool>,
     ) -> Snapshot {
         let key = (Hardware::ALL.map(|h| s.source_for(h)), s.mode);
         if self.last != Some(key) {
@@ -114,38 +118,34 @@ impl Sensors {
         }
         let mut used = [false; 5];
         let admin = crate::win::elevated();
-        let mut snap = routing::resolve(s, self.storage, |source| {
+        // Without elevation PawnIO can return plausible but invalid CPU,
+        // board or fan values. Exclude these groups before choosing a fallback
+        // rather than overwriting a more specific failure from another source.
+        let restricted = (!admin
+            && PRIVILEGED_GROUPS
+                .into_iter()
+                .any(|h| matches!(s.source_for(h), Source::Auto | Source::PawnIo)))
+        .then(|| {
+            if pawnio::installed() {
+                "读取 PawnIO 的 CPU、主板和风扇需要管理员权限"
+            } else {
+                "请安装 PawnIO 驱动或选择其他来源"
+            }
+        });
+        let snap = routing::resolve(s, self.storage, restricted, |source| {
+            // Do not open fallback providers while the preview is closing.
+            if preview_stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             used[source as usize] = true;
             match source {
-                Source::PawnIo => {
-                    let mut frame = self.pawn(s, details.take(), admin)?;
-                    if !admin {
-                        // A driver may return plausible but invalid partial CPU values
-                        // without privilege. Independent GPU reads still work.
-                        frame.cpu = None;
-                        frame.cpu_detail = Default::default();
-                        frame.fans.clear();
-                        frame.points.retain(|p| {
-                            !matches!(p.hardware, Hardware::Cpu | Hardware::Board | Hardware::Fans)
-                        });
-                        frame.board = Default::default();
-                    }
-                    Ok(frame)
-                }
+                Source::PawnIo => self.pawn(s, details.take(), admin, preview_stop),
                 Source::Hwinfo => hwinfo::read(),
                 Source::DeepCool => self.deepcool(),
                 Source::Nvml => self.nvml.read(),
                 Source::Auto => unreachable!(),
             }
         });
-        if !admin && used[Source::PawnIo as usize] && pawnio::installed() {
-            for h in [Hardware::Cpu, Hardware::Board, Hardware::Fans] {
-                let g = &mut snap.groups[h as usize];
-                if g.source.is_none() && matches!(s.source_for(h), Source::Auto | Source::PawnIo) {
-                    g.issue = Some("读取 PawnIO 的 CPU、主板和风扇需要管理员权限".into());
-                }
-            }
-        }
         if !used[Source::DeepCool as usize] {
             self.bridge = None;
         }
@@ -163,26 +163,8 @@ impl Sensors {
         s: &Settings,
         details: Option<&mut String>,
         admin: bool,
+        preview_stop: Option<&AtomicBool>,
     ) -> io::Result<Snapshot> {
-        if !admin
-            && !matches!(s.source_for(Hardware::Gpu), Source::PawnIo | Source::Auto)
-            && !matches!(
-                s.source_for(Hardware::Memory),
-                Source::PawnIo | Source::Auto
-            )
-            && !(self.storage
-                && matches!(
-                    s.source_for(Hardware::Storage),
-                    Source::PawnIo | Source::Auto
-                ))
-        {
-            self.collector = None;
-            return Err(io::Error::other(if pawnio::installed() {
-                "读取 CPU 和风扇需要管理员权限"
-            } else {
-                "请安装 PawnIO 驱动或选择其他来源"
-            }));
-        }
         if self.collector.is_none() {
             if !pawnio::installed() {
                 return Err(io::Error::other("请安装 PawnIO 驱动或选择其他来源"));
@@ -198,7 +180,11 @@ impl Sensors {
                 s.source_for(Hardware::Storage),
                 Source::PawnIo | Source::Auto
             );
-        let result = self.collector.as_mut().unwrap().read(details, disks);
+        let result = self
+            .collector
+            .as_mut()
+            .unwrap()
+            .read(details, disks, preview_stop);
         match &result {
             Err(_) => {
                 self.collector = None;
@@ -215,9 +201,7 @@ impl Sensors {
 
     fn deepcool(&mut self) -> io::Result<Snapshot> {
         if self.bridge.is_none() {
-            self.bridge = Some(
-                Bridge::connect().map_err(|_| io::Error::other("无法连接 DeepCool 传感器服务"))?,
-            );
+            self.bridge = Some(Bridge::connect()?);
         }
         let result = self.bridge.as_mut().unwrap().snapshot();
         if result.is_err() {
@@ -235,7 +219,7 @@ mod tests {
         s: &Settings,
         read: impl FnMut(Source) -> io::Result<Snapshot>,
     ) -> io::Result<Sample> {
-        display_sample(s, routing::resolve(s, false, read))
+        display_sample(s, routing::resolve(s, false, None, read))
     }
     fn cpu(fan: bool) -> Snapshot {
         let mut snap = Snapshot {

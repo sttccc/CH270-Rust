@@ -1,11 +1,26 @@
 use super::*;
 use crate::model::{GroupStatus, Hardware, MemoryDetail};
+use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
+
+fn service_error(source: Source, error: &io::Error) -> String {
+    match (source, error.kind()) {
+        (Source::DeepCool, io::ErrorKind::NotFound) => "未找到 DeepCool 传感器服务".into(),
+        (Source::DeepCool, io::ErrorKind::TimedOut) => "DeepCool 传感器服务响应超时".into(),
+        (
+            Source::DeepCool,
+            io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof | io::ErrorKind::NotConnected,
+        ) => "DeepCool 传感器服务已断开".into(),
+        (_, io::ErrorKind::PermissionDenied) => format!("没有权限读取 {} 数据", source.label()),
+        _ => error.to_string(),
+    }
+}
 
 // A provider is read at most once per tick. Coherence is per group: e.g.
 // a card's VRAM and power must come from the same driver and device.
 pub(super) fn resolve(
     settings: &Settings,
     storage: bool,
+    pawn_restriction: Option<&str>,
     mut read: impl FnMut(Source) -> io::Result<Snapshot>,
 ) -> Snapshot {
     let mut result = Snapshot::default();
@@ -18,22 +33,42 @@ pub(super) fn resolve(
         Source::DeepCool,
         Source::Nvml,
     ] {
-        let wanted = Hardware::ALL.map(|h| {
+        let mut wanted = Hardware::ALL.map(|h| {
             let requested = settings.source_for(h);
             best[h as usize] < 2
                 && (h != Hardware::Storage || storage)
                 && h.supports(source)
                 && (requested == source || requested == Source::Auto)
         });
+        if source == Source::PawnIo
+            && let Some(issue) = pawn_restriction
+        {
+            for h in PRIVILEGED_GROUPS {
+                let i = h as usize;
+                if wanted[i] {
+                    failures[i] = Some(issue.into());
+                    wanted[i] = false;
+                }
+            }
+        }
         if !wanted.contains(&true) {
             continue;
         }
         let mut frame = match read(source) {
             Ok(frame) => frame,
             Err(error) => {
+                let busy = source == Source::DeepCool
+                    && error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32);
                 for (i, need) in wanted.into_iter().enumerate() {
-                    if need {
-                        failures[i].get_or_insert_with(|| error.to_string());
+                    if !need {
+                        continue;
+                    }
+                    // On Auto, an occupied bridge can be freed without
+                    // installing another provider or elevating the app.
+                    if busy {
+                        failures[i] = Some("DeepCool 连接已满，请退出多余的预览".into());
+                    } else {
+                        failures[i].get_or_insert_with(|| service_error(source, &error));
                     }
                 }
                 continue;
@@ -94,6 +129,7 @@ pub(super) fn resolve(
                 source: Some(source),
                 issue,
                 note: failures[i].clone(),
+                ..Default::default()
             };
             best[i] = score;
             rows[i] = frame
@@ -171,7 +207,7 @@ mod tests {
     #[test]
     fn auto_reads_once_per_source_and_keeps_whole_groups() {
         let mut calls = vec![];
-        let sample = resolve(&Settings::default(), true, |source| {
+        let sample = resolve(&Settings::default(), true, None, |source| {
             calls.push(source);
             let mut s = Snapshot::default();
             match source {
@@ -225,7 +261,7 @@ mod tests {
             source: Source::DeepCool,
             ..Default::default()
         };
-        let sample = resolve(&s, false, |source| {
+        let sample = resolve(&s, false, None, |source| {
             assert_eq!(source, Source::DeepCool);
             Ok(metrics::snapshot(&[cpu(36.)]))
         });
@@ -238,7 +274,7 @@ mod tests {
                 .contains("不支持")
         );
         s.sensors.routes.insert(Hardware::Board, Source::Hwinfo);
-        let sample = resolve(&s, false, |source| {
+        let sample = resolve(&s, false, None, |source| {
             let mut snap = metrics::snapshot(&[cpu(36.)]);
             if source == Source::Hwinfo {
                 snap.board.vrm_c = Some(43.);
@@ -259,7 +295,7 @@ mod tests {
         s.sensors.routes.insert(Hardware::Storage, Source::PawnIo);
         for storage in [false, true] {
             let mut queried = false;
-            let snap = resolve(&s, storage, |source| match source {
+            let snap = resolve(&s, storage, None, |source| match source {
                 Source::Hwinfo => Ok(Snapshot {
                     gpu: Some(Metrics::default()),
                     ..metrics::snapshot(&[cpu(36.)])
@@ -283,6 +319,69 @@ mod tests {
     }
 
     #[test]
+    fn an_occupied_bridge_is_reported_without_hiding_other_groups_or_blocking_recovery() {
+        let mut settings = Settings::default();
+        settings.sensors.routes.insert(Hardware::Gpu, Source::Nvml);
+        let permission = "PawnIO 需要管理员权限";
+        for busy in [true, false] {
+            let snap = resolve(&settings, false, Some(permission), |source| match source {
+                Source::PawnIo => Ok(metrics::snapshot(&[cpu(999.)])),
+                Source::Hwinfo => Err(io::Error::other("没有共享内存")),
+                Source::DeepCool if busy => {
+                    Err(io::Error::from_raw_os_error(ERROR_PIPE_BUSY as i32))
+                }
+                Source::DeepCool => Ok(metrics::snapshot(&[cpu(36.)])),
+                Source::Nvml => Ok(Snapshot {
+                    gpu: Some(Metrics::default()),
+                    ..Default::default()
+                }),
+                Source::Auto => unreachable!(),
+            });
+            let group = snap.group(Hardware::Cpu);
+            if busy {
+                assert!(snap.cpu.is_none());
+                assert!(group.issue.as_deref().unwrap().contains("连接已满"));
+            } else {
+                assert_eq!(snap.cpu.unwrap().watts, 36);
+                assert_eq!(group.source, Some(Source::DeepCool));
+                assert!(group.issue.is_none());
+            }
+            assert_eq!(
+                snap.group(Hardware::Board).issue.as_deref(),
+                Some(permission)
+            );
+            assert_eq!(snap.group(Hardware::Gpu).source, Some(Source::Nvml));
+            assert!(snap.gpu.is_some());
+        }
+    }
+
+    #[test]
+    fn disconnected_service_permission_failure_and_missing_measurements_differ() {
+        let s = Settings {
+            source: Source::DeepCool,
+            ..Default::default()
+        };
+        for (kind, expected) in [
+            (io::ErrorKind::PermissionDenied, "权限"),
+            (io::ErrorKind::NotFound, "未找到"),
+            (io::ErrorKind::BrokenPipe, "断开"),
+            (io::ErrorKind::TimedOut, "超时"),
+        ] {
+            let snap = resolve(&s, false, None, |_| Err(kind.into()));
+            let issue = snap.group(Hardware::Cpu).issue.as_deref().unwrap();
+            assert!(issue.contains("DeepCool") && issue.contains(expected));
+        }
+        let snap = resolve(&s, false, None, |_| Ok(Snapshot::default()));
+        assert!(
+            snap.group(Hardware::Cpu)
+                .issue
+                .as_deref()
+                .unwrap()
+                .contains("未提供完整")
+        );
+    }
+
+    #[test]
     fn automatic_cpu_recovers_after_invalid_wake_power() {
         let mut s = Settings {
             source: Source::PawnIo,
@@ -290,7 +389,7 @@ mod tests {
         };
         s.sensors.routes.insert(Hardware::Cpu, Source::Auto);
         for watts in [3100., f64::NAN, 0., 36.] {
-            let snap = resolve(&s, false, |source| {
+            let snap = resolve(&s, false, None, |source| {
                 let w = match source {
                     Source::PawnIo => watts,
                     Source::Hwinfo => 42.,
@@ -316,7 +415,7 @@ mod tests {
             ..Default::default()
         };
         let sample = |s: &Settings, v: f64| {
-            resolve(s, false, |_| {
+            resolve(s, false, None, |_| {
                 let mut d = cpu(36.);
                 d.readings[2].2 = v;
                 if v != 18.5 {
@@ -360,7 +459,7 @@ mod tests {
             source: Source::PawnIo,
             ..Default::default()
         };
-        let snap = resolve(&s, false, |_| {
+        let snap = resolve(&s, false, None, |_| {
             let mut d = cpu(36.);
             d.readings.extend([
                 ("Power".into(), "Core Power".into(), 22.),
@@ -393,7 +492,7 @@ mod tests {
             ..Default::default()
         };
         let sample = |s: &Settings, watts, mhz| {
-            resolve(s, false, |_| {
+            resolve(s, false, None, |_| {
                 let mut d = cpu(watts);
                 d.readings.push(("Clock".into(), "Other Clock".into(), mhz));
                 Ok(metrics::snapshot(&[d]))

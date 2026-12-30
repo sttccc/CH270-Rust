@@ -36,30 +36,25 @@ impl Canvas {
                 SOFT,
                 DT_RIGHT,
             );
-            let (msg, tint) = if let Some(issue) = message {
-                (
-                    issue.as_str(),
-                    if g.issue.is_some() || issue.contains("绑定") {
-                        WARN
-                    } else {
-                        SOFT
-                    },
-                )
-            } else if g.source.is_none() {
-                ("正在连接传感器…", SOFT)
+            let source = a.settings.source_for(h);
+            if let Some((title, last, reason)) = group_warning(h, source, g) {
+                self.block(500, 600, 408, 64, 9, 0xfff6eb);
+                self.text((512, 602, 194, 24), &title, 13, true, WARN, DT_LEFT);
+                self.text((706, 602, 190, 24), &last, 12, false, SOFT, DT_RIGHT);
+                self.wrap(512, 626, 384, 36, reason, INK);
             } else {
-                (
-                    match a.settings.source_for(h) {
-                        Source::Auto => {
-                            "自动选择能提供完整读数的来源。切换到“测点管理”可查看具体读数。"
-                        }
-                        Source::Nvml => "直接读取 NVIDIA 驱动识别的第一张显卡，无需管理员权限。",
-                        _ => "仅使用指定来源。该来源断开时会自动重试，其他硬件继续刷新。",
-                    },
-                    SOFT,
-                )
-            };
-            self.wrap(500, 607, 408, 55, msg, tint);
+                let hint = match source {
+                    _ if g.source.is_none() => "正在连接传感器…",
+                    Source::Auto => {
+                        "自动选择能提供完整读数的来源。切换到“测点管理”可查看具体读数。"
+                    }
+                    Source::Nvml => "直接读取 NVIDIA 驱动识别的第一张显卡，无需管理员权限。",
+                    _ => "仅使用指定来源。该来源断开时会自动重试，其他硬件继续刷新。",
+                };
+                let text = g.note.as_deref().unwrap_or(hint);
+                let tint = if text.contains("绑定") { WARN } else { SOFT };
+                self.wrap(500, 607, 408, 55, text, tint);
+            }
         } else {
             let source = g.source.map_or(
                 if g.issue.is_some() {
@@ -200,14 +195,7 @@ impl Canvas {
                 .get(&h)
                 .copied()
                 .map_or("跟随全局", Source::label);
-            let actual = g.source.map_or(
-                if g.issue.is_some() {
-                    "未连接"
-                } else {
-                    "采集中"
-                },
-                Source::label,
-            );
+            let actual = group_label(h, a.settings.source_for(h), g);
             let tint = if g.issue.is_some() {
                 WARN
             } else if g.source.is_some() {

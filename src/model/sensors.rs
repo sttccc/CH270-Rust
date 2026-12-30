@@ -44,6 +44,9 @@ pub struct GroupStatus {
     pub source: Option<Source>,
     pub issue: Option<String>,
     pub note: Option<String>,
+    /// Time of the last complete sample on this route, exposed only on failure.
+    /// Successful samples do not change equality just because time has passed.
+    pub last_success: Option<std::time::SystemTime>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

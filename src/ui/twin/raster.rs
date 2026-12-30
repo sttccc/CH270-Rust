@@ -25,6 +25,9 @@ pub(in crate::ui) struct Image {
     visible: u16,
     spots: Vec<Spot>,
     base_edge: Vec<(usize, u32)>,
+    display_rows: std::ops::Range<usize>,
+    // None after a redraw. A cached (None, false) is a dark display.
+    display_overlay: Option<(Option<[u16; 4]>, bool)>,
     pub anchors: [Option<(i32, i32)>; 4],
     pub board_tags: Vec<(&'static str, i32, i32)>,
     pub pcb_pins: [Option<(i32, i32)>; 4],
@@ -146,6 +149,11 @@ impl Image {
         part: impl Fn(usize, usize) -> Part,
         depth: impl Fn(usize, f32, f32) -> f32,
     ) {
+        // Both rasterizers visit rows containing the display in increasing Y.
+        if self.display_rows.is_empty() {
+            self.display_rows.start = y;
+        }
+        self.display_rows.end = y + 1;
         let edge = (2 * self.width / WIDTH as usize).max(1);
         let shift = proj.offset(Part::Display);
         let v = (y * ss) as f32 + 0.5;
@@ -177,6 +185,10 @@ impl Image {
     }
 
     pub(super) fn update(&mut self, values: Option<[u16; 4]>, highlight: bool) {
+        if self.display_rows.is_empty() || self.display_overlay == Some((values, highlight)) {
+            return;
+        }
+        self.display_overlay = Some((values, highlight));
         for &(pixel, original) in &self.base_edge {
             self.pixels[pixel] = if highlight {
                 crate::ui::ACCENT
@@ -184,17 +196,7 @@ impl Image {
                 original
             };
         }
-        let mut masks = [[0; 4]; 4];
-        if let Some(data) = values {
-            for (digits, value) in masks.iter_mut().zip(data) {
-                for (d, b) in digits
-                    .iter_mut()
-                    .zip(value.min(9999).to_string().bytes().rev())
-                {
-                    *d = segments(b);
-                }
-            }
-        }
+        let masks = values.map_or([[0; 4]; 4], |data| data.map(digit_masks));
         for s in &self.spots {
             self.pixels[s.pixel] = if masks[s.column][s.digit] & s.bit != 0 {
                 mix(s.base, 0xe2fffe, s.coverage)
@@ -202,6 +204,33 @@ impl Image {
                 s.base
             }
         }
+    }
+}
+
+fn digit_masks(value: u16) -> [u8; 4] {
+    let mut digits = [0; 4];
+    let mut n = value.min(9999);
+    for digit in &mut digits {
+        *digit = segments(b'0' + (n % 10) as u8);
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    digits
+}
+
+#[test]
+fn digit_masks_preserve_zero_blank_leading_digits_and_clamp() {
+    for value in 0..=u16::MAX {
+        let mut expected = [0; 4];
+        for (digit, byte) in expected
+            .iter_mut()
+            .zip(value.min(9999).to_string().bytes().rev())
+        {
+            *digit = segments(byte);
+        }
+        assert_eq!(digit_masks(value), expected);
     }
 }
 
