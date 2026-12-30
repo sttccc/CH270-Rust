@@ -372,6 +372,22 @@ impl Dynamics {
         }
     }
 
+    /// Bindings survive removal and side-size changes. Only fitted fans
+    /// currently using a channel belong in its list of consumers.
+    pub fn header_slots(&self, key: &str) -> impl Iterator<Item = FanSlot> {
+        FanSlot::ORDER.into_iter().filter(move |&slot| {
+            self.fans.installed(slot) && self.header(slot).is_some_and(|name| name == key)
+        })
+    }
+
+    /// The CPU cooler keeps its own channel even when the base shows a GPU.
+    pub fn header_shared(&self, slot: FanSlot, cpu: &str) -> bool {
+        self.fans.installed(slot)
+            && self
+                .header(slot)
+                .is_some_and(|key| key == cpu || self.header_slots(key).any(|other| other != slot))
+    }
+
     pub fn slot_for(&self, key: &DiskKey) -> Option<usize> {
         self.slots
             .iter()
@@ -551,6 +567,32 @@ mod tests {
         assert_eq!(back.page(), Page::CpuFan);
         s.dynamics.headers[2] = Some("\n".into());
         assert!(Settings::decode(&serde_json::to_vec(&s).unwrap()).is_err());
+    }
+
+    #[test]
+    fn shared_headers_follow_the_installed_layout_and_cpu_channel() {
+        let mut d = Dynamics::default();
+        let (mid, bottom) = (FanSlot::SideMiddle, FanSlot::Bottom);
+        let key = "System 1";
+        d.set_header(bottom, Some(key.into()));
+        d.set_header(mid, Some(key.into()));
+        assert!(!d.header_shared(bottom, "CPU"));
+        assert!(d.header_shared(bottom, key));
+        assert!(!d.header_shared(mid, key));
+        d.fans.positions[mid as usize].installed = true;
+        assert_eq!(d.header_slots(key).collect::<Vec<_>>(), [mid, bottom]);
+        assert!(d.header_shared(bottom, "CPU"));
+        assert!(d.header_shared(mid, "CPU"));
+        d.fans.side = SideSize::Mm140;
+        assert!(!d.header_shared(mid, key));
+        assert!(!d.header_shared(bottom, "CPU"));
+        assert_eq!(d.header_slots(key).collect::<Vec<_>>(), [bottom]);
+        d.fans.side = SideSize::Mm120;
+        assert!(d.header_shared(bottom, "CPU"));
+        d.set_header(bottom, None);
+        assert!(!d.header_shared(mid, "CPU"));
+        assert!(!d.header_shared(bottom, key));
+        assert_eq!(d.header_slots(key).collect::<Vec<_>>(), [mid]);
     }
 
     #[test]

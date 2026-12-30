@@ -1,6 +1,8 @@
 //! The view is an observer. It cannot change settings, open the HID or start a collector.
 use ch270::chassis as mesh;
 pub(super) use ch270::chassis::Part;
+mod editor;
+pub(super) use editor::FanFlow;
 mod fan;
 mod live;
 pub(super) use live::thermal_color;
@@ -82,6 +84,7 @@ pub(super) struct View {
     camera: Camera,
     layout: FanLayout,
     editor: Option<FanSlot>,
+    editor_camera: Option<Camera>,
     pulse_start: Option<Instant>,
     pub selected: Part,
     pub active_fan: Option<Drive>,
@@ -159,6 +162,9 @@ impl View {
     }
     pub fn fan_editor(&mut self, editor: Option<FanSlot>) {
         if self.editor != editor {
+            if editor.is_none() {
+                self.reset_editor_angle();
+            }
             self.editor = editor;
             self.pulse_start = None;
             self.finish_motion();
@@ -324,7 +330,8 @@ impl View {
         self.clear_fan_hover();
         self.over_base = false;
         self.pan = pan;
-        self.drag = Some((x, y, self.drag_origin()));
+        let camera = self.editor_pose().unwrap_or_else(|| self.drag_origin());
+        self.drag = Some((x, y, camera));
         self.last_move = Some((Instant::now(), x, y));
         self.velocity = (0., 0.);
         self.moved = false;
@@ -337,6 +344,13 @@ impl View {
             return false;
         };
         let (dx, dy) = (x - sx, y - sy);
+        if self.editor.is_some() {
+            self.moved |= dx.abs() + dy.abs() > 3;
+            if self.moved {
+                self.editor_motion(c, dx as f32, dy as f32);
+            }
+            return self.moved;
+        }
         if !self.moved && dx.abs() + dy.abs() > 3 {
             self.moved = true;
             self.flight = None;
@@ -364,6 +378,10 @@ impl View {
             return;
         }
         self.over_base = false;
+        if let Some(camera) = self.editor_pose() {
+            self.editor_zoom(camera, delta, x, y);
+            return;
+        }
         let mut target = self.camera;
         let c = &mut target;
         self.clear_fan_hover();
@@ -390,7 +408,7 @@ impl View {
         self.goto(target, self.selected, 145);
     }
     pub fn cancel(&mut self) {
-        if self.drag.is_some() && self.moved {
+        if self.editor.is_none() && self.drag.is_some() && self.moved {
             self.camera.lens = None;
         }
         self.over_base = false;
@@ -547,17 +565,8 @@ impl View {
         let (camera, selected) = if let Some(f) = &self.flight {
             f.frame()
         } else if let Some(x) = preview_center {
-            let mut camera = Camera::panel(x);
-            if let Some(slot) = self.editor {
-                // Frame the entire case from the mounting side, keeping
-                // the camera fixed while selecting fans on the same face.
-                camera.zoom = 0.96;
-                (camera.yaw, camera.pitch) = match slot {
-                    FanSlot::TopLeft | FanSlot::TopRight => (0.22, 1.16),
-                    FanSlot::Bottom => (0.18, -1.05),
-                    _ => (-1.23, 0.10),
-                };
-            }
+            let mut camera = self.editor_pose().unwrap_or_default();
+            camera.offset.0 += (x - WIDTH / 2) as f32;
             (camera, Part::Empty)
         } else {
             (self.camera, self.selected)

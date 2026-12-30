@@ -124,6 +124,8 @@ const QUALITY_ECO: usize = 206;
 const QUALITY_BALANCED: usize = 207;
 const QUALITY_HIGH: usize = 208;
 const OPEN_DETAIL: usize = 209;
+const ALL_FLOWS: usize = 210;
+const LAYOUT_HEADER: usize = 211;
 const QUALITIES: [Quality; 3] = [Quality::Eco, Quality::Balanced, Quality::High];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -286,7 +288,7 @@ impl Button {
             POWER..=CLOCK_OR_POWER => panel == Panel::Base,
             AUTO..=SETUP => panel == Panel::General,
             NAME_COMPONENTS..=RESET_NAMES => panel == Panel::Names,
-            RENAME_FAN => panel == Panel::Fans,
+            RENAME_FAN | ALL_FLOWS | LAYOUT_HEADER => panel == Panel::Fans,
             GENERAL_TAB..=POINTS_TAB | OPEN_NAMES => panel.settings(),
             GROUP_FIRST..=ROUTE_LAST => panel == Panel::Sources,
             FILTER_FIRST..=CLEAR_BINDINGS => panel == Panel::Points,
@@ -401,6 +403,8 @@ const BUTTONS: &[Button] = &[
     button(BLADE_REVERSE, "反叶", 745, 512, 163, 38),
     button(MOUNT_NORMAL, "正装 · 正面朝内", 575, 559, 162, 38),
     button(MOUNT_FLIPPED, "反装 · 正面朝外", 745, 559, 163, 38),
+    button(LAYOUT_HEADER, "选择转速接口", 620, 608, 288, 51),
+    button(ALL_FLOWS, "全部风向", 500, 683, 130, 38),
     button(DONE, "完成", 830, 683, 78, 38),
 ];
 
@@ -414,6 +418,7 @@ struct App {
     points: Selection,
     names: NameList,
     fan_slot: FanSlot,
+    all_flows: bool,
     settings: Settings,
     status: Status,
     worker: Worker,
@@ -434,11 +439,25 @@ impl App {
         self.view.overlay_target(x, y, menu)
     }
 
+    fn binding_slot(&self, id: usize) -> FanSlot {
+        if id == LAYOUT_HEADER {
+            self.fan_slot
+        } else {
+            FanSlot::ORDER[id - HEADER_FIRST]
+        }
+    }
+
+    fn layout_pick(&self, x: i32, y: i32) -> Option<FanSlot> {
+        self.view
+            .editor_flow_at(x, y, self.all_flows)
+            .or_else(|| self.view.editor_slot_at(x, y))
+    }
+
     fn enabled(&self, id: usize) -> bool {
         let d = &self.settings.dynamics;
         match id {
-            HEADER_FIRST..=HEADER_LAST => {
-                let slot = FanSlot::ORDER[id - HEADER_FIRST];
+            LAYOUT_HEADER | HEADER_FIRST..=HEADER_LAST => {
+                let slot = self.binding_slot(id);
                 d.fans.installed(slot)
                     && (!self.status.snapshot.fans.is_empty() || d.header(slot).is_some())
             }
@@ -473,6 +492,7 @@ impl App {
             NAME_COMPONENTS..=NAME_DISKS => self.names.selected(id),
             MONITOR => self.panel == Panel::Dynamics,
             EDIT_LAYOUT => self.panel == Panel::Fans,
+            ALL_FLOWS => self.all_flows,
             SIDE_120 => layout.side == SideSize::Mm120,
             SIDE_140 => layout.side == SideSize::Mm140,
             SLOT_FIRST..=SLOT_LAST => FanSlot::ORDER[id - SLOT_FIRST] == self.fan_slot,
@@ -508,7 +528,14 @@ impl App {
         let mut s = self.settings.clone();
         let spec = &mut s.dynamics.fans.positions[self.fan_slot as usize];
         match id {
-            SLOT_FIRST..=SLOT_LAST => self.fan_slot = FanSlot::ORDER[id - SLOT_FIRST],
+            SLOT_FIRST..=SLOT_LAST => {
+                self.fan_slot = FanSlot::ORDER[id - SLOT_FIRST];
+                if self.all_flows {
+                    self.view.keep_editor_angle();
+                } else {
+                    self.view.reset_editor_angle();
+                }
+            }
             SIDE_120 => s.dynamics.fans.side = SideSize::Mm120,
             SIDE_140 => s.dynamics.fans.side = SideSize::Mm140,
             INSTALL => spec.installed = !spec.installed,
@@ -517,12 +544,11 @@ impl App {
             SPIN => s.dynamics.spin = !s.dynamics.spin,
             THERMAL => s.dynamics.thermal = !s.dynamics.thermal,
             QUALITY_ECO..=QUALITY_HIGH => s.quality = QUALITIES[id - QUALITY_ECO],
-            HEADER_FIRST..=HEADER_LAST => {
+            LAYOUT_HEADER | HEADER_FIRST..=HEADER_LAST => {
                 if let Some(name) = fan {
-                    s.dynamics.set_header(
-                        FanSlot::ORDER[id - HEADER_FIRST],
-                        (!name.is_empty()).then_some(name),
-                    );
+                    let slot = self.binding_slot(id);
+                    s.dynamics
+                        .set_header(slot, (!name.is_empty()).then_some(name));
                 }
             }
             POWER => s.enabled = !s.enabled,
@@ -731,6 +757,10 @@ fn on_model(x: i32, y: i32) -> bool {
     (0..twin::WIDTH).contains(&x) && (0..twin::HEIGHT).contains(&y)
 }
 
+fn on_layout_model(x: i32, y: i32) -> bool {
+    x < PANEL.left && on_model(x, y)
+}
+
 #[cfg(test)]
 #[test]
 fn pointer_and_bitmap_share_the_same_edges_at_fractional_scales() {
@@ -815,6 +845,37 @@ fn refresh(hwnd: HWND) {
                     .as_ptr(),
                 );
             }
+            if matches!(b.id, ALL_FLOWS | LAYOUT_HEADER) && with_app(|a| a.panel == Panel::Fans) {
+                let label = with_app(|a| {
+                    let d = &a.settings.dynamics;
+                    let slot = a.fan_slot;
+                    if b.id == ALL_FLOWS {
+                        format!(
+                            "全部风向，{}",
+                            if a.all_flows {
+                                "已开启"
+                            } else {
+                                "已关闭"
+                            }
+                        )
+                    } else if d.fans.installed(slot) {
+                        let name = d.header(slot).map_or("未绑定", String::as_str);
+                        let shared = if d.header_shared(slot, &a.settings.fan) {
+                            "，共用读数"
+                        } else {
+                            ""
+                        };
+                        format!(
+                            "{}，{}，转速接口 {name}{shared}",
+                            slot.name(),
+                            d.fans.positions[slot as usize].flow()
+                        )
+                    } else {
+                        format!("{}，未安装风扇", slot.name())
+                    }
+                });
+                SetWindowTextW(btn, wide(&label).as_ptr());
+            }
             if b.id == CLOCK_OR_POWER {
                 let label = with_app(|a| {
                     if a.settings.mode == Mode::Psu {
@@ -878,6 +939,7 @@ fn navigate(hwnd: HWND, next: Panel, target: Option<twin::Target>) {
                     _ => {}
                 }
             }
+            a.all_flows = false;
             if a.panel.sheet() != next.sheet() {
                 if a.panel == Panel::Fans {
                     a.view.fan_editor(None);
@@ -1002,6 +1064,42 @@ fn command(hwnd: HWND, id: usize) {
         return;
     }
     match id {
+        ALL_FLOWS => {
+            change_app(|a| {
+                if a.panel == Panel::Fans {
+                    a.all_flows = !a.all_flows;
+                    if a.all_flows {
+                        a.view.overview_editor_angle();
+                    } else {
+                        a.view.reset_editor_angle();
+                    }
+                }
+            });
+            schedule_motion(hwnd);
+            refresh(hwnd);
+        }
+        LAYOUT_HEADER => {
+            // Native menus pump messages. Resolve the slot before showing
+            // the menu and never apply a choice to a different position.
+            let Some(slot) =
+                with_app(|a| (a.panel == Panel::Fans && a.enabled(id)).then_some(a.fan_slot))
+            else {
+                return;
+            };
+            let Some(header) = tray::choose_layout_header(hwnd, id, slot) else {
+                return;
+            };
+            if let Err(e) = change_app(|a| {
+                if a.panel == Panel::Fans && a.fan_slot == slot {
+                    a.change(id, Some(header))?;
+                }
+                Ok::<_, io::Error>(())
+            }) {
+                error(hwnd, &format!("接口未能保存。\n{e}"));
+            }
+            sync_scene(hwnd);
+            refresh(hwnd);
+        }
         OPEN_DETAIL => {
             let target = with_app(|a| {
                 if a.panel == Panel::Fans {
@@ -1142,7 +1240,10 @@ fn poll(hwnd: HWND) {
     tray::update(hwnd, false);
     unsafe {
         if fan_changed {
-            for id in std::iter::once(FAN).chain(HEADER_FIRST..=HEADER_LAST) {
+            for id in [FAN, LAYOUT_HEADER]
+                .into_iter()
+                .chain(HEADER_FIRST..=HEADER_LAST)
+            {
                 let btn = GetDlgItem(hwnd, id as i32);
                 let enabled = with_app(|a| a.enabled(id));
                 if (IsWindowEnabled(btn) != 0) != enabled {
@@ -1408,6 +1509,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             WM_ERASEBKGND => return 1,
             WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
                 let (x, y) = pointer(hwnd, lp, false);
+                if on_layout_model(x, y) && with_app(|a| a.panel == Panel::Fans) {
+                    if !with_app(|a| a.view.dragging()) {
+                        SetCapture(hwnd);
+                        change_app(|a| a.view.down(x, y, msg == WM_RBUTTONDOWN));
+                    }
+                    return 0;
+                }
                 if with_app(|a| a.panel != Panel::Closed) {
                     let inside = with_app(|a| a.panel.contains(x, y + twin::TOP));
                     if msg == WM_LBUTTONDOWN && !inside {
@@ -1432,14 +1540,15 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     change_app(|a| a.view.down(x, y, msg == WM_RBUTTONDOWN));
                 }
             }
+            WM_MOUSEMOVE if with_app(|a| a.view.dragging()) => {
+                let (x, y) = pointer(hwnd, lp, false);
+                if change_app(|a| a.view.motion(x, y)) {
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                return 0;
+            }
             WM_MOUSEMOVE if with_app(|a| a.panel == Panel::Closed) => {
                 let (x, y) = pointer(hwnd, lp, false);
-                if with_app(|a| a.view.dragging()) {
-                    if change_app(|a| a.view.motion(x, y)) {
-                        InvalidateRect(hwnd, null(), 0);
-                    }
-                    return 0;
-                }
                 let Some(over) = change_app(|a| {
                     a.view
                         .hover(inspector::hit(a, x, y).is_none().then_some((x, y)))
@@ -1469,6 +1578,28 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             WM_LBUTTONUP | WM_RBUTTONUP if with_app(|a| a.view.dragging()) => {
                 let (x, y) = pointer(hwnd, lp, false);
+                if with_app(|a| a.panel == Panel::Fans) {
+                    let close = change_app(|a| {
+                        if a.view.editor_up(x, y) && msg == WM_LBUTTONUP && on_layout_model(x, y) {
+                            if let Some(slot) = a.layout_pick(x, y) {
+                                a.view.keep_editor_angle();
+                                a.fan_slot = slot;
+                            } else {
+                                return a.view.editor_background(x, y);
+                            }
+                        }
+                        false
+                    });
+                    ReleaseCapture();
+                    if close {
+                        show_panel(hwnd, Panel::Closed);
+                    } else {
+                        sync_scene(hwnd);
+                        schedule_motion(hwnd);
+                        refresh(hwnd);
+                    }
+                    return 0;
+                }
                 let base = change_app(|a| {
                     let before = a.view.selected;
                     let base = a.view.up(x, y);
@@ -1505,7 +1636,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         sensor_ui::handle(hwnd, if delta > 0 { PREV_POINTS } else { NEXT_POINTS });
                     }
                 } else if on_model(x, y)
-                    && with_app(|a| a.panel == Panel::Closed && inspector::hit(a, x, y).is_none())
+                    && with_app(|a| match a.panel {
+                        Panel::Closed => inspector::hit(a, x, y).is_none(),
+                        Panel::Fans => on_layout_model(x, y),
+                        _ => false,
+                    })
                 {
                     change_app(|a| a.view.zoom((wp >> 16) as i16 as i32, x, y));
                     schedule_motion(hwnd);
@@ -1518,7 +1653,15 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 ScreenToClient(hwnd, &mut p);
                 let (x, y) = model_position(p, scale(hwnd));
                 let cursor = with_app(|a| {
-                    if a.overlay_target(x, y).is_some() {
+                    if a.panel == Panel::Fans && on_layout_model(x, y) {
+                        if a.layout_pick(x, y).is_some() {
+                            IDC_HAND
+                        } else if a.view.editor_background(x, y) {
+                            IDC_ARROW
+                        } else {
+                            IDC_SIZEALL
+                        }
+                    } else if a.overlay_target(x, y).is_some() {
                         IDC_HAND
                     } else if a.panel != Panel::Closed || !on_model(x, y) {
                         IDC_ARROW
@@ -1775,6 +1918,7 @@ pub fn run() -> io::Result<()> {
             points: Selection::default(),
             names: NameList::default(),
             fan_slot: FanSlot::SideUpper,
+            all_flows: false,
             worker: Worker::start(settings.clone(), preview),
             settings,
             status: Status::default(),

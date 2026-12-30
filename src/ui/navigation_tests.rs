@@ -57,7 +57,7 @@ fn base_and_general_settings_are_exclusive() {
                 POWER | CPU | GPU | PSU | C | F | FAN | RPM | CLOCK_OR_POWER => Panel::Base,
                 SOURCE_AUTO..=SOURCE_DEEPCOOL | ADMIN | SETUP | AUTO | QUIT => Panel::General,
                 NAME_COMPONENTS..=RESET_NAMES => Panel::Names,
-                RENAME_FAN => Panel::Fans,
+                RENAME_FAN | ALL_FLOWS | LAYOUT_HEADER => Panel::Fans,
                 GROUP_FIRST..=ROUTE_LAST => Panel::Sources,
                 FILTER_FIRST..=CLEAR_BINDINGS => Panel::Points,
                 TOP_VIEW | LEFT_VIEW | RESET | LABELS | EXPLODE | QUALITY_ECO..=QUALITY_HIGH => {

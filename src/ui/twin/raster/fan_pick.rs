@@ -2,6 +2,7 @@
 //! surface, then intersect only that part's fan mounts. No extra ID target or
 //! per-frame readback is needed when the blades move.
 use super::{Camera, DIST, HEIGHT, Image, Part, Projection, V, WIDTH, graphics};
+use crate::ui::twin::FanFlow;
 use ch270::{
     chassis::{CPU_FAN, Drive, PSU_FAN, fan_center},
     model::{FanLayout, FanSlot},
@@ -145,6 +146,48 @@ impl Rim {
 }
 
 impl Image {
+    /// Project a mounted fan's true axis using the same lens and layout as
+    /// the depth-tested frame. Report even an occluded slot for the all-flow
+    /// overlay. Picking the actual model still requires a visible fan pixel.
+    pub(in crate::ui) fn fan_flow(&self, slot: FanSlot) -> Option<FanFlow> {
+        let layout = self.fan_map.layout;
+        if self.width == 0 || self.height == 0 || !layout.installed(slot) {
+            return None;
+        }
+        let p = Projection::new(self.fan_map.camera, self.width, self.height);
+        let rim = Rim::new(layout, &p, Drive::Header(slot as usize))?;
+        let center = fan_center(layout, slot) + p.offset(rim.part);
+        let exhaust = match rim.part {
+            Part::Top => Y,
+            Part::Bottom => Y * -1.,
+            _ => X * -1.,
+        };
+        let intake = layout.positions[slot as usize].intake();
+        let axis = if intake { exhaust * -1. } else { exhaust };
+        let eye = (p.eye * DIST - center * p.perspective).unit();
+        let V(x, y, depth) = p.point(center);
+        // Perspective sends even parallel axes in slightly different screen
+        // directions. Measure the projected axis through the actual spindle.
+        let V(u, v, _) = p.point(center + axis * rim.radius);
+        let sx = WIDTH as f32 / self.width as f32;
+        let sy = HEIGHT as f32 / self.height as f32;
+        let dx = (u - x) * sx;
+        let dy = (v - y) * sy;
+        let length = dx.hypot(dy);
+        let radius = rim.radius * p.scale * sy / (1. - center.dot(p.eye) * p.perspective / DIST);
+        Some(FanFlow {
+            center: (x * sx, y * sy),
+            direction: if length < 1e-3 {
+                (0., 0.)
+            } else {
+                (dx / length, dy / length)
+            },
+            toward_eye: axis.dot(eye).clamp(-1., 1.),
+            radius,
+            depth,
+        })
+    }
+
     /// Project the selected aperture onto the presentation buffer only.
     /// A stationary scene can pulse without re-rendering or accumulating tint.
     pub(in crate::ui) fn highlight_fan(&self, pixels: &mut [u32], slot: FanSlot, pulse: f32) {
@@ -267,6 +310,123 @@ mod tests {
     use super::*;
     use crate::ui::twin::{Angle, View};
     use ch270::model::{Settings, SideSize};
+
+    #[test]
+    fn editor_airflow_follows_mounting_side_and_mirrors_only_the_axis() {
+        let mut layout = FanLayout::default();
+        layout.positions[FanSlot::SideMiddle as usize].installed = true;
+        for slot in FanSlot::ORDER {
+            let camera = Camera {
+                yaw: -0.81,
+                pitch: 0.32,
+                ..Camera::panel(236)
+            };
+            let flow = |layout| {
+                Image {
+                    width: 960,
+                    height: 632,
+                    fan_map: FanMap::new(layout, camera),
+                    ..Default::default()
+                }
+                .fan_flow(slot)
+                .unwrap()
+            };
+            let mut s = layout;
+            s.positions[slot as usize].reverse_blade = false;
+            s.positions[slot as usize].flipped = false;
+            let exhaust = flow(s);
+            match slot {
+                FanSlot::TopLeft | FanSlot::TopRight => assert!(exhaust.direction.1 < -0.9),
+                FanSlot::Bottom => assert!(exhaust.direction.1 > 0.9),
+                _ => assert!(exhaust.direction.0 < -0.7),
+            }
+            assert_eq!(exhaust.toward_eye < 0., slot == FanSlot::Bottom);
+            for (reverse, flipped) in [(false, false), (false, true), (true, false), (true, true)] {
+                s.positions[slot as usize].reverse_blade = reverse;
+                s.positions[slot as usize].flipped = flipped;
+                let f = flow(s);
+                let sign = if reverse == flipped { 1. } else { -1. };
+                assert_eq!(f.center, exhaust.center);
+                assert_eq!(f.radius, exhaust.radius);
+                assert_eq!(f.depth, exhaust.depth);
+                assert_eq!(f.toward_eye, sign * exhaust.toward_eye);
+                let dot = f.direction.0 * exhaust.direction.0 + f.direction.1 * exhaust.direction.1;
+                assert!((dot - sign).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn editor_projection_uses_logical_pixels_and_preserves_face_on_orientation() {
+        let mut layout = FanLayout::default();
+        let pose = |w, h, layout, angle, slot| {
+            Image {
+                width: w,
+                height: h,
+                fan_map: FanMap::new(
+                    layout,
+                    Camera {
+                        angle,
+                        ..Camera::panel(236)
+                    },
+                ),
+                ..Default::default()
+            }
+            .fan_flow(slot)
+        };
+        let flow = pose(480, 316, layout, Angle::Left, FanSlot::SideUpper).unwrap();
+        assert_eq!(flow.direction, (0., 0.));
+        assert_eq!(flow.toward_eye, -1.);
+        assert!(pose(480, 316, layout, Angle::Left, FanSlot::SideMiddle).is_none());
+        for (w, h) in [(960, 632), (1200, 790), (1920, 1264)] {
+            let f = pose(w, h, layout, Angle::Left, FanSlot::SideUpper).unwrap();
+            assert!((flow.center.0 - f.center.0).abs() < 0.01);
+            assert!((flow.center.1 - f.center.1).abs() < 0.01);
+            assert!((flow.radius - f.radius).abs() < 0.01);
+        }
+        layout.positions[FanSlot::SideMiddle as usize].installed = true;
+        layout.side = SideSize::Mm140;
+        assert!(pose(480, 316, layout, Angle::Left, FanSlot::SideMiddle).is_none());
+        let large = pose(480, 316, layout, Angle::Left, FanSlot::SideUpper).unwrap();
+        assert!((large.radius / flow.radius - 140. / 120.).abs() < 0.001);
+        assert!(large.center.1 > flow.center.1);
+        let top = pose(480, 316, layout, Angle::Top, FanSlot::TopLeft).unwrap();
+        assert_eq!(top.direction, (0., 0.));
+        assert_eq!(top.toward_eye, 1.);
+    }
+
+    #[test]
+    fn editor_flow_hits_follow_visibility_and_foreground_order_for_overlapping_hubs() {
+        let mut v = View::default();
+        let camera = Camera {
+            angle: Angle::Left,
+            ..Camera::panel(236)
+        };
+        let frame = Image {
+            width: 480,
+            height: 316,
+            fan_map: FanMap::new(v.layout, camera),
+            ..Default::default()
+        };
+        let left = frame.fan_flow(FanSlot::TopLeft).unwrap();
+        let right = frame.fan_flow(FanSlot::TopRight).unwrap();
+        assert_eq!(left.center, right.center);
+        assert!(left.depth > right.depth);
+        let (x, y) = (left.center.0.round() as i32, left.center.1.round() as i32);
+        v.cache.get_mut().image = frame;
+        assert_eq!(v.editor_flow_at(x, y, true), None);
+        v.fan_editor(Some(FanSlot::SideMiddle));
+        assert_eq!(v.editor_flow_at(x, y, false), None);
+        assert_eq!(v.editor_flow_at(x, y, true), Some(FanSlot::TopLeft));
+        v.fan_editor(Some(FanSlot::TopRight));
+        for all in [true, false] {
+            assert_eq!(v.editor_flow_at(x, y, all), Some(FanSlot::TopRight));
+            assert_eq!(v.editor_flow_at(x + 19, y, all), None);
+        }
+        v.layout.positions[FanSlot::TopRight as usize].installed = false;
+        assert_eq!(v.editor_flow_at(x, y, false), None);
+        assert_eq!(v.editor_flow_at(x, y, true), Some(FanSlot::TopLeft));
+    }
 
     #[test]
     fn edge_on_rows_pick_the_nearest_installed_frame() {

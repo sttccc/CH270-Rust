@@ -6,6 +6,7 @@ use ch270::chassis::Drive;
 use twin::Part;
 mod fan_info;
 pub(super) use fan_info::MENU_ORIGIN as FAN_MENU_ORIGIN;
+mod airflow;
 mod fans;
 mod general;
 pub(super) mod inspector;
@@ -18,6 +19,8 @@ const SOFT: u32 = 0x50676c;
 const DIM: u32 = 0x76898c;
 const TEAL: u32 = 0x007768;
 const TINT: u32 = 0xe0faf4;
+const EXHAUST: u32 = 0xb95718;
+const EXHAUST_TINT: u32 = 0xffefe3;
 const FILL: u32 = 0xf1f5f5;
 const RULE: u32 = 0xdfe9e8;
 const WARN: u32 = 0xa85b0e;
@@ -302,7 +305,11 @@ impl Canvas {
             a.panel.sheet().then_some(PANEL.left / 2),
             twin::display(&a.settings, &a.status.snapshot),
             |image| {
-                self.model(image, a.view.fan_marker(std::time::Instant::now()));
+                let flows = (a.panel == Panel::Fans).then(|| airflow::Flows::new(a, image));
+                self.model(image, flows.as_ref());
+                if let Some(flows) = flows {
+                    flows.label(self);
+                }
                 if !a.panel.sheet() && a.view.labels_visible() {
                     self.labels(a, image);
                 }
@@ -323,7 +330,8 @@ impl Canvas {
         self.block(0, HEIGHT - 52, WIDTH, 1, 0, RULE);
         if a.panel.sheet() {
             let (width, hint) = match a.panel {
-                Panel::Fans | Panel::Sources | Panel::Points => (268, "点击空白处或按 Esc 返回"),
+                Panel::Fans => (278, "点风扇选中  ·  拖动旋转  ·  滚轮缩放"),
+                Panel::Sources | Panel::Points => (268, "点击空白处或按 Esc 返回"),
                 _ => (PANEL.left, "点部件查看详情    ·    点击空白处或按 Esc 返回"),
             };
             self.text(
@@ -364,7 +372,7 @@ impl Canvas {
         }
     }
 
-    fn model(&self, image: &twin::Image, marker: Option<(FanSlot, f32)>) {
+    fn model(&self, image: &twin::Image, flows: Option<&airflow::Flows>) {
         let (w, h) = (image.width as i32, image.height as i32);
         let y = self.s(twin::TOP);
         if let Some((pixels, width, height)) = self.dib
@@ -385,14 +393,14 @@ impl Canvas {
                 )
             };
             frame.copy_from_slice(&image.pixels);
-            if let Some((slot, strength)) = marker {
-                image.highlight_fan(frame, slot, strength);
+            if let Some(flows) = flows {
+                flows.draw(image, frame);
             }
             return;
         }
         let mut frame = std::borrow::Cow::Borrowed(image.pixels.as_slice());
-        if let Some((slot, strength)) = marker {
-            image.highlight_fan(frame.to_mut(), slot, strength);
+        if let Some(flows) = flows {
+            flows.draw(image, frame.to_mut());
         }
         let bitmap = bitmap_info(w, h);
         unsafe {
@@ -1270,7 +1278,7 @@ impl Canvas {
                     fan.flow(),
                     12,
                     true,
-                    if fan.intake() { TEAL } else { SOFT },
+                    if fan.intake() { TEAL } else { EXHAUST },
                     DT_LEFT,
                 );
             }
@@ -1342,7 +1350,8 @@ impl Canvas {
             GROUP_FIRST..=GROUP_LAST | POINT_FIRST..=POINT_LAST => {
                 self.sensor_row(b, app, fill, text, selected)
             }
-            LABELS | EXPLODE => self.view_toggle(b, selected, pressed),
+            LABELS | EXPLODE | ALL_FLOWS => self.view_toggle(b, selected, pressed),
+            LAYOUT_HEADER => self.layout_header(b, app, pressed, dim),
             OPEN_BASE | OPEN_DETAIL => {
                 let (label, key) = match b.id {
                     OPEN_BASE => (b.text, "F2"),
@@ -1477,15 +1486,23 @@ impl Canvas {
                         .dynamics
                         .header(FanSlot::ORDER[b.id - HEADER_FIRST])
                 };
+                let shared = b.id != FAN
+                    && app
+                        .settings
+                        .dynamics
+                        .header_shared(FanSlot::ORDER[b.id - HEADER_FIRST], &app.settings.fan);
                 let label = name.map_or("未绑定", String::as_str);
                 self.text(
-                    (14, 0, b.w - 156, b.h),
+                    (14, 0, b.w - if shared { 187 } else { 156 }, b.h),
                     label,
                     14,
                     name.is_some(),
                     if name.is_some() { text } else { SOFT },
                     DT_LEFT,
                 );
+                if shared {
+                    self.text((b.w - 166, 0, 44, b.h), "共用", 12, true, TEAL, DT_CENTER);
+                }
                 if let Some(header) = name {
                     let rpm = app.status.snapshot.fans.get(header);
                     let speed = rpm.map_or_else(|| "暂无读数".into(), |n| format!("{n} RPM"));

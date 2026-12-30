@@ -50,11 +50,15 @@ impl Menu {
         Self(unsafe { CreatePopupMenu() })
     }
     fn add(&self, id: usize, label: &str, checked: bool) {
-        let flags = if checked {
-            MF_STRING | MF_CHECKED
-        } else {
-            MF_STRING
-        };
+        // TrackPopupMenu reserves zero for cancellation. Use that ID only
+        // for disabled informational rows such as an offline tachometer.
+        let mut flags = MF_STRING;
+        if checked {
+            flags |= MF_CHECKED;
+        }
+        if id == 0 {
+            flags |= MF_GRAYED;
+        }
         let label = wide(&label.replace('&', "&&"));
         unsafe {
             AppendMenuW(self.0, flags, id, label.as_ptr());
@@ -191,40 +195,123 @@ pub(super) fn context(hwnd: HWND) -> Option<usize> {
     menu.pick(hwnd, pos.x, pos.y)
 }
 
-pub(super) fn choose_fan(hwnd: HWND, button: usize) -> Option<String> {
+fn fan_button_rect(hwnd: HWND, button: usize) -> Option<RECT> {
     let mut rect = RECT::default();
-    unsafe {
-        GetWindowRect(GetDlgItem(hwnd, button as i32), &mut rect);
-    }
+    unsafe { (GetWindowRect(GetDlgItem(hwnd, button as i32), &mut rect) != 0).then_some(rect) }
+}
+
+pub(super) fn choose_fan(hwnd: HWND, button: usize) -> Option<String> {
+    let rect = fan_button_rect(hwnd, button)?;
     choose_header(hwnd, button, rect.left, rect.bottom)
 }
 
+pub(super) fn choose_layout_header(hwnd: HWND, button: usize, slot: FanSlot) -> Option<String> {
+    let rect = fan_button_rect(hwnd, button)?;
+    header_menu(hwnd, Some(slot), rect.left, rect.bottom)
+}
+
+fn header_label(s: &Settings, slot: Option<FanSlot>, name: &str, rpm: Option<u16>) -> String {
+    let mut label = match rpm {
+        Some(rpm) => format!("{name}     {rpm} RPM"),
+        None => format!("{name}     暂无读数"),
+    };
+    let cpu = (slot.is_some() && s.fan == name).then_some("CPU");
+    let cases = s
+        .dynamics
+        .header_slots(name)
+        .filter(|&loc| Some(loc) != slot);
+    for (i, other) in cpu.into_iter().chain(cases.map(FanSlot::name)).enumerate() {
+        label.push_str(if i == 0 {
+            "    ·    已用于 "
+        } else {
+            "、"
+        });
+        label.push_str(other);
+    }
+    label
+}
+
 pub(super) fn choose_header(hwnd: HWND, button: usize, x: i32, y: i32) -> Option<String> {
+    let slot = match button {
+        FAN => None,
+        HEADER_FIRST..=HEADER_LAST => Some(FanSlot::ORDER[button - HEADER_FIRST]),
+        _ => return None,
+    };
+    header_menu(hwnd, slot, x, y)
+}
+
+fn header_menu(hwnd: HWND, slot: Option<FanSlot>, x: i32, y: i32) -> Option<String> {
     let menu = Menu::new();
     let names = with_app(|a| {
         let mut names = Vec::new();
-        let selected = if button == FAN {
-            Some(&a.settings.fan)
-        } else {
-            let header = a
-                .settings
-                .dynamics
-                .header(FanSlot::ORDER[button - HEADER_FIRST]);
+        let selected = if let Some(loc) = slot {
+            let header = a.settings.dynamics.header(loc);
             names.push(String::new());
-            menu.add(1, "未绑定", header.is_none());
+            menu.add(
+                1,
+                if header.is_some() {
+                    "解除绑定"
+                } else {
+                    "未绑定"
+                },
+                header.is_none(),
+            );
             menu.separate();
             header
+        } else {
+            Some(&a.settings.fan)
         };
+        // Keep a saved, currently offline channel visible. No menu command
+        // may silently replace it with the first available sensor.
+        if let Some(header) = selected
+            && !a.status.snapshot.fans.contains_key(header)
+        {
+            menu.add(0, &header_label(&a.settings, slot, header, None), true);
+        }
         for (name, rpm) in &a.status.snapshot.fans {
             names.push(name.clone());
             menu.add(
                 names.len(),
-                &format!("{name}     {rpm} RPM"),
+                &header_label(&a.settings, slot, name, Some(*rpm)),
                 Some(name) == selected,
             );
         }
         names
     });
     let id = menu.pick(hwnd, x, y)?;
-    names.get(id - 1).cloned()
+    names.get(id.checked_sub(1)?).cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channel_menu_identifies_other_active_consumers_without_renaming_the_channel() {
+        let mut settings = Settings::default();
+        let key = "System 4";
+        let slot = FanSlot::TopLeft;
+        settings.dynamics.set_header(slot, Some(key.into()));
+        settings
+            .dynamics
+            .set_header(FanSlot::SideMiddle, Some(key.into()));
+        assert_eq!(
+            header_label(&settings, Some(slot), key, Some(0)),
+            "System 4     0 RPM"
+        );
+        settings.fan = key.into();
+        settings
+            .dynamics
+            .set_header(FanSlot::Bottom, Some(key.into()));
+        let label = header_label(&settings, Some(slot), key, Some(1020));
+        assert_eq!(label, "System 4     1020 RPM    ·    已用于 CPU、底部");
+        assert_eq!(
+            header_label(&settings, Some(slot), key, None),
+            "System 4     暂无读数    ·    已用于 CPU、底部"
+        );
+        assert_eq!(
+            header_label(&settings, None, key, Some(1020)),
+            "System 4     1020 RPM    ·    已用于 顶部左、底部"
+        );
+    }
 }

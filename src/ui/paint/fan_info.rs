@@ -93,16 +93,13 @@ fn header(settings: &Settings, drive: Drive) -> Option<&str> {
 }
 
 fn shared(settings: &Settings, drive: Drive) -> bool {
-    let Some(key) = header(settings, drive) else {
-        return false;
-    };
     let d = &settings.dynamics;
-    (drive != Drive::Cpu && key == settings.fan)
-        || FanSlot::ORDER.into_iter().any(|slot| {
-            Some(slot) != drive.slot()
-                && d.fans.installed(slot)
-                && d.header(slot).is_some_and(|h| h == key)
-        })
+    match drive {
+        Drive::Cpu => d.header_slots(&settings.fan).next().is_some(),
+        _ => drive
+            .slot()
+            .is_some_and(|slot| d.header_shared(slot, &settings.fan)),
+    }
 }
 
 fn reading(settings: &Settings, snap: &Snapshot, drive: Drive) -> Option<u16> {
@@ -344,7 +341,7 @@ impl Canvas {
         };
         let n = reading(s, snap, drive);
         if let Some(slot) = slot {
-            self.airflow(a, slot, n);
+            self.single_fan_airflow(a, slot, n);
         }
         self.block(42, 95, 504, 65, 10, BACK);
         self.name_text((52, 99, 484, 30), &name(s, drive), 19, true, INK, DT_CENTER);
@@ -512,7 +509,16 @@ impl Canvas {
         }
         if adjustable {
             let current = header(s, drive);
-            self.title(SOURCE.1, "转速接口", "");
+            let shared = shared(s, drive);
+            self.title(
+                SOURCE.1,
+                if shared {
+                    "转速接口 · 共用"
+                } else {
+                    "转速接口"
+                },
+                "",
+            );
             self.source_link(SOURCE.0, SOURCE.1, snap.group(Hardware::Fans));
             self.block(X, BIND.1, W, BIND.3, 7, FILL);
             self.name_text(
@@ -542,14 +548,14 @@ impl Canvas {
             }
             let note = if snap.fans.is_empty() {
                 "暂未读到风扇接口，请检查风扇采集来源。"
-            } else if shared(s, drive) {
+            } else if current.is_some() && n.is_none() {
+                "未读到接口转速，请检查接线和采集来源。"
+            } else if shared {
                 "多个位置共用此接口，显示同一转速。"
             } else if drive == Drive::Cpu {
                 "此接口与底座的 CPU 转速栏共用。"
             } else if current.is_none() {
                 "按实际接线选择接口，绑定后显示转速。"
-            } else if n.is_none() {
-                "未读到接口转速，请检查接线和采集来源。"
             } else {
                 "更改绑定只影响显示，不调节实际转速。"
             };
@@ -574,7 +580,7 @@ impl Canvas {
     // Project the fan's local inward normal. Reversing blade pitch or
     // installation direction reverses both streams. The phase comes from
     // the rotor itself, so a stop never leaves an independent timer running.
-    fn airflow(&self, a: &App, slot: FanSlot, n: Option<u16>) {
+    fn single_fan_airflow(&self, a: &App, slot: FanSlot, n: Option<u16>) {
         let (x, y, r, facing, dx, dy) = a.view.fan_pose();
         let spec = a.settings.dynamics.fans.positions[slot as usize];
         let dir = if spec.intake() { 1. } else { -1. };
@@ -586,7 +592,11 @@ impl Canvas {
         } else {
             0.
         };
-        let ink = if spec.intake() { TEAL } else { 0x365d89 };
+        let (ink, fade) = if spec.intake() {
+            (TEAL, TINT)
+        } else {
+            (EXHAUST, EXHAUST_TINT)
+        };
         let spread = dx.hypot(dy);
         let (vx, vy) = if spread < 0.14 {
             (0., 1.)
@@ -653,7 +663,7 @@ impl Canvas {
                         (q + vy * f + vx * d).round() as i32,
                     )
                 });
-                self.poly(&tip, mix_color(ink, 0xe3f5f3, 0.1 + 0.42 * stride.abs()));
+                self.poly(&tip, mix_color(ink, fade, 0.1 + 0.42 * stride.abs()));
             }
         }
     }
@@ -756,6 +766,14 @@ mod tests {
             .set_header(FanSlot::Bottom, Some("System 2".into()));
         assert!(shared(&s, drive));
         s.dynamics.fans.positions[FanSlot::Bottom as usize].installed = false;
+        assert!(!shared(&s, drive));
+        s.fan = "System 2".into();
+        assert!(shared(&s, Drive::Cpu));
+        assert!(shared(&s, drive));
+        assert!(!shared(&s, Drive::Psu));
+        assert!(!shared(&s, Drive::Gpu(0)));
+        s.dynamics.fans.side = SideSize::Mm140;
+        assert!(!shared(&s, Drive::Cpu));
         assert!(!shared(&s, drive));
         snap.gpu_detail.rpm = [Some(810), None, Some(0)];
         assert_eq!(reading(&s, &snap, Drive::Gpu(0)), None);

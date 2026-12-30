@@ -1059,6 +1059,19 @@ fn fan_layout_shows_whole_case_and_highlights_only_the_selected_aperture() {
                 }
             });
             let cache = v.cache.borrow();
+            let flow = cache.image.fan_flow(slot);
+            assert_eq!(flow.is_some(), s.dynamics.fans.installed(slot));
+            if let Some(flow) = flow {
+                let (x, y) = (flow.center.0.round() as i32, flow.center.1.round() as i32);
+                assert_eq!(
+                    v.editor_slot_at(x, y),
+                    Some(slot),
+                    "{slot:?} {size:?} {x} {y}"
+                );
+                assert!(!v.editor_background(x, y));
+            }
+            assert!(v.editor_background(2, 2));
+            assert_eq!(v.editor_slot_at(2, 2), None);
             assert!(cache.mesh.as_ref().unwrap().rotors.len() >= 10);
             let camera = cache.last.unwrap().camera;
             if let Some(last) = previous {
@@ -1083,6 +1096,83 @@ fn fan_layout_shows_whole_case_and_highlights_only_the_selected_aperture() {
         v.sample_drive(),
         Some(Drive::Header(FanSlot::SideUpper as usize))
     );
+}
+
+#[test]
+fn editor_navigation_is_independent_of_the_inspected_fan_and_its_face() {
+    let mut v = View::default();
+    let drive = Drive::Header(FanSlot::SideLower as usize);
+    v.inspect_fan(drive);
+    v.flip_fan();
+    let before = v.camera;
+    v.panel(true, 236);
+    v.fan_editor(Some(FanSlot::SideLower));
+    let side = v.editor_pose().unwrap();
+    v.down(185, 320, false);
+    assert!(v.editor_up(186, 321));
+    v.keep_editor_angle();
+    v.fan_editor(Some(FanSlot::TopRight));
+    assert_eq!(v.editor_pose(), Some(side));
+    v.reset_editor_angle();
+    let top = v.editor_pose().unwrap();
+    assert_ne!(side, top);
+    v.overview_editor_angle();
+    let overview = v.editor_pose().unwrap();
+    assert_ne!(top, overview);
+    v.down(175, 280, false);
+    assert!(v.motion(210, 320));
+    assert!(!v.editor_up(210, 320));
+    let rotated = v.editor_pose().unwrap();
+    assert_ne!(rotated.yaw, overview.yaw);
+    assert_ne!(rotated.pitch, overview.pitch);
+    v.draw(480, 316, Some(236), None, |_| {});
+    {
+        let cache = v.cache.borrow();
+        let mut hardware = 0;
+        for x in (0..458).step_by(8) {
+            for y in (0..HEIGHT).step_by(8) {
+                let part = cache.image.pick(x, y, false);
+                if !matches!(part, Part::Top | Part::Side | Part::Bottom | Part::Empty) {
+                    assert_eq!(v.editor_slot_at(x, y), None, "{part:?}");
+                    assert!(!v.editor_background(x, y), "{part:?}");
+                    hardware += 1;
+                }
+            }
+        }
+        assert!(hardware > 100);
+    }
+    v.zoom(120, 236, 320);
+    let zoomed = v.editor_pose().unwrap();
+    assert!(zoomed.zoom > rotated.zoom);
+    assert!(zoomed.offset.0.abs() < 0.01);
+    v.down(220, 245, true);
+    assert!(!v.editor_up(236, 258));
+    let panned = v.editor_pose().unwrap();
+    assert_eq!(panned.yaw, rotated.yaw);
+    assert_eq!(panned.offset.0, zoomed.offset.0 + 16.);
+    let slot = FanSlot::SideLower;
+    let mut hub = (0., 0.);
+    v.draw(480, 316, Some(236), None, |image| {
+        hub = image.fan_flow(slot).unwrap().center;
+    });
+    let (x, y) = (hub.0.round() as i32, hub.1.round() as i32);
+    assert_eq!(v.editor_slot_at(x, y), Some(slot));
+    assert_eq!(v.editor_flow_at(x, y, true), Some(slot));
+    assert_eq!(v.editor_flow_at(x, y, false), None);
+    v.down(220, 245, false);
+    v.cancel();
+    assert!(!v.editor_up(220, 245));
+    v.reset_editor_angle();
+    assert_eq!(v.editor_pose(), Some(top));
+    v.overview_editor_angle();
+    v.fan_editor(None);
+    v.panel(false, 236);
+    assert_eq!(before, v.camera);
+    assert_eq!(v.sample_drive(), Some(drive));
+    assert!(!v.editor_background(2, 2));
+    assert_eq!(v.editor_slot_at(236, 320), None);
+    v.fan_editor(Some(FanSlot::SideLower));
+    assert_eq!(v.editor_pose(), Some(side));
 }
 
 #[test]

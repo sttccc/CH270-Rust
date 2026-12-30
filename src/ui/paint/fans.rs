@@ -48,50 +48,93 @@ impl Canvas {
         } else if fan.intake() {
             (TEAL, TINT)
         } else {
-            (0x365d89, 0xeaf2fb)
+            (EXHAUST, EXHAUST_TINT)
         };
-        self.block(500, 608, 408, 51, 8, background);
+        self.block(500, 608, 110, 51, 8, background);
         if installed {
             let route = if fan.intake() {
-                "机箱外  →  机箱内"
+                "外 → 内"
             } else {
-                "机箱内  →  机箱外"
+                "内 → 外"
             };
-            self.text((515, 608, 51, 51), fan.flow(), 16, true, color, DT_LEFT);
-            self.text((578, 608, 208, 51), route, 14, true, color, DT_LEFT);
-            let speed = app.settings.dynamics.header(slot).map_or_else(
-                || "未绑定".into(),
-                |key| {
-                    app.status
-                        .snapshot
-                        .fans
-                        .get(key)
-                        .map_or_else(|| "暂无读数".into(), |n| format!("{n} RPM"))
-                },
-            );
-            self.text((774, 608, 118, 51), &speed, 14, true, color, DT_RIGHT);
+            self.text((500, 611, 110, 24), fan.flow(), 16, true, color, DT_CENTER);
+            self.text((500, 634, 110, 21), route, 13, false, color, DT_CENTER);
         } else {
-            self.text(
-                (514, 608, 382, 51),
-                "此位置为空。添加风扇后可选择扇叶与安装方向。",
-                14,
-                false,
-                color,
-                DT_LEFT,
-            );
+            self.text((500, 608, 110, 51), "空位", 15, true, color, DT_CENTER);
         }
         self.text(
-            (500, 683, 308, 38),
+            (637, 683, 184, 38),
             if app.preview {
                 "只读预览，退出后不保存"
             } else {
-                "自动保存，仅影响 3D 模型"
+                "仅影响模型，不调节转速"
             },
             13,
             false,
             SOFT,
+            DT_CENTER,
+        );
+    }
+
+    pub(super) fn layout_header(&self, b: Button, app: &App, pressed: bool, dim: bool) {
+        let slot = app.fan_slot;
+        let d = &app.settings.dynamics;
+        self.block(0, 0, b.w, b.h, 8, if pressed { TINT } else { FILL });
+        if !d.fans.installed(slot) {
+            self.text(
+                (0, 0, b.w, b.h),
+                "添加风扇后可绑定接口",
+                14,
+                false,
+                DIM,
+                DT_CENTER,
+            );
+            return;
+        }
+        self.text((14, 3, 64, 21), "转速接口", 13, false, SOFT, DT_LEFT);
+        if d.header_shared(slot, &app.settings.fan) {
+            self.block(82, 5, 66, 18, 5, TINT);
+            self.text((82, 5, 66, 18), "共用读数", 12, true, TEAL, DT_CENTER);
+        }
+        let key = d.header(slot);
+        let title = key.map(String::as_str).unwrap_or(if dim {
+            "暂无可用接口"
+        } else {
+            "选择接口"
+        });
+        self.name_text(
+            (14, 23, 147, 25),
+            title,
+            15,
+            true,
+            if dim { DIM } else { INK },
             DT_LEFT,
         );
+        if let Some(name) = key {
+            let rpm = app.status.snapshot.fans.get(name);
+            let speed = rpm.map_or_else(|| "暂无读数".to_string(), |n| format!("{n} RPM"));
+            self.text(
+                (161, 0, 90, b.h),
+                &speed,
+                14,
+                true,
+                if rpm.is_some() { TEAL } else { SOFT },
+                DT_RIGHT,
+            );
+        }
+        if !dim {
+            self.poly(
+                &[
+                    (261, 22),
+                    (267, 28),
+                    (273, 22),
+                    (270, 22),
+                    (267, 25),
+                    (264, 22),
+                ],
+                SOFT,
+            );
+        }
     }
 
     pub(super) fn fan_row(&self, b: Button, app: &App, fill: u32, ink: u32, selected: bool) {
@@ -141,7 +184,7 @@ impl Canvas {
                 spec.flow(),
                 14,
                 true,
-                if spec.intake() { TEAL } else { 0x365d89 },
+                if spec.intake() { TEAL } else { EXHAUST },
                 DT_LEFT,
             );
         } else {

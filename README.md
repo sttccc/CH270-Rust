@@ -1,16 +1,22 @@
 # CH270 Rust
 
-**v0.5.11 · Windows 10 / 11 x64**　[English](#english)
+**v0.5.12 · Windows 10 / 11 x64**　[English](#english)
 
 **GitHub 正式版 v0.5.9**　[下载 ZIP](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.9/CH270-Rust-v0.5.9-Windows-x64.zip) · [SHA-256 校验文件](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.9/CH270-Rust-v0.5.9-Windows-x64.zip.sha256) · [发布说明](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.9)
 
-> 下文介绍本地版本 v0.5.11，尚未在 GitHub 发布。上方下载和校验文件对应 v0.5.9，使用该版时可按 `F6` 打开「设置 → 常规 → 硬件名称管理」。
+> 下文介绍本地版本 v0.5.12，尚未在 GitHub 发布。上方下载和校验文件对应 v0.5.9，使用该版时可按 `F6` 打开「设置 → 常规 → 硬件名称管理」。
 
 CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显底座控制软件。你可以让实体底座一直显示 CPU 温度和风扇转速，同时在电脑上转动 3D 机箱，点开显卡看功耗，或翻到主板背面查看硬盘温度。
 
 **解压 ZIP 后运行 `ch270.exe`。** 可以使用 PawnIO、HWiNFO 或已有的 DeepCool 传感器服务，NVIDIA 显卡还可单独使用 NVML。升级时请从托盘退出旧版。只想看 3D 界面时，可运行 `.\ch270.exe --preview` 与旧版并行，不写屏、不保存设置、不更新登录任务。
 
 ![CH270 DIGITAL 的 3D 整机界面](docs/images/CH270-studio.png)
+
+### v0.5.12 更新
+
+- **点风扇看风向。** 在[机箱 → 风扇布局](#风扇布局)里点模型或列表即可选中同一把风扇。调整扇叶或安装朝向后，箭头和进排风标记同步更新。
+- **对照整机。** 打开「全部风向」，旋转或缩放机箱，查看每把风扇的安装方向。按 `F4` 仍可查看单扇详情。
+- **就地绑定转速。** 选中风扇后点击「转速接口」即可换绑或解除绑定。多个位置使用同一接口时可查看共用者。
 
 ### v0.5.11 更新
 
@@ -37,14 +43,14 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 ## 操作入口
 
-常规和硬件来源截图来自 v0.5.11 的只读预览。风扇布局、单扇详情、硬件名称、测点和显卡界面沿用 v0.5.10 的截图。其他截图和演示沿用之前的版本。
+风扇布局来自 v0.5.12 只读预览。常规和硬件来源截图来自 v0.5.11。单扇详情、硬件名称、测点和显卡界面沿用 v0.5.10 的截图。其他截图和演示沿用之前的版本。
 
 [对照查看 v0.5.6 正式版主界面](docs/images/CH270.png)
 
 | 入口 | 常用操作 | 快捷键 |
 | --- | --- | --- |
 | [视图](docs/images/CH270-view.png) | 俯视、左视、硬件标注、拆解视图、重置视角、画质 | — |
-| 机箱 | 在[动态监测](docs/images/CH270-dynamics.png)切换温度着色、风扇动画和转速绑定，在[风扇布局](docs/images/CH270-fans.png)调整安装位置和风向 | `F3` 打开动态监测 |
+| 机箱 | 在[动态监测](docs/images/CH270-dynamics.png)切换温度着色、风扇动画和转速绑定，在[风扇布局](docs/images/CH270-fans.png)调整安装位置、风向和接口 | `F3` 打开动态监测 |
 | 设置 → [常规](docs/images/CH270-general.png) | 选择全局来源、打开安装选项、检查权限、管理登录启动或退出程序 | `Ctrl+,` |
 | 设置 → [硬件来源](docs/images/CH270-sources.png) | 为六类硬件分别选源，查看各组实际来源和异常提示 | — |
 | 设置 → [测点管理](docs/images/CH270-points.png) | 查看读数、修改别名、绑定测点 | `F5` |
@@ -161,7 +167,9 @@ PawnIO 在查看硬盘详情、硬盘测点或「硬件名称管理 → 硬盘�
 
 ## 风扇布局
 
-打开 **机箱 → 风扇布局**，左侧始终显示整机。在右侧列表选中已安装的风扇，模型中对应的风扇会在原位柔和闪烁。选中空位时，模型中不会出现临时风扇。同一面上的风扇共用一个整机角度。关闭风扇动画仍可查看定位提示，关闭 Windows 动画效果时所选风扇持续高亮。
+打开 **机箱 → 风扇布局**。点左侧模型里的机箱风扇，右侧列表会选中对应位置。也可以点右侧列表，让模型转到便于观察该位置的角度。左键拖动旋转，右键拖动平移，滚轮缩放。关闭风扇动画仍可查看定位提示，关闭 Windows 动画效果时所选风扇持续高亮。
+
+默认只标出选中的风扇，**青绿色表示进风，橙色表示排风**。沿扇轴观察时，圆圈内的点表示气流朝向你，叉号表示远离你。打开 **全部风向** 可在整机上对照所有已装机箱风扇，点击箭头中央也可选中对应位置。离开布局页后会自动关闭全部风向。空位没有箭头。
 
 选中一行后，点 **添加风扇** 或 **移除风扇** 调整布局。顶部有两个 120 mm 位置，底部有一个 120 mm 位置。侧面可选 [3 × 120 mm](docs/images/CH270-side-120.png) 或 [2 × 140 mm](docs/images/CH270-side-140.png)。切换规格只改变可用位置和尺寸，空位由你决定是否安装。
 
@@ -176,7 +184,7 @@ PawnIO 在查看硬盘详情、硬盘测点或「硬件名称管理 → 硬盘�
 
 默认顶部两把正叶正装排风，侧面上、下两把反叶正装进风，底部一把正叶反装进风。侧面中间位初始为空。切换到 140 mm 后中间位停用，切回 120 mm 恢复之前的选择。移除风扇时保留该位置的设置和接口绑定，模型停止显示对应的风扇与读数。机箱已去除固定风扇的横条，底部防尘网独立保留。
 
-切换到同一面板的 **动态监测** 标签即可绑定转速。正常运行时布局自动保存，只读预览的改动只在本次有效。界面显示所选安装方式对应的风向，不模拟风量或调整真实风扇。压缩包中的 GLB 展示默认布局。
+点击 **转速接口** 即可选择或解除绑定，多把风扇共用同一接口时会提示「共用读数」。缺少采样会保留绑定并显示「暂无读数」，实际采到零转速时显示 `0 RPM`。也可以在 **动态监测** 中统一设置。正常运行时布局自动保存，只读预览的改动只在本次有效。界面显示所选安装方式对应的风向，不模拟风量或调整真实风扇。压缩包中的 GLB 展示默认布局。
 
 ## 动态监测
 
@@ -286,12 +294,13 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 | [v0.5.9 · 正式版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.9) | 合入 v0.5.7 的硬件命名和 v0.5.8 的三档画质，随视角细化机箱和硬件。显卡先看风扇面与整卡功耗，可再拆开查看 PCB。点击单扇查看转速、安装和接口。 |
 | v0.5.10 · 本地版本 | 整机风扇定位、同级设置标签、硬件详情与来源及测点互相直达。可在单扇详情中直接选择其他风扇。 |
 | v0.5.11 · 本地版本 | 预览按程序路径复用，关闭预览释放连接，分组显示采集异常和最近成功时间，复用未变化的数显图像。 |
+| v0.5.12 · 本地版本 | 在整机上查看风向，点击模型选择风扇，在布局页绑定转速接口并识别共用读数。 |
 
 后续先完善 v0.5.x 的硬件兼容性和交互，再规划 v0.6.0。
 
 ## 开始使用
 
-1. 从旧版升级时，请先在托盘菜单中退出旧版，关闭主窗口只会收进托盘。将本地包 `CH270-Rust-v0.5.11-Windows-x64.zip` 解压到固定目录。原有设置保存在用户目录。采集模块需要 .NET Framework 4.7.2 或更高版本。
+1. 从旧版升级时，请先在托盘菜单中退出旧版，关闭主窗口只会收进托盘。将本地包 `CH270-Rust-v0.5.12-Windows-x64.zip` 解压到固定目录。原有设置保存在用户目录。采集模块需要 .NET Framework 4.7.2 或更高版本。
 2. 如正在运行 DeepCool 桌面程序，请从托盘退出它。无需卸载或停服务。若原厂软件同时负责调速，先确认退出它不会影响你的调速方案。
 3. 打开 `ch270.exe`。未检测到 PawnIO、DeepCool 或可用的 HWiNFO 共享内存时，程序会显示“安装选项”。可以前往 [PawnIO 官网](https://pawnio.eu/) 安装标准签名版驱动，或访问 [DeepCool 下载中心](https://global.deepcool.com/downloadpage/)。也可跳过，之后从 **设置 → 常规 → 安装选项** 再打开。程序不会静默安装驱动。
 4. 按 `Ctrl+,` 打开 **设置 → 常规**，选择全局来源，需要时在 **硬件来源** 为个别硬件单独选择。使用 PawnIO 读取 CPU 和主板风扇时，推荐按下方[登录启动](#登录启动)设置一次。只想本次使用时，点击“以管理员身份重启”。HWiNFO、DeepCool 服务和 NVML 可按普通权限读取。
@@ -300,7 +309,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 
 ## 登录启动
 
-**从旧版升级到 v0.5.11**　先退出旧版，再运行解压后的 `ch270.exe`。需要登录启动时，在新版「设置 → 常规」检查并启用该选项。只使用 `--preview` 时保留原启动项即可。
+**从旧版升级到 v0.5.12**　先退出旧版，再运行解压后的 `ch270.exe`。需要登录启动时，在新版「设置 → 常规」检查并启用该选项。只使用 `--preview` 时保留原启动项即可。
 
 **仅限 v0.5.9 同版本更新**　使用初版 v0.5.9 创建的 PawnIO 登录任务仍会运行原来的受保护副本。先从托盘退出旧版，在任务计划程序中查看当前用户的 `CH270-Rust-<用户 SID>` 任务。确认操作指向下文所列的 `0.5.9` 目录后，备份该目录中的 `ch270.exe`，用校验通过的 v0.5.9 显卡转速更新包中的同名文件替换它。保留原任务和 `--tray` 参数，运行该任务即可。若使用普通登录启动，维持原程序路径即可。
 
@@ -389,7 +398,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 .\build.ps1 -Package
 ```
 
-构建结果位于 `dist\preview\CH270-Rust-v0.5.11-Windows-x64\`。使用 `-Package` 时，`CH270-Rust-v0.5.11-Windows-x64.zip` 及其 `.sha256` 文件会生成在 `dist\packages\`。[GitHub Actions](https://github.com/sttccc/CH270-Rust/actions/workflows/windows.yml) 会对主分支、拉取请求和 `v*` 标签执行格式检查、Clippy、单元测试与打包。云端任务不写入硬件，正式的下载文件请从 Releases 获取。
+构建结果位于 `dist\preview\CH270-Rust-v0.5.12-Windows-x64\`。使用 `-Package` 时，`CH270-Rust-v0.5.12-Windows-x64.zip` 及其 `.sha256` 文件会生成在 `dist\packages\`。[GitHub Actions](https://github.com/sttccc/CH270-Rust/actions/workflows/windows.yml) 会对主分支、拉取请求和 `v*` 标签执行格式检查、Clippy、单元测试与打包。云端任务不写入硬件，正式的下载文件请从 Releases 获取。
 
 - 主程序使用 Rust 2024、MSVC x64 工具链和 Windows SDK。sensors/Collector.cs 使用 .NET Framework 自带的 x64 C# 编译器构建。采集子进程只接受读取请求，通过标准输入输出和 Rust 传输数据。用 `build.ps1` 构建会把采集模块、所需 DLL 和校验清单嵌入主程序。直接使用 `cargo build` 的开发版不含 PawnIO 采集组件，不能注册管理员登录任务。
 - 有完整依赖缓存时可加 `-Offline`。`sensors/packages.json` 列出了每个 NuGet 包的版本、文件及 SHA-256。第三方许可与源码说明随包附在 licenses 目录。
@@ -411,7 +420,11 @@ CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGI
 
 **Latest stable release**　[Download v0.5.9 for Windows x64](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.9/CH270-Rust-v0.5.9-Windows-x64.zip) · [SHA-256](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.9/CH270-Rust-v0.5.9-Windows-x64.zip.sha256) · [19-second demo](docs/images/CH270-tour.webp)
 
-**Local build v0.5.11** is not yet on GitHub. The links above point to the stable v0.5.9 release. For the local build, extract `CH270-Rust-v0.5.11-Windows-x64.zip` and run `.\ch270.exe --preview` from its program folder in PowerShell. Preview mode leaves the physical display, saved settings and startup entry unchanged.
+**Local build v0.5.12** is not yet on GitHub. The links above point to the stable v0.5.9 release. For the local build, extract `CH270-Rust-v0.5.12-Windows-x64.zip` and run `.\ch270.exe --preview` from its program folder in PowerShell. Preview mode leaves the physical display, saved settings and startup entry unchanged.
+
+### Changes in v0.5.12
+
+Select a case fan in the model or the list under **机箱 → 风扇布局**. Teal arrows indicate intake and orange arrows indicate exhaust. When looking along the axis, a dot points toward you and a cross points away. Enable **全部风向** to compare all installed case fans. Drag to orbit, right-drag to pan, and scroll to zoom. Leaving the layout clears the overlay. Use **转速接口** to bind or clear an RPM source. Shared readings are marked. Direction comes from the chosen blades and mounting orientation. The app does not measure airflow or control fan speeds.
 
 ### Changes in v0.5.11
 
