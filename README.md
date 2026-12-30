@@ -2,29 +2,30 @@
 
 **v0.5.12 · Windows 10 / 11 x64**　[English](#english)
 
-**GitHub 正式版 v0.5.9**　[下载 ZIP](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.9/CH270-Rust-v0.5.9-Windows-x64.zip) · [SHA-256 校验文件](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.9/CH270-Rust-v0.5.9-Windows-x64.zip.sha256) · [发布说明](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.9)
-
-> 下文介绍本地版本 v0.5.12，尚未在 GitHub 发布。上方下载和校验文件对应 v0.5.9，使用该版时可按 `F6` 打开「设置 → 常规 → 硬件名称管理」。
+**GitHub 正式版 v0.5.12**　[下载 ZIP](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.12/CH270-Rust-v0.5.12-Windows-x64.zip) · [SHA-256 校验文件](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.12/CH270-Rust-v0.5.12-Windows-x64.zip.sha256) · [发布说明](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.12)
 
 CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显底座控制软件。你可以让实体底座一直显示 CPU 温度和风扇转速，同时在电脑上转动 3D 机箱，点开显卡看功耗，或翻到主板背面查看硬盘温度。
 
 **解压 ZIP 后运行 `ch270.exe`。** 可以使用 PawnIO、HWiNFO 或已有的 DeepCool 传感器服务，NVIDIA 显卡还可单独使用 NVML。升级时请从托盘退出旧版。只想看 3D 界面时，可运行 `.\ch270.exe --preview` 与旧版并行，不写屏、不保存设置、不更新登录任务。
 
-![CH270 DIGITAL 的 3D 整机界面](docs/images/CH270-studio.png)
+![CH270 Rust v0.5.12 开启主界面气流后的整机视图，青绿色标示进风，浅橙色标示排风](docs/images/CH270-home-airflow.png)
 
-### v0.5.12 更新
+### 从 v0.5.9 升级到 v0.5.12
 
+本次正式版一并收录 v0.5.10 的导航改进和 v0.5.11 的预览与采集改进。上图已开启 **视图 → 主界面气流**，默认关闭。使用过同版本预览包且启用了 PawnIO 登录启动的用户，请先查看[同版本升级步骤](#登录启动)。
+
+- **在主界面看气流。** 打开后，转动整机、切换俯视或左视、拆解机箱时，薄雾会跟随对应扇口和鳍片出口。前景硬件会挡住后方的薄雾。
 - **点风扇看风向。** 在[机箱 → 风扇布局](#风扇布局)中点模型或列表，默认只在选中的机箱风扇附近显示薄雾。切换正反叶或翻转安装后，薄雾和进排风标记同步变向。
-- **对照整机。** 打开「全部风向」，可同时查看机箱风扇、显卡三把风扇的正面进风，以及 CPU 风冷塔下方的冷风入口和上方的热风出口。旋转模型时，前景硬件会挡住后方的薄雾。
+- **对照整机。** 在布局页打开「全部风向」，对照机箱风扇、显卡三把风扇的正面进风和 CPU 风冷塔下进上出的方向。退出布局时自动收起，主界面开关保持原设置。
 - **就地绑定转速。** 选中风扇后点击「转速接口」即可换绑或解除绑定。多个位置使用同一接口时可查看共用者。
 
-### v0.5.11 更新
+### 预览和采集改进（来自 v0.5.11）
 
 - **预览点 × 就退出。** 同一 Windows 用户在同一会话中再次打开相同路径的只读预览，会唤回原窗口并保留临时调整。关闭预览会释放采集连接并丢弃临时设置。正常控制底座时，点 × 仍收进托盘。
 - **定位采集异常。** 在「设置 → 硬件来源」点选异常行，查看原因、重试状态和上次成功采样的本地时间。首次连接未成功时会提示“尚未成功采样”。读数恢复后警告自动收起。
 - **减少重复绘制。** 镜头静止且读数和高亮未变时，复用数显图像。风扇更新区域避开底座时跳过数字恢复。
 
-### v0.5.10 交互改进
+### 交互改进（来自 v0.5.10）
 
 - **在整机上定位风扇。** 打开[机箱 → 风扇布局](#风扇布局)，选中的风扇会在原位柔和闪烁。按 `F4` 查看单扇正反面和转速接口。
 - **从详情直接查看来源和测点。** 点击来源标记定位到对应硬件组，按 `F5` 查看测点。在来源或测点页点底栏按钮即可返回所选硬件的详情。
@@ -43,13 +44,13 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 ## 操作入口
 
-风扇布局和单扇详情来自 v0.5.12 局部薄雾版的只读预览。常规和硬件来源截图来自 v0.5.11。硬件名称、测点和显卡界面沿用 v0.5.10 的截图。其他截图和演示沿用之前的版本。
+页首截图展示 v0.5.12 的主界面气流。[查看关闭气流时的整机示例](docs/images/CH270-studio.png)。风扇布局和单扇详情截图取自 v0.5.12 的只读预览。部分菜单、硬件详情截图和演示沿用早期版本，选项位置可能略有不同。
 
 [对照查看 v0.5.6 正式版主界面](docs/images/CH270.png)
 
 | 入口 | 常用操作 | 快捷键 |
 | --- | --- | --- |
-| [视图](docs/images/CH270-view.png) | 俯视、左视、硬件标注、拆解视图、重置视角、画质 | — |
+| [视图](docs/images/CH270-view.png) | 俯视、左视、硬件标注、主界面气流、拆解视图、重置视角、画质 | — |
 | 机箱 | 在[动态监测](docs/images/CH270-dynamics.png)切换温度着色、风扇动画和转速绑定，在[风扇布局](docs/images/CH270-fans.png)调整安装位置、风向和接口 | `F3` 打开动态监测 |
 | 设置 → [常规](docs/images/CH270-general.png) | 选择全局来源、打开安装选项、检查权限、管理登录启动或退出程序 | `Ctrl+,` |
 | 设置 → [硬件来源](docs/images/CH270-sources.png) | 为六类硬件分别选源，查看各组实际来源和异常提示 | — |
@@ -109,7 +110,7 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 ![单扇的安装位置、气流方向、转速接口和配置入口](docs/images/CH270-fan-detail.png)
 
 - **机箱风扇** 显示安装位置、尺寸、正反叶、安装朝向和进排风。用「绑定接口」选择转速来源，用「风扇配置」打开当前位置的布局设置。共用一个接口的位置显示同一转速。还不确定接线时可先留作未绑定。
-- **CPU 风扇** 显示处理器温度、功耗和占用率。单扇视图只展示冷风入口，风冷塔和热风出口可在「全部风向」中查看。风扇接口与数显底座的 CPU 转速栏共用。单纯查看不会切换底座显示模式。
+- **CPU 风扇** 显示处理器温度、功耗和占用率。单扇视图只展示冷风入口。要看风冷塔上方的热风出口，可开启「主界面气流」或布局页的「全部风向」。风扇接口与数显底座的 CPU 转速栏共用。单纯查看不会切换底座显示模式。
 - **电源风扇** 只作转动示意。硬件自带风扇的尺寸来自参考模型。所有绑定只用于读取和显示，不调节实际转速。
 
 ### CPU 开盖与主板温度
@@ -164,6 +165,16 @@ PawnIO 在查看硬盘详情、硬盘测点或「硬件名称管理 → 硬盘�
 | --- | --- |
 | ![主板正面的芯片组、下置 I/O 和三个 M.2 位](docs/images/CH270-board.png) | ![主板背板和 M2_4 插槽](docs/images/CH270-board-rear.png) |
 | 芯片组在右上方。竖向 PCIe 插槽右侧从左到右为 M2_1、M2_2、M2_3。 | M2_4 位于背面。灰色槽位尚未手动绑定。 |
+
+## 主界面气流
+
+打开 **视图 → 主界面气流** 即可在整机上看风向。首次使用默认关闭。正常运行时会记住开关状态，`--preview` 下的调整只在当前预览有效。
+
+- **整机视图**　旋转、缩放、切换俯视或左视时，薄雾会跟随扇口。打开拆解视图，CPU 风扇的进风提示和散热塔的排风提示会随各自部件分开。
+- **风扇布局**　「全部风向」只影响布局页。它不会改变主界面的设置，关闭主界面气流也不影响布局页的风向提示。
+- **部件详情**　显卡正面显示进风，背面和 PCB 隐藏提示。CPU 单扇只显示冷风入口。这些详情不受主界面开关影响。
+
+要保留静态风向，可按 `F3` 打开「动态监测」，再关闭「风扇动画」。要在整机上完全隐藏薄雾，关闭「主界面气流」即可。
 
 ## 风扇布局
 
@@ -300,15 +311,15 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 | v0.5.7 · 本地预览版 | 支持自定义硬件名称。按 `F6` 集中管理，或直接在硬件详情和风扇布局中改名。 |
 | v0.5.8 · 本地画质优化版 | 加入三档画质并优化拖动响应。改进 3D 材质、摄影棚光照和前玻璃反光。改用局部温度提示，保留芯片和 PCB 温区。 |
 | [v0.5.9 · 正式版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.9) | 合入 v0.5.7 的硬件命名和 v0.5.8 的三档画质，随视角细化机箱和硬件。显卡先看风扇面与整卡功耗，可再拆开查看 PCB。点击单扇查看转速、安装和接口。 |
-| v0.5.10 · 本地版本 | 整机风扇定位、同级设置标签、硬件详情与来源及测点互相直达。可在单扇详情中直接选择其他风扇。 |
-| v0.5.11 · 本地版本 | 预览按程序路径复用，关闭预览释放连接，分组显示采集异常和最近成功时间，复用未变化的数显图像。 |
-| v0.5.12 · 本地版本 | 在整机上对照机箱、显卡和 CPU 风冷塔的风向。点击模型选风扇，在布局页绑定转速接口并识别共用读数。 |
+| v0.5.10 · 随 v0.5.12 发布 | 整机风扇定位、同级设置标签、硬件详情与来源及测点互相直达。可在单扇详情中直接选择其他风扇。 |
+| v0.5.11 · 随 v0.5.12 发布 | 预览按程序路径复用，关闭预览释放连接，分组显示采集异常和最近成功时间，复用未变化的数显图像。 |
+| [v0.5.12 · 正式版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.12) | 新增可单独开关的主界面气流、随视角遮挡的局部薄雾、模型选扇和布局页转速绑定。合入 v0.5.10 和 v0.5.11 的改进。 |
 
 后续先完善 v0.5.x 的硬件兼容性和交互，再规划 v0.6.0。
 
 ## 开始使用
 
-1. 从旧版升级时，请先在托盘菜单中退出旧版，关闭主窗口只会收进托盘。将本地包 `CH270-Rust-v0.5.12-Windows-x64.zip` 解压到固定目录。原有设置保存在用户目录。采集模块需要 .NET Framework 4.7.2 或更高版本。
+1. 下载 `CH270-Rust-v0.5.12-Windows-x64.zip` 和同名 `.zip.sha256` 文件。在下载目录打开 PowerShell，运行 `Get-FileHash .\CH270-Rust-v0.5.12-Windows-x64.zip -Algorithm SHA256`，将结果与校验文件首列对照，大小写不影响比较。核对一致后解压到固定目录。从旧版升级时，先从托盘退出旧版，点主窗口 × 只会收进托盘。采集模块需要 .NET Framework 4.7.2 或更高版本。
 2. 如正在运行 DeepCool 桌面程序，请从托盘退出它。无需卸载或停服务。若原厂软件同时负责调速，先确认退出它不会影响你的调速方案。
 3. 打开 `ch270.exe`。未检测到 PawnIO、DeepCool 或可用的 HWiNFO 共享内存时，程序会显示“安装选项”。可以前往 [PawnIO 官网](https://pawnio.eu/) 安装标准签名版驱动，或访问 [DeepCool 下载中心](https://global.deepcool.com/downloadpage/)。也可跳过，之后从 **设置 → 常规 → 安装选项** 再打开。程序不会静默安装驱动。
 4. 按 `Ctrl+,` 打开 **设置 → 常规**，选择全局来源，需要时在 **硬件来源** 为个别硬件单独选择。使用 PawnIO 读取 CPU 和主板风扇时，推荐按下方[登录启动](#登录启动)设置一次。只想本次使用时，点击“以管理员身份重启”。HWiNFO、DeepCool 服务和 NVML 可按普通权限读取。
@@ -317,9 +328,15 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 
 ## 登录启动
 
-**从旧版升级到 v0.5.12**　先退出旧版，再运行解压后的 `ch270.exe`。需要登录启动时，在新版「设置 → 常规」检查并启用该选项。只使用 `--preview` 时保留原启动项即可。
+**从 v0.5.9 或其他旧版升级**　从托盘退出旧版，运行新目录中的 `ch270.exe`。旧设置保存在 `%APPDATA%\CH270-Rust\settings.json`。需要登录启动时，到新版「设置 → 常规」检查「登录时自动启动」，未勾选时重新启用。只使用 `--preview` 可保留现有启动项。
 
-**仅限 v0.5.9 同版本更新**　使用初版 v0.5.9 创建的 PawnIO 登录任务仍会运行原来的受保护副本。先从托盘退出旧版，在任务计划程序中查看当前用户的 `CH270-Rust-<用户 SID>` 任务。确认操作指向下文所列的 `0.5.9` 目录后，备份该目录中的 `ch270.exe`，用校验通过的 v0.5.9 显卡转速更新包中的同名文件替换它。保留原任务和 `--tray` 参数，运行该任务即可。若使用普通登录启动，维持原程序路径即可。
+**用过 v0.5.12 预览包的用户**　如果只运行过 `--preview`，无需处理登录副本。只有曾用同版本的其他构建启用 PawnIO 登录启动，才需要核对受保护的 `ch270.exe`。登录任务按版本路径识别，勾选状态无法区分同版本的不同构建。程序不会自动覆盖内容不同的同名文件，重新启用时可能提示“程序文件不匹配”。
+
+1. 确认正式版 ZIP 的校验值。运行 `whoami /user` 查看当前用户 SID，在任务计划程序中核对 `CH270-Rust-<用户 SID>` 的操作路径。只检查 `%ProgramFiles%\CH270 Rust\<用户 SID>\0.5.12\ch270.exe`。文件不存在或 SHA-256 与解压目录中的 `ch270.exe.sha256` 首列相同，即可跳过下面两步。
+2. 文件不同且已确认是旧预览包时，在原程序的「设置 → 常规」取消「登录时自动启动」（若已勾选），从托盘退出旧程序，并关闭同版本预览窗口。用管理员权限将上一步核对过的 `ch270.exe` 改为未占用的备份文件名，例如 `ch270-preview.bak`。保留采集目录和其他版本的文件。
+3. 从正式版的解压目录启动 `ch270.exe`，按下面的方法重新启用登录启动。程序会创建新的受保护副本。若错误指向采集模块或其他路径，请先核对报错文件，勿套用上述改名步骤。
+
+**启用 PawnIO 登录启动**
 
 1. 已安装 PawnIO 的用户在 **设置 → 常规** 选择全局“自动”或“PawnIO”，勾选“登录时自动启动”，阅读提示后确认 Windows 管理员授权。
 2. 确认已启用管理员登录任务后，下次登录约 5 秒后程序会自动在托盘启动。若开机时主板驱动未就绪，采集模块会重试。原厂程序也在自启动时，请在原厂关闭桌面程序自启动以免争用底座。
@@ -366,7 +383,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 - PSU 仅保留原有页面和手动选项，尚无电源遥测。窗口显示横线，底座对应栏位为 0。
 - 可切换 °C / °F 和熄屏。程序不会设置风扇转速、灯效或水泵，不控制其他屏幕。温度、功耗、风扇及显卡监控能否完整读取取决于具体硬件。
 - Windows 通知唤醒或检测到采样中断至少 5 秒时，程序会释放旧连接并重新采样。CPU 或 GPU 的单个功耗值超过 1500 W 时会丢弃该组读数，防止将异常值写入屏幕。等待有效数据期间可能短暂熄屏。界面在采样中断 5 秒时隐藏过期读数。超出四位显示范围的转速和主频按缺失处理，CPU 转速页可在主频缺失时继续使用。
-- 升级前请从托盘正常退出旧版，再运行新版。已有的显示设置会保留。如使用登录启动，请在新版中重新勾选一次，确认启动项指向新版。
+- 升级时请从托盘退出旧版。已有显示设置会保留。启用了开机自启的用户请核对新版的[登录启动](#登录启动)设置。
 - 仅支持一台 CH270 DIGITAL。运行中检测到 DeepCool.exe 时会停止写屏。设备重连后会自动重试。
 
 ## 诊断
@@ -426,11 +443,15 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 
 CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGITAL** case display (USB `3633:0016`). Inspect live temperatures in the 3D case while your physical display keeps showing the CPU or GPU page you chose. The app reads fan speeds without changing fan curves.
 
-**Latest stable release**　[Download v0.5.9 for Windows x64](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.9/CH270-Rust-v0.5.9-Windows-x64.zip) · [SHA-256](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.9/CH270-Rust-v0.5.9-Windows-x64.zip.sha256) · [19-second demo](docs/images/CH270-tour.webp)
+**Latest stable release**　[Download v0.5.12 for Windows x64](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.12/CH270-Rust-v0.5.12-Windows-x64.zip) · [SHA-256](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.12/CH270-Rust-v0.5.12-Windows-x64.zip.sha256) · [Release notes](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.12) · [19-second demo](docs/images/CH270-tour.webp)
 
-**Local build v0.5.12** is not yet on GitHub. The links above point to the stable v0.5.9 release. For the local build, extract `CH270-Rust-v0.5.12-Windows-x64.zip` and run `.\ch270.exe --preview` from its program folder in PowerShell. Preview mode leaves the physical display, saved settings and startup entry unchanged.
+Verify the ZIP against the SHA-256 file and extract it to a permanent folder. Exit the old controller from the tray before starting `ch270.exe`. To try the new UI alongside an older installation, run `.\ch270.exe --preview` in PowerShell. Preview mode leaves the display, saved settings and startup entry unchanged.
 
-### Changes in v0.5.12
+### Changes since v0.5.9
+
+The v0.5.12 release includes the navigation changes from v0.5.10 and the preview and sensor improvements from v0.5.11.
+
+Turn on **视图 → 主界面气流** to [show airflow on the main screen](docs/images/CH270-home-airflow.png). It is off by default. The app remembers this choice in normal mode. Mist follows the hardware as you orbit, switch to top or left views, or separate components in the exploded view. Turning fan animation off keeps the cues visible and still. The main switch is independent of **全部风向** in the layout and does not change hardware detail views.
 
 Select a case fan in the model or the list under **机箱 → 风扇布局**. By default, only that fan shows mist. Teal indicates intake and light orange indicates exhaust. Changing the blade type or flipping the mount reverses the indicated direction. Drag to orbit, right-drag to pan, and scroll to zoom. Use **转速接口** to assign or clear an RPM source. Shared readings are marked.
 
@@ -440,11 +461,11 @@ Mist stays near fan openings and the fin outlet. Per-pixel scene depth hides mis
 
 Mist speed follows the measured RPM of each fan. At zero or with no reading, the CPU fan, each affected GPU fan and any assigned case fan show a static direction cue with stationary blades. Unassigned case fans use a fixed mist speed with stationary blades. Hiding or minimizing the window, disabling fan animation or turning off Windows animations pauses the effect. The app does not control physical fan speeds.
 
-### Changes in v0.5.11
+### Preview and sensor changes from v0.5.11
 
 Reopening a preview from the same executable in the same Windows user session restores its window and temporary edits. Closing the preview exits and releases its sensor connections. The normal controller still stays in the tray. Open **设置 → 硬件来源** for the affected hardware group, retry status and last successful sample time. The renderer reuses unchanged display digits when possible.
 
-### Changes in v0.5.10
+### Navigation changes from v0.5.10
 
 The fan layout keeps the full case in view and highlights the selected fan in place. You can switch directly between all four settings tabs. Click the source badge in a hardware inspector to view its data source, or press `F5` to check readings. From the GPU PCB, press `Esc` to return to the card or click × to return directly to the case.
 
@@ -480,7 +501,9 @@ Press `Ctrl+,` to open **设置 → 常规** and choose a global source. In [硬
 
 Press `F5` to open [测点管理 (Sensor readings)](docs/images/CH270-points.png). Choose a group, scroll through the pages and click a row to set an alias or assign a compatible reading. If a reading disappears, the app keeps the assignment and temporarily uses automatic matching within the group. For a standalone GPU check run `ch270.exe --check --source nvml --mode gpu`. Specifying `--source` ignores group overrides and bindings for that run.
 
-When upgrading, exit the old app from the tray before starting the new version. If you use automatic startup, check that it is enabled in the new version. Sensor sources and startup options are now under [Settings](docs/images/CH270-general.png). The base panel controls the physical display.
+When upgrading, exit the old app from the tray before starting the new version. Check automatic startup in [Settings](docs/images/CH270-general.png). The base panel controls the physical display.
+
+**Earlier v0.5.12 builds with PawnIO startup**　The scheduled task can still run an older copy at the same path. Running only `--preview` does not create this task. If you enabled PawnIO startup in a previous v0.5.12 build, check the task action and compare `%ProgramFiles%\CH270 Rust\<your SID>\0.5.12\ch270.exe` with the hash in the extracted `ch270.exe.sha256`. Find your SID with `whoami /user`. If you confirm the file is an older build, turn off startup in that build, exit from the tray and close all v0.5.12 previews. With administrator permissions, rename just that executable to an unused backup name. Run the verified release from its extracted folder and enable startup again. The app will create a new protected copy. Leave the sensor folders and other versions intact.
 
 Drag with the left mouse button to orbit, right-drag to pan and scroll to zoom. Click a component to inspect it or select **视图 → 拆解视图** for an exploded view. Click the display base or press **F2** to open [display settings](docs/images/CH270-settings.png). Click the source badge in a hardware inspector to open its source settings. Use the footer button or **F4** to inspect the selection in the sources, sensor or fan layout panel. Press **Esc** or click an empty area outside the panel to return to the previous view or component. Changes take effect immediately in normal mode. Run `ch270.exe --preview` for a read-only session alongside an older installation. The case interior is illustrative. The included `docs/CH270.glb` is a static model.
 

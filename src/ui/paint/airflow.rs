@@ -21,6 +21,7 @@ fn vents() -> impl Iterator<Item = Vent> {
 
 #[derive(Clone, Copy)]
 enum Scope {
+    Home,
     Layout(FanSlot, bool),
     Detail(Drive),
     Card,
@@ -32,6 +33,7 @@ impl Scope {
             Panel::Fans => Some(Self::Layout(a.fan_slot, a.all_flows)),
             Panel::Closed | Panel::View => match a.view.active_fan {
                 Some(d @ (Drive::Header(_) | Drive::Cpu)) => Some(Self::Detail(d)),
+                None if a.view.shows_home_airflow() => Some(Self::Home),
                 None if a.view.selected == Part::Gpu && !a.view.pcb() => Some(Self::Card),
                 _ => None,
             },
@@ -41,6 +43,7 @@ impl Scope {
 
     fn shows(self, vent: Vent) -> bool {
         match self {
+            Self::Home => true,
             Self::Layout(selected, all) => all || vent == Vent::Case(selected),
             Self::Detail(drive) => drive == vent.drive() && vent != Vent::CoolerOut,
             Self::Card => matches!(vent, Vent::Graphics(_)),
@@ -300,16 +303,15 @@ impl<'a> Frame<'a> {
         let scale = w as f32 / twin::WIDTH as f32;
         let sy = h as f32 / twin::HEIGHT as f32;
         // Keep the single fan title, face controls and inspector clear.
-        let clip = if detail {
-            (
+        let clip = match scope {
+            Scope::Home => (w, 0, h),
+            Scope::Layout(..) => ((PANEL.left as f32 * scale) as usize, 0, h),
+            Scope::Card => ((574. * scale) as usize, 0, h),
+            Scope::Detail(_) => (
                 (574. * scale) as usize,
                 (96. * sy) as usize,
                 (532. * sy) as usize,
-            )
-        } else if matches!(scope, Scope::Card) {
-            ((574. * scale) as usize, 0, h)
-        } else {
-            ((PANEL.left as f32 * scale) as usize, 0, h)
+            ),
         };
         Self {
             pixels,
@@ -386,6 +388,7 @@ mod tests {
         assert_eq!(vents().count(), STREAMS);
         for v in vents() {
             assert!(layout.shows(v));
+            assert!(Scope::Home.shows(v));
             assert_eq!(Scope::Card.shows(v), matches!(v, Vent::Graphics(_)));
             assert_eq!(Scope::Detail(Drive::Cpu).shows(v), v == Vent::CoolerIn);
             assert_eq!(
@@ -500,6 +503,22 @@ mod tests {
         ] {
             assert!(mist_coverage(part) < mist_coverage(Part::Empty));
         }
+    }
+
+    #[test]
+    fn home_flow_reaches_the_right_half_but_respects_the_layout_divider() {
+        let image = twin::Image::mist_fixture(0., 0., 720);
+        let vent = Vent::Case(FanSlot::TopRight);
+        let stream = Stream {
+            vent,
+            phase: 0.2,
+            selected: false,
+            volume: image.volume(vent, false).unwrap(),
+        };
+        let home = render(&image, &stream, Scope::Home);
+        assert!(home.iter().filter(|&&c| c != 0).count() > 100);
+        let layout = render(&image, &stream, Scope::Layout(FanSlot::TopRight, true));
+        assert!(layout.iter().all(|&c| c == 0));
     }
 
     #[test]

@@ -1349,6 +1349,24 @@ impl Canvas {
                 self.sensor_row(b, app, fill, text, selected)
             }
             LABELS | EXPLODE | ALL_FLOWS => self.view_toggle(b, selected, pressed),
+            HOME_AIRFLOW => {
+                self.view_toggle(b, selected, pressed);
+                let state = if !selected {
+                    "已关闭"
+                } else if app.settings.dynamics.spin && app.view.motion_allowed() {
+                    "已开启"
+                } else {
+                    "已开启 · 静态"
+                };
+                self.text(
+                    (100, 0, b.w - 160, b.h),
+                    state,
+                    13,
+                    false,
+                    if selected { TEAL } else { SOFT },
+                    DT_RIGHT,
+                );
+            }
             LAYOUT_HEADER => self.layout_header(b, app, pressed, dim),
             OPEN_BASE | OPEN_DETAIL => {
                 let (label, key) = match b.id {

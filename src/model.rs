@@ -103,6 +103,8 @@ pub use names::{HardwareNames, NameKey};
 pub struct Dynamics {
     pub spin: bool,
     pub thermal: bool,
+    /// Show airflow in the whole-case view, independently of fan animation.
+    pub airflow: bool,
     /// Top left/right, side upper/lower, bottom. A splitter may feed multiple rotors.
     pub headers: [Option<String>; 5],
     /// Keep the five-element array readable by older releases too.
@@ -117,6 +119,7 @@ impl Default for Dynamics {
         Self {
             spin: true,
             thermal: true,
+            airflow: false,
             headers: Default::default(),
             middle_header: None,
             fans: FanLayout::default(),
@@ -552,6 +555,23 @@ mod tests {
             assert_eq!(back.source, Source::Hwinfo);
         }
         assert!(Settings::decode(br#"{"quality":"unknown"}"#).is_err());
+    }
+
+    #[test]
+    fn home_airflow_defaults_off_and_round_trips_independently_of_spin() {
+        assert!(!Settings::default().dynamics.airflow);
+        for json in [
+            br#"{}"#.as_slice(),
+            br#"{"dynamics":{"spin":false,"thermal":false}}"#,
+        ] {
+            let mut s = Settings::decode(json).unwrap();
+            assert!(!s.dynamics.airflow);
+            for enabled in [true, false] {
+                s.dynamics.airflow = enabled;
+                let back = Settings::decode(&serde_json::to_vec(&s).unwrap()).unwrap();
+                assert_eq!(back, s);
+            }
+        }
     }
 
     #[test]

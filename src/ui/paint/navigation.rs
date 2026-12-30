@@ -85,6 +85,7 @@ impl Canvas {
             "当前使用软件渲染，画质选项仅对 GPU 生效。"
         };
         self.text((615, 253, 305, 24), hint, 13, false, SOFT, DT_LEFT);
+        self.block(606, 281, 314, 1, 0, RULE);
     }
 
     pub(super) fn view_toggle(&self, b: Button, on: bool, pressed: bool) {

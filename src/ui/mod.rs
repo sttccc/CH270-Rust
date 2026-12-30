@@ -68,7 +68,7 @@ const VIEW_MENU: RECT = RECT {
     left: 590,
     top: twin::TOP + 12,
     right: 936,
-    bottom: 286,
+    bottom: 340,
 };
 const STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
 const TRAY: u32 = WM_APP + 1;
@@ -126,6 +126,7 @@ const QUALITY_HIGH: usize = 208;
 const OPEN_DETAIL: usize = 209;
 const ALL_FLOWS: usize = 210;
 const LAYOUT_HEADER: usize = 211;
+const HOME_AIRFLOW: usize = 212;
 const QUALITIES: [Quality; 3] = [Quality::Eco, Quality::Balanced, Quality::High];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -279,9 +280,13 @@ impl Button {
     fn visible(self, panel: Panel) -> bool {
         match self.id {
             OPEN_VIEW | OPEN_CHASSIS | OPEN_GENERAL => true,
-            TOP_VIEW | LEFT_VIEW | LABELS | EXPLODE | RESET | QUALITY_ECO..=QUALITY_HIGH => {
-                panel == Panel::View
-            }
+            TOP_VIEW
+            | LEFT_VIEW
+            | LABELS
+            | EXPLODE
+            | RESET
+            | HOME_AIRFLOW
+            | QUALITY_ECO..=QUALITY_HIGH => panel == Panel::View,
             OPEN_BASE => !panel.sheet(),
             OPEN_DETAIL => matches!(panel, Panel::Fans | Panel::Sources | Panel::Points),
             CLOSE_PANEL | DONE => panel.sheet(),
@@ -310,6 +315,7 @@ const BUTTONS: &[Button] = &[
     button(QUALITY_ECO, "低功耗", 670, 212, 78, 36),
     button(QUALITY_BALANCED, "均衡", 756, 212, 78, 36),
     button(QUALITY_HIGH, "精细", 842, 212, 78, 36),
+    button(HOME_AIRFLOW, "主界面气流", 606, 291, 314, 38),
     button(OPEN_CHASSIS, "机箱", 712, 15, 106, 38),
     button(OPEN_GENERAL, "设置", 826, 15, 106, 38),
     button(OPEN_BASE, "底座显示", 762, HEIGHT - 44, 170, 36),
@@ -494,6 +500,7 @@ impl App {
             MONITOR => self.panel == Panel::Dynamics,
             EDIT_LAYOUT => self.panel == Panel::Fans,
             ALL_FLOWS => self.all_flows,
+            HOME_AIRFLOW => s.dynamics.airflow,
             SIDE_120 => layout.side == SideSize::Mm120,
             SIDE_140 => layout.side == SideSize::Mm140,
             SLOT_FIRST..=SLOT_LAST => FanSlot::ORDER[id - SLOT_FIRST] == self.fan_slot,
@@ -544,6 +551,7 @@ impl App {
             MOUNT_NORMAL | MOUNT_FLIPPED => spec.flipped = id == MOUNT_FLIPPED,
             SPIN => s.dynamics.spin = !s.dynamics.spin,
             THERMAL => s.dynamics.thermal = !s.dynamics.thermal,
+            HOME_AIRFLOW => s.dynamics.airflow = !s.dynamics.airflow,
             QUALITY_ECO..=QUALITY_HIGH => s.quality = QUALITIES[id - QUALITY_ECO],
             LAYOUT_HEADER | HEADER_FIRST..=HEADER_LAST => {
                 if let Some(name) = fan {
@@ -846,20 +854,19 @@ fn refresh(hwnd: HWND) {
                     .as_ptr(),
                 );
             }
-            if matches!(b.id, ALL_FLOWS | LAYOUT_HEADER) && with_app(|a| a.panel == Panel::Fans) {
+            if matches!(b.id, ALL_FLOWS | HOME_AIRFLOW) && with_app(|a| b.visible(a.panel)) {
+                let state = if with_app(|a| a.selected(b.id)) {
+                    "已开启"
+                } else {
+                    "已关闭"
+                };
+                SetWindowTextW(btn, wide(&format!("{}，{state}", b.text)).as_ptr());
+            }
+            if b.id == LAYOUT_HEADER && with_app(|a| a.panel == Panel::Fans) {
                 let label = with_app(|a| {
                     let d = &a.settings.dynamics;
                     let slot = a.fan_slot;
-                    if b.id == ALL_FLOWS {
-                        format!(
-                            "全部风向，{}",
-                            if a.all_flows {
-                                "已开启"
-                            } else {
-                                "已关闭"
-                            }
-                        )
-                    } else if d.fans.installed(slot) {
+                    if d.fans.installed(slot) {
                         let name = d.header(slot).map_or("未绑定", String::as_str);
                         let shared = if d.header_shared(slot, &a.settings.fan) {
                             "，共用读数"

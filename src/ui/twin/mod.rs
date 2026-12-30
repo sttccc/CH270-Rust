@@ -96,6 +96,7 @@ pub(super) struct View {
     fan_parent: Option<(Camera, Part)>,
     gpu_overview: Option<Camera>,
     sheet_open: bool,
+    home_airflow: bool,
     pub hide_labels: bool,
     over_base: bool,
     drag: Option<(i32, i32, Camera)>,
@@ -189,6 +190,7 @@ impl View {
     }
     pub fn synchronize(&mut self, settings: &Settings, snap: &Snapshot, visible: bool) {
         self.quality = settings.quality;
+        self.home_airflow = settings.dynamics.airflow;
         let layout = settings.dynamics.fans;
         if self.layout != layout {
             if let Some(drive) = self.active_fan {
@@ -240,6 +242,11 @@ impl View {
     }
     pub fn details(&self) -> bool {
         self.active_fan.is_some() || DETAILS.contains(&self.selected)
+    }
+    /// Include every whole-case angle, even with labels hidden. Do not carry
+    /// the overlay into a component inspection or a side sheet.
+    pub fn shows_home_airflow(&self) -> bool {
+        self.home_airflow && !self.sheet_open && !self.details()
     }
     pub fn can_show_labels(&self) -> bool {
         !self.details() && self.selected != Part::Bottom
@@ -593,7 +600,11 @@ impl View {
             spinning: self.spinning(),
             airflow: self.editor.is_some()
                 || matches!(sample, Some(Drive::Cpu | Drive::Header(_)))
-                || (preview_center.is_none() && selected == Part::Gpu && camera.card == 1.),
+                || (preview_center.is_none()
+                    && ((self.selected == Part::Gpu
+                        && selected == Part::Gpu
+                        && camera.card == 1.)
+                        || (self.shows_home_airflow() && !DETAILS.contains(&selected)))),
             frame,
         };
         let mut cache = self.cache.borrow_mut();

@@ -344,8 +344,19 @@ fn menu_links_follow_the_visible_labels_and_never_pick_through_details() {
     let mut v = View::default();
     let menu = Some(crate::ui::VIEW_MENU.bottom);
     v.draw(480, 316, None, None, |_| {});
+    // The right labels move down as rows are added to the view menu.
+    // Check the actual label bounds and hit its centre, not a stale screen Y.
+    let gpu = v
+        .cache
+        .borrow()
+        .image
+        .placed_labels(menu)
+        .find(|label| label.part == Part::Gpu)
+        .unwrap();
+    assert!(gpu.pos.1 + TOP >= crate::ui::VIEW_MENU.bottom);
+    assert!(gpu.pos.1 + 81 <= HEIGHT);
     assert_eq!(
-        v.overlay_target(820, 365 - TOP, menu),
+        v.overlay_target(gpu.pos.0 + 66, gpu.pos.1 + 40, menu),
         Some(Target::Part(Part::Gpu))
     );
     assert_eq!(
@@ -1392,4 +1403,48 @@ fn software_closeup_rebuilds_only_selected_groups_and_restores_the_assembly() {
     draw(&v);
     assert_eq!(v.cache.borrow().image.pixels, before);
     assert_eq!(v.cache.borrow().detail, Detail::Overview);
+}
+
+#[test]
+fn home_airflow_tracks_whole_case_views_and_releases_depth_when_disabled() {
+    let mut view = View::default();
+    let mut settings = Settings::default();
+    let snap = fixture();
+    let check = |view: &View, sheet: bool, enabled: bool| {
+        view.draw(320, 210, sheet.then_some(236), None, |image| {
+            assert_eq!(!image.scene_depth.is_empty(), enabled);
+            assert_eq!(image.volume(Vent::CoolerIn, false).is_some(), enabled);
+        });
+    };
+    view.synchronize(&settings, &snap, true);
+    check(&view, false, false);
+    settings.dynamics.airflow = true;
+    settings.dynamics.spin = false;
+    view.synchronize(&settings, &snap, true);
+    assert!(!view.spinning());
+    check(&view, false, true);
+    view.align(Angle::Left);
+    check(&view, false, true);
+    view.toggle_explode();
+    view.hide_labels = true;
+    check(&view, false, true);
+    view.panel(true, 236);
+    assert!(!view.shows_home_airflow());
+    check(&view, true, false);
+    view.fan_editor(Some(FanSlot::Bottom));
+    check(&view, true, true);
+    view.fan_editor(None);
+    view.panel(false, 236);
+    view.inspect(Part::Cpu, 0, 0);
+    assert!(!view.shows_home_airflow());
+    check(&view, false, false);
+    view.close_inspector();
+    check(&view, false, true);
+    view.suspend();
+    assert!(view.cache.borrow().image.scene_depth.is_empty());
+    view.synchronize(&settings, &snap, true);
+    check(&view, false, true);
+    settings.dynamics.airflow = false;
+    view.synchronize(&settings, &snap, true);
+    check(&view, false, false);
 }

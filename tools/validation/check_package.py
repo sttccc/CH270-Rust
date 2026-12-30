@@ -38,7 +38,7 @@ def manifest(preview: Path) -> dict[str, Path]:
             files[f"licenses/{path.name}"] = path
     for required in (
         "docs/images/CH270.png", "docs/images/CH270-studio.png", "docs/images/CH270-names.png",
-        "docs/images/CH270-card.png", "docs/images/CH270-fan-detail.png",
+        "docs/images/CH270-home-airflow.png", "docs/images/CH270-card.png", "docs/images/CH270-fan-detail.png",
         "docs/images/CH270-closeup.png", "docs/images/CH270-tour.webp", "licenses/Sources.txt",
     ):
         if required not in files:

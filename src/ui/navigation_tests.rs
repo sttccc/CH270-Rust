@@ -60,9 +60,13 @@ fn base_and_general_settings_are_exclusive() {
                 RENAME_FAN | ALL_FLOWS | LAYOUT_HEADER => Panel::Fans,
                 GROUP_FIRST..=ROUTE_LAST => Panel::Sources,
                 FILTER_FIRST..=CLEAR_BINDINGS => Panel::Points,
-                TOP_VIEW | LEFT_VIEW | RESET | LABELS | EXPLODE | QUALITY_ECO..=QUALITY_HIGH => {
-                    Panel::View
-                }
+                TOP_VIEW
+                | LEFT_VIEW
+                | RESET
+                | LABELS
+                | EXPLODE
+                | HOME_AIRFLOW
+                | QUALITY_ECO..=QUALITY_HIGH => Panel::View,
                 _ => continue,
             };
             assert_eq!(b.visible(panel), panel == group, "{panel:?}: {}", b.text);
@@ -70,6 +74,16 @@ fn base_and_general_settings_are_exclusive() {
             assert!(group.contains(b.x + b.w - 1, b.y + b.h - 1));
         }
     }
+}
+
+#[test]
+fn home_airflow_toggle_stays_in_view_and_leaves_the_layout_control_separate() {
+    let home = BUTTONS.iter().find(|b| b.id == HOME_AIRFLOW).unwrap();
+    let layout = BUTTONS.iter().find(|b| b.id == ALL_FLOWS).unwrap();
+    assert_eq!(home.text, "主界面气流");
+    assert!(home.visible(Panel::View) && !home.visible(Panel::Fans));
+    assert!(layout.visible(Panel::Fans) && !layout.visible(Panel::View));
+    assert_eq!(SectionTabs::default().navigate(Panel::View, home.id), None);
 }
 
 #[test]
