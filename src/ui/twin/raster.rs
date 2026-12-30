@@ -44,6 +44,11 @@ struct Spot {
     coverage: u32,
 }
 impl Image {
+    /// Frontmost part at each output pixel, resolved by either renderer.
+    pub(in crate::ui) fn surface_ids(&self) -> &[Part] {
+        &self.ids
+    }
+
     fn label_at(&self, x: i32, y: i32) -> Option<&super::Label> {
         self.labels.iter().find(|label| label.contains(x, y))
     }

@@ -153,7 +153,13 @@ impl Flows {
         if let Some((slot, strength)) = self.marker {
             image.highlight_fan(pixels, slot, strength);
         }
-        let mut frame = Frame::new(pixels, image.width, image.height, self.detail);
+        let mut frame = Frame::new(
+            pixels,
+            image.surface_ids(),
+            image.width,
+            image.height,
+            self.detail,
+        );
         for stream in self.streams.iter().flatten() {
             stream.paint(&mut frame);
         }
@@ -163,6 +169,17 @@ impl Flows {
 fn ease(t: f32) -> f32 {
     let t = t.clamp(0., 1.);
     t * t * (3. - 2. * t)
+}
+
+// Use the existing picking buffer so mist cannot tint the chassis rails
+// or display. The frame and blades of a fan share a single part ID.
+fn mist_coverage(surface: Part) -> f32 {
+    match surface {
+        Part::Empty => 1.,
+        Part::Case | Part::Display => 0.,
+        Part::Top | Part::Side | Part::Bottom => 0.70,
+        _ => 0.18,
+    }
 }
 
 impl Stream {
@@ -199,11 +216,11 @@ impl Stream {
         let drift = self.phase * 128. * sign;
         let ink = if self.intake { 0x00ada6 } else { 0xf78b39 };
         let strength = if frame.detail {
-            0.44
+            0.32
         } else if self.selected {
-            0.69
+            0.50
         } else {
-            0.62
+            0.45
         };
         let sx = (frame.scale * f.radius).recip();
         let sy = (frame.sy * f.radius).recip();
@@ -212,13 +229,16 @@ impl Stream {
         let iw = width.recip();
         for j in y0..y1 {
             let y = (j as f32 - oy) * sy;
-            let row = &mut frame.pixels[j * frame.stride..][x0..x1];
-            for (i, pixel) in row.iter_mut().enumerate() {
+            let start = j * frame.stride;
+            let row = &mut frame.pixels[start + x0..start + x1];
+            let surfaces = &frame.surfaces[start + x0..start + x1];
+            for (i, (pixel, &surface)) in row.iter_mut().zip(surfaces).enumerate() {
                 let x = ((x0 + i) as f32 - ox) * sx;
                 let along = ax * x + ay * y;
                 let across = ax * y - ay * x;
                 let distance = (along * il).powi(2) + (across * iw).powi(2);
-                if distance >= 1. {
+                let coverage = mist_coverage(surface);
+                if distance >= 1. || coverage == 0. {
                     continue;
                 }
                 let radius2 = x * x + y * y;
@@ -247,7 +267,7 @@ impl Stream {
                 }
                 let fade = ease((1. - distance) * 1.18);
                 let hub = 1. - (0.26 + 0.7 * face) * (1. - ease(radius2 / 0.15));
-                let alpha = (fade * hub * strength * density).min(0.73);
+                let alpha = (fade * hub * strength * density).min(0.45) * coverage;
                 let colour = mix(ink, 0xffffff, 0.15 + 0.10 * density);
                 *pixel = mix(*pixel, colour, alpha);
             }
@@ -257,6 +277,7 @@ impl Stream {
 
 struct Frame<'a> {
     pixels: &'a mut [u32],
+    surfaces: &'a [Part],
     stride: usize,
     scale: f32,
     sy: f32,
@@ -265,7 +286,7 @@ struct Frame<'a> {
 }
 
 impl<'a> Frame<'a> {
-    fn new(pixels: &'a mut [u32], w: usize, h: usize, detail: bool) -> Self {
+    fn new(pixels: &'a mut [u32], surfaces: &'a [Part], w: usize, h: usize, detail: bool) -> Self {
         let scale = w as f32 / twin::WIDTH as f32;
         let sy = h as f32 / twin::HEIGHT as f32;
         // Keep the single fan title, face controls and inspector clear.
@@ -280,6 +301,7 @@ impl<'a> Frame<'a> {
         };
         Self {
             pixels,
+            surfaces,
             stride: w,
             scale,
             sy,
@@ -347,6 +369,7 @@ mod tests {
     fn mist_moves_on_axis_and_oblique_and_do_not_touch_controls() {
         let w = twin::WIDTH as usize;
         let h = twin::HEIGHT as usize;
+        let surfaces = vec![Part::Empty; w * h];
         let mut pixels = vec![BACK; w * h];
         for detail in [false, true] {
             for axial in [false, true] {
@@ -369,7 +392,7 @@ mod tests {
                 };
                 let render = |stream: &Stream, pixels: &mut [u32]| {
                     pixels.fill(BACK);
-                    stream.paint(&mut Frame::new(pixels, w, h, detail));
+                    stream.paint(&mut Frame::new(pixels, &surfaces, w, h, detail));
                 };
                 render(&stream, &mut pixels);
                 let first = pixels.clone();
@@ -378,7 +401,7 @@ mod tests {
                 stream.phase += 0.14;
                 render(&stream, &mut pixels);
                 assert!(first.iter().zip(&pixels).filter(|(a, b)| a != b).count() > 100);
-                let (right, top, bottom) = Frame::new(&mut pixels, w, h, detail).clip;
+                let (right, top, bottom) = Frame::new(&mut pixels, &surfaces, w, h, detail).clip;
                 for center in [
                     (-15., 0.),
                     (right as f32, top as f32),
@@ -404,6 +427,7 @@ mod tests {
         // In the side view, the two mount orientations share a physical axis.
         // Reversing time as well must recover the same silhouette.
         let (w, h) = (twin::WIDTH as usize, twin::HEIGHT as usize);
+        let surfaces = vec![Part::Empty; w * h];
         let render = |intake: bool, phase: f32| {
             let stream = Stream {
                 slot: FanSlot::SideUpper,
@@ -422,7 +446,7 @@ mod tests {
                 },
             };
             let mut pixels = vec![0; w * h];
-            stream.paint(&mut Frame::new(&mut pixels, w, h, true));
+            stream.paint(&mut Frame::new(&mut pixels, &surfaces, w, h, true));
             pixels
         };
         let intake = render(true, 0.25);
@@ -449,9 +473,23 @@ mod tests {
     }
 
     #[test]
+    fn mist_preserves_chassis_and_display_and_fades_over_hardware() {
+        assert_eq!(mist_coverage(Part::Case), 0.);
+        assert_eq!(mist_coverage(Part::Display), 0.);
+        assert_eq!(mist_coverage(Part::Empty), 1.);
+        for fan in [Part::Top, Part::Side, Part::Bottom] {
+            assert!(mist_coverage(fan) < mist_coverage(Part::Empty));
+            for part in [Part::Cpu, Part::Psu, Part::Gpu, Part::Board] {
+                assert!(mist_coverage(part) < mist_coverage(fan));
+            }
+        }
+    }
+
+    #[test]
     fn mist_stays_within_one_and_a_half_radii_of_each_fan() {
         let (w, h) = (1200, 790);
         let center = (224., 312.);
+        let surfaces = vec![Part::Empty; w * h];
         let mut pixels = vec![BACK; w * h];
         for (i, slot) in FanSlot::ORDER.into_iter().enumerate() {
             let r = if slot.is_side() { 70. } else { 60. };
@@ -471,7 +509,7 @@ mod tests {
                 phase: i as f32 + 0.3,
             };
             pixels.fill(BACK);
-            stream.paint(&mut Frame::new(&mut pixels, w, h, false));
+            stream.paint(&mut Frame::new(&mut pixels, &surfaces, w, h, false));
             let mut visible = 0;
             for (idx, &c) in pixels.iter().enumerate().filter(|(_, c)| **c != BACK) {
                 let x = ((idx % w) as f32 + 0.5) / 1.25 - center.0;
