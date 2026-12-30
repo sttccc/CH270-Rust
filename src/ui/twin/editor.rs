@@ -69,9 +69,10 @@ impl View {
     pub fn overview_editor_angle(&mut self) {
         self.cancel();
         self.editor_camera = Some(Camera {
-            yaw: -0.81,
-            pitch: 0.32,
-            zoom: 0.96,
+            // Leave room above the roof for the exhaust to dissipate.
+            yaw: -0.648,
+            pitch: 0.279,
+            zoom: 0.91,
             ..Camera::default()
         });
     }

@@ -1,6 +1,12 @@
 //! Airflow is a visualisation of the mount, not a flow measurement. The
-//! particles are projected in 3D but only touch the presentation buffer.
+//! ribbons are projected in 3D but only touch the presentation buffer.
+mod guide;
 use super::*;
+use ch270::{
+    chassis::{V, fan_center},
+    model::FanLayout,
+};
+use guide::{Guide, local};
 use std::time::Instant;
 use twin::FanFlow;
 
@@ -81,7 +87,7 @@ impl FlowMotion {
         let dt = now.saturating_duration_since(last).as_secs_f32();
         if dt <= 0.25 {
             for (phase, rate) in self.phase.iter_mut().zip(self.rate) {
-                // Each streak runs at an integer multiple of 1/8 speed.
+                // Every wave completes a whole number of cycles per eight turns.
                 *phase = (*phase + dt * rate) % 8.;
             }
         }
@@ -98,6 +104,7 @@ fn rate(binding: Option<Option<u16>>) -> f32 {
 }
 
 struct Stream {
+    layout: FanLayout,
     flow: FanFlow,
     phase: f32,
     slot: FanSlot,
@@ -128,6 +135,7 @@ impl Flows {
                 image.fan_flow(slot)
             };
             streams[i] = flow.map(|flow| Stream {
+                layout,
                 flow,
                 phase: a.flow_motion.phase[i],
                 slot,
@@ -159,72 +167,121 @@ impl Flows {
     }
 }
 
-// A gently twisting bundle through the annulus of the fan. Perspective and
-// a little radial spread make the motion readable even on axis. The head and
-// tail use the same curve; fading at both ends hides the respawn.
-impl Stream {
-    fn paint(&self, frame: &mut Frame) {
-        let flow = self.flow;
-        let detail = frame.detail;
-        let count = if detail {
-            60
-        } else if self.selected {
-            39
-        } else {
-            26
-        };
-        let palette = if self.intake { INTAKE } else { EXHAUST_FLOW };
-        let size = if detail {
-            1.64
-        } else {
-            (flow.radius / 60.).sqrt().clamp(0.8, 1.25) * 1.32
-        } * frame.scale;
-        let seed = (self.slot as usize + 1) as f32;
-        let axis = flow.toward_eye;
-        let spread = axis * axis * axis * 0.35;
-        let length = if detail { 1.03 } else { 1.24 };
-        let weight = if self.selected { 1. } else { 0.9 };
-        for i in 0..count {
-            let idx = i as f32;
-            let speed = (7 + i % 3) as f32 * 0.125;
-            let t = (idx * 0.56984 + seed * 0.297 + self.phase * speed).fract();
-            let fade = (t.min(1. - t) * 5.).min(1.);
-            let radius = 0.29 + (idx * 0.43845 + seed * 0.731).fract() * 0.49;
-            let theta = idx * 2.39996 + seed * 1.382;
-            let point = |time: f32| {
-                let z = 2. * time - 1.;
-                let r = radius * (1. + z * spread + z * z * 0.09);
-                let (v, u) = (theta + z * (0.13 + 0.18 * radius)).sin_cos();
-                let (x, y) = flow.point(r * u, r * v, z * length);
-                (x * frame.scale, y * frame.sy)
-            };
-            let head = point(t);
-            let tail = point((t - 0.14 * speed).max(0.));
-            let variation = (idx * 0.75488 + seed * 0.491).fract();
-            let width = size * (0.91 + variation * 0.61) * (0.94 + 0.2 * axis * (2. * t - 1.));
-            let alpha = fade * weight * (0.81 + 0.19 * variation);
-            frame.streak(tail, head, width, alpha, palette);
-        }
+fn ease(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+fn tint(intake: bool, interior: f32) -> u32 {
+    let heat = if intake { interior } else { 1. - interior };
+    if heat < 0.5 {
+        mix(0x00aea6, 0x7ed9c3, heat * 2.)
+    } else {
+        mix(0x7ed9c3, 0xfa923d, heat * 2. - 1.)
     }
 }
 
-#[derive(Clone, Copy)]
-struct Palette {
-    glow: u32,
-    body: u32,
-    tip: u32,
-}
+type Layer = ((f32, f32), f32, f32);
 
-const INTAKE: Palette = Palette {
-    glow: 0x00ebca,
-    body: 0x007f74,
-    tip: 0xd5fff8,
-};
-const EXHAUST_FLOW: Palette = Palette {
-    glow: 0xffb552,
-    body: 0xf47a21,
-    tip: 0xfff6c9,
-};
+impl Stream {
+    fn paint(&self, frame: &mut Frame) {
+        let slot = self.slot;
+        let hub = fan_center(self.layout, slot);
+        let radius = self.layout.diameter(slot) as f32 * 0.475;
+        let guide = Guide::new(self.layout, slot, frame.detail);
+        let dir = if self.intake { 1. } else { -1. };
+        let seed = (slot as usize + 1) as f32 * 2.17;
+        let eye = self.flow.toward_eye * dir;
+        let scale = frame.scale * self.flow.radius;
+        let (sx, sy) = (frame.scale, frame.sy);
+        let project = |p: V| {
+            let V(x, y, z) = local(slot, (p - hub) * radius.recip());
+            let (x, y) = self.flow.point(x, y, z * dir);
+            (x * sx, y * sy)
+        };
+        let lanes = if frame.detail { 6 } else { 3 };
+        // End-on closeups compress a whole fold into a few pixels.
+        // Soften that edge so the blades remain legible under the veil.
+        let edge = if frame.detail {
+            0.46 - 0.32 * eye * eye
+        } else {
+            0.46
+        };
+        // Phase winds by whole turns at the clock boundary. Use arc length,
+        // so the moving folds keep their speed around tight corners.
+        let clock = dir * self.phase * std::f32::consts::TAU;
+        let strength = if self.selected { 1. } else { 0.86 };
+        for lane in 0..lanes {
+            let angle = lane as f32 * std::f32::consts::TAU / lanes as f32 + 0.25;
+            let mut previous: Option<[Layer; 3]> = None;
+            for k in guide.knots() {
+                let s = k.distance;
+                let r = s / radius;
+                let fade = ease((s + guide.outside) / (0.62 * guide.outside))
+                    * ease((guide.inside - s) / (0.62 * guide.inside).min(111.));
+                let wave = r * 3.1 - clock + seed + angle;
+                let billow = (wave * 0.5 + angle).sin();
+                let ripple = (r * 5.4 - clock * 1.75 + 2. * angle).sin();
+                let inner = if frame.detail { 0. } else { ease(s / 69.) };
+                // Converge along the narrow gap to the left of the CPU cooler.
+                let pinch = if !frame.detail && slot == FanSlot::SideLower {
+                    ease(s / 20.) * (1. - ease((k.position.1 + 14.) / 22.))
+                } else {
+                    0.
+                };
+                let aperture = 1. - inner;
+                let flare = eye * r * 0.32 * aperture;
+                let roll = if frame.detail { 0.43 } else { 0.13 };
+                let (v, u) = (angle + r * roll + 0.10 * billow).sin_cos();
+                let span = if frame.detail { 0.59 } else { 0.39 };
+                let spread = span * (1. + flare + 0.12 * billow + 0.05 * ripple);
+                let normal = k.across * u + k.depth * v;
+                let across =
+                    ((1. - inner * 0.57) * spread * u + 0.048 * billow) * (1. - 0.74 * pinch);
+                let depth = (1. - inner * 0.56) * spread * v + 0.035 * ripple;
+                let center = k.position + (k.across * across + k.depth * depth) * radius;
+                let width = (if frame.detail { 0.165 } else { 0.235 })
+                    * (1. + 0.14 * billow + 0.11 * ripple - 0.23 * inner)
+                    * (1. - 0.4 * pinch);
+                let t = if frame.detail {
+                    0.
+                } else {
+                    ease((s / guide.inside - 0.14) * 1.18) * 0.72
+                };
+                let colour = tint(self.intake, t);
+                let alpha = fade * strength * (0.82 + 0.34 * wave.sin() + 0.12 * ripple);
+                // Feathered veil, a broad translucent fold and its soft edge.
+                // Low-frequency drift carries the vapour beyond the fold.
+                let layers = [
+                    (
+                        project(center + (k.depth * billow + k.across * ripple) * (radius * 0.105)),
+                        width * 1.80,
+                        0.10 + 0.045 * ripple,
+                    ),
+                    (project(center), width, 0.32),
+                    (
+                        project(center + normal * (radius * width * 0.52)),
+                        width * 0.112,
+                        edge,
+                    ),
+                ];
+                let layers = layers.map(|(point, w, opacity)| (point, w, alpha * opacity));
+                if let Some(last) = previous {
+                    for ((a, prev_w, prev_alpha), (b, w, opacity)) in last.into_iter().zip(layers) {
+                        frame.veil(
+                            a,
+                            b,
+                            (scale * (prev_w + w) * 0.5).max(1.35),
+                            (opacity + prev_alpha) * 0.5,
+                            colour,
+                        );
+                    }
+                }
+                previous = Some(layers);
+            }
+        }
+    }
+}
 
 struct Frame<'a> {
     pixels: &'a mut [u32],
@@ -259,59 +316,67 @@ impl<'a> Frame<'a> {
         }
     }
 
-    // Smooth tapered stroke, diffuse outer glow and a bright moving bead.
-    // Only visit the small bounds of each streak. No per-frame allocation.
-    fn streak(&mut self, tail: (f32, f32), head: (f32, f32), r: f32, alpha: f32, ink: Palette) {
-        let (x, y) = tail;
-        let (u, v) = head;
-        let (dx, dy) = (u - x, v - y);
-        let inv = (dx * dx + dy * dy).max(0.001).recip();
-        let pad = 3.5 * r + 1.;
-        let (right, top, bottom) = self.clip;
-        let x0 = (x.min(u) - pad) as usize;
-        let x1 = ((x.max(u) + pad) as usize).min(right);
-        let y0 = ((y.min(v) - pad) as usize).max(top);
-        let y1 = ((y.max(v) + pad) as usize).min(bottom);
-        if x0 >= x1 || y0 >= y1 {
+    // Integrate an overlapping compact kernel along a projected curve.
+    // Weight by distance, not sample count: tight bends and end-on views
+    // stay transparent, and neither endpoints nor individual dots show.
+    fn veil(&mut self, a: (f32, f32), b: (f32, f32), r: f32, opacity: f32, ink: u32) {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let length = (dx * dx + dy * dy).sqrt();
+        let n = (length / (0.48 * r)).ceil().max(1.);
+        let alpha = opacity * length / (r * n);
+        if alpha < 0.003 {
             return;
         }
-        for py in y0..y1 {
-            let ly = py as f32 + 0.5 - y;
-            let row = &mut self.pixels[py * self.stride..][x0..x1];
-            for (i, px) in row.iter_mut().enumerate() {
-                let lx = (x0 + i) as f32 + 0.5 - x;
-                let f = ((lx * dx + ly * dy) * inv).clamp(0., 1.);
-                let d2 = (lx - dx * f).powi(2) + (ly - dy * f).powi(2);
-                if d2 >= 12.25 * r * r {
+        let (right, top, bottom) = self.clip;
+        let rr = r * r;
+        let inv = rr.recip();
+        // The kernel outside this radius rounds to zero in the 8-bit blend.
+        let cut = rr * (0.5 / (256. * alpha)).sqrt();
+        for i in 0..n as usize {
+            let f = (i as f32 + 0.5) / n;
+            let x = a.0 + dx * f - 0.5;
+            let y = a.1 + dy * f - 0.5;
+            let edge = x
+                .min(right as f32 - x)
+                .min(y - top as f32)
+                .min(bottom as f32 - y);
+            let alpha = alpha * ease((edge + 0.25 * r) / (r + 14. * self.scale));
+            if alpha < 0.002 {
+                continue;
+            }
+            let y0 = ((y - r) as usize).max(top);
+            let y1 = ((y + r + 1.) as usize).min(bottom);
+            for py in y0..y1 {
+                let span = rr - (py as f32 - y).powi(2);
+                if span <= cut {
                     continue;
                 }
-                let dist = d2.sqrt();
-                let head_distance = ((lx - dx).powi(2) + (ly - dy).powi(2)).sqrt();
-                let intensity = alpha * f;
-                let halo = (1. - dist / (3.5 * r)).powi(2) * intensity * 0.63;
-                let width = r * (0.20 + 0.50 * f) + (1.68 * r - head_distance).max(0.) * 0.82;
-                let stroke = (width + 0.5 - dist).clamp(0., 1.) * intensity;
-                let bead = (0.72 * r + 0.45 - head_distance).clamp(0., 1.) * alpha;
-                *px = mix(
-                    mix(mix(*px, ink.glow, halo), ink.body, stroke),
-                    ink.tip,
-                    bead,
-                );
+                let half = (span - cut).sqrt();
+                let x0 = (x - half).ceil() as usize;
+                let x1 = ((x + half + 1.) as usize).min(right);
+                if x0 >= x1 {
+                    continue;
+                }
+                let row = &mut self.pixels[py * self.stride..][x0..x1];
+                for (i, px) in row.iter_mut().enumerate() {
+                    let d = (x0 + i) as f32 - x;
+                    let w = (span - d * d) * inv;
+                    *px = mix(*px, ink, alpha * w * w);
+                }
             }
         }
     }
 }
 
 fn mix(a: u32, b: u32, t: f32) -> u32 {
-    let w = (t * 256.) as u32;
-    let blend = |mask| (((a & mask) * (256 - w) + (b & mask) * w) >> 8) & mask;
+    let w = (t * 256. + 0.5) as u32;
+    let blend = |mask| (((a & mask) * (256 - w) + (b & mask) * w + (mask & 0x808080)) >> 8) & mask;
     blend(0xff00ff) | blend(0x00ff00)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ch270::chassis::V;
     use std::time::Duration;
 
     #[test]
@@ -357,13 +422,14 @@ mod tests {
     }
 
     #[test]
-    fn particles_move_on_axis_and_oblique_and_do_not_touch_controls() {
+    fn ribbons_move_on_axis_and_oblique_and_do_not_touch_controls() {
         let w = twin::WIDTH as usize;
         let h = twin::HEIGHT as usize;
         let mut pixels = vec![BACK; w * h];
         for detail in [false, true] {
             for axial in [false, true] {
                 let mut stream = Stream {
+                    layout: FanLayout::default(),
                     flow: FanFlow {
                         center: (235., 260.),
                         radius: 60.,
@@ -411,5 +477,44 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn a_flipped_fan_reverses_the_motion_and_changes_the_mouth_colour() {
+        // In the side view, the two mount orientations share a physical axis.
+        // Reversing time as well must recover the same silhouette.
+        let (w, h) = (twin::WIDTH as usize, twin::HEIGHT as usize);
+        let render = |intake: bool, phase: f32| {
+            let stream = Stream {
+                slot: FanSlot::SideUpper,
+                intake,
+                phase,
+                selected: true,
+                layout: FanLayout::default(),
+                flow: FanFlow {
+                    center: (240., 300.),
+                    radius: 65.,
+                    basis: [
+                        V(0., 65., 0.),
+                        V(0., 0., 0.),
+                        V(if intake { 65. } else { -65. }, 0., 0.),
+                    ],
+                    ..Default::default()
+                },
+            };
+            let mut pixels = vec![0; w * h];
+            stream.paint(&mut Frame::new(&mut pixels, w, h, true));
+            pixels
+        };
+        let intake = render(true, 0.25);
+        let exhaust = render(false, 7.75);
+        let forward = render(false, 0.25);
+        let mask = |pixels: &[u32]| pixels.iter().map(|&c| c != 0).collect::<Vec<_>>();
+        let changed = |p: &[bool], q: &[bool]| p.iter().zip(q).filter(|(a, b)| a != b).count();
+        let same = changed(&mask(&intake), &mask(&exhaust));
+        let opposite = changed(&mask(&intake), &mask(&forward));
+        assert!(opposite > 200 && same * 4 < opposite);
+        assert!(intake.iter().all(|c| c >> 16 == 0));
+        assert!(exhaust.iter().any(|c| c >> 16 > 80));
+        assert!(changed(&mask(&render(true, 0.)), &mask(&render(true, 8.))) < 10);
     }
 }

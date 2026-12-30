@@ -193,7 +193,7 @@ impl Image {
         let sx = WIDTH as f32 / self.width as f32;
         let sy = HEIGHT as f32 / self.height as f32;
         // Factor Projection::point around the hub, normalising its homogeneous
-        // denominator to 1. Every particle reuses the same three columns.
+        // denominator to 1. Every ribbon sample reuses the same three columns.
         let r = radius / (1. - center.dot(p.eye) * p.perspective / DIST);
         let basis = [u, v, axis].map(|d| {
             let dw = -d.dot(p.eye) * p.perspective * r / DIST;
@@ -387,7 +387,7 @@ mod tests {
     }
 
     #[test]
-    fn editor_particle_paths_match_the_rendering_lens_at_every_mount() {
+    fn editor_flow_paths_match_the_rendering_lens_at_every_mount() {
         let mut layout = FanLayout::default();
         layout.positions[FanSlot::SideMiddle as usize].installed = true;
         for (yaw, pitch, angle) in [
@@ -431,7 +431,7 @@ mod tests {
     }
 
     #[test]
-    fn isolated_particles_stay_on_the_spindle_when_the_camera_flips() {
+    fn isolated_flow_stays_on_the_spindle_when_the_camera_flips() {
         let mut view = View::default();
         let slot = FanSlot::SideUpper;
         view.layout.side = SideSize::Mm140;

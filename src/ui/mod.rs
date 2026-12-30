@@ -1296,7 +1296,7 @@ fn motion_enabled() -> bool {
 // from interactive camera moves, and stop drawing entirely in the tray.
 fn schedule_motion(hwnd: HWND) {
     unsafe {
-        let (camera, fans, pulse, particles, gpu) = with_app(|a| {
+        let (camera, fans, pulse, airflow, gpu) = with_app(|a| {
             (
                 a.view.animating(),
                 a.view.spinning(),
@@ -1305,13 +1305,13 @@ fn schedule_motion(hwnd: HWND) {
                 a.view.using_gpu(),
             )
         });
-        if !camera && !fans && !pulse && !particles {
+        if !camera && !fans && !pulse && !airflow {
             KillTimer(hwnd, ANIMATION);
             return;
         }
         let interval = match (camera, gpu) {
-            // Particle-only frames reuse the scene even in software mode.
-            (false, _) if !fans && particles => 32,
+            // Airflow-only frames reuse the scene even in software mode.
+            (false, _) if !fans && airflow => 32,
             (false, _) if !fans => 64,
             (true, true) => 16,
             (true, false) | (false, true) => 32,

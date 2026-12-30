@@ -14,7 +14,7 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 ### v0.5.12 更新
 
-- **点风扇看风向。** 在[机箱 → 风扇布局](#风扇布局)里点模型或列表即可选中同一把风扇。带短尾迹的粒子沿扇轴流过扇叶，切换正反叶或翻转安装后，粒子流和进排风标记同步变向。
+- **点风扇看风向。** 在[机箱 → 风扇布局](#风扇布局)里点模型或列表即可选中同一把风扇。半透明风带穿过扇叶，在机内转弯、扩散。切换正反叶或翻转安装后，风带和进排风标记同步变向。
 - **对照整机。** 打开「全部风向」，旋转或缩放机箱，查看每把风扇的安装方向。按 `F4` 仍可查看单扇详情。
 - **就地绑定转速。** 选中风扇后点击「转速接口」即可换绑或解除绑定。多个位置使用同一接口时可查看共用者。
 
@@ -43,7 +43,7 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 ## 操作入口
 
-风扇布局和单扇详情来自 v0.5.12 粒子流版的只读预览。常规和硬件来源截图来自 v0.5.11。硬件名称、测点和显卡界面沿用 v0.5.10 的截图。其他截图和演示沿用之前的版本。
+风扇布局和单扇详情来自 v0.5.12 风带薄雾版的只读预览。常规和硬件来源截图来自 v0.5.11。硬件名称、测点和显卡界面沿用 v0.5.10 的截图。其他截图和演示沿用之前的版本。
 
 [对照查看 v0.5.6 正式版主界面](docs/images/CH270.png)
 
@@ -169,9 +169,9 @@ PawnIO 在查看硬盘详情、硬盘测点或「硬件名称管理 → 硬盘�
 
 打开 **机箱 → 风扇布局**。点左侧模型里的机箱风扇，右侧列表会选中对应位置。也可以点右侧列表，让模型转到便于观察该位置的角度。左键拖动旋转，右键拖动平移，滚轮缩放。关闭风扇动画仍可查看定位提示，关闭 Windows 动画效果时所选风扇持续高亮。
 
-默认只显示所选风扇的粒子流，**青绿色表示进风，橙色表示排风**。打开 **全部风向** 可在整机上对照所有已装机箱风扇。点击扇叶或轴心选中对应位置。空位没有粒子，离开布局页后自动关闭全部风向。
+默认只显示所选风扇的气流。看扇口颜色即可辨认方向，**青绿色表示进风，浅橙色表示排风**。打开 **全部风向** 可在整机上对照所有已装机箱风扇。点击扇叶或轴心选中对应位置。空位不产生风带，离开布局页后自动关闭全部风向。
 
-按 `F4` 查看机箱单扇时也能看到粒子流。已绑定的风扇根据有效转速调整粒子速度。未绑定时用固定速度演示安装方向，叶片仍按实际读数转动。实测 0 RPM、已绑定接口无读数、关闭「风扇动画」或关闭 Windows 动画时，粒子静止。粒子只示意方向，不代表实测风速或风量。
+按 `F4` 可单独查看一把机箱风扇，翻面或旋转观察风带。绑定转速接口后，风带的流动速度跟随有效转速。未绑定时用固定速度演示安装方向，叶片仍按实际读数转动。实测 0 RPM、已绑定接口无读数、关闭「风扇动画」或关闭 Windows 动画时，风带静止。风带沿预设路径流动，边缘带有轻微的雾化效果。颜色渐变仅示意冷暖变化，无法据此读取空气温度、风速或风量。
 
 选中一行后，点 **添加风扇** 或 **移除风扇** 调整布局。顶部有两个 120 mm 位置，底部有一个 120 mm 位置。侧面可选 [3 × 120 mm](docs/images/CH270-side-120.png) 或 [2 × 140 mm](docs/images/CH270-side-140.png)。切换规格只改变可用位置和尺寸，空位由你决定是否安装。
 
@@ -426,7 +426,7 @@ CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGI
 
 ### Changes in v0.5.12
 
-Select a case fan in the model or the list under **机箱 → 风扇布局**. Teal particles indicate intake and orange particles indicate exhaust. The same effect appears in the individual case fan view. Valid RPM changes the visual speed. Unbound fans illustrate direction at a fixed speed. A stopped or offline bound fan shows a stationary pattern, as does disabling animations. Enable **全部风向** to compare all installed case fans. Drag to orbit, right-drag to pan, and scroll to zoom. Leaving the layout clears the overlay. Use **转速接口** to bind or clear an RPM source. Shared readings are marked. Direction comes from the chosen blades and mounting orientation. The app does not measure airflow or control fan speeds.
+Select a case fan in the model or the list under **机箱 → 风扇布局**. Translucent ribbons with a soft haze show airflow. At the fan opening, teal indicates intake and light orange indicates exhaust. The paths and colour gradients are illustrative. The same effect appears in the individual case fan view. Valid RPM changes the visual speed. Unbound fans illustrate direction at a fixed speed. A stopped or offline bound fan shows a stationary pattern, as does disabling animations. Enable **全部风向** to compare all installed case fans. Drag to orbit, right-drag to pan, and scroll to zoom. Leaving the layout clears the overlay. Use **转速接口** to bind or clear an RPM source. Shared readings are marked. Direction comes from the chosen blades and mounting orientation. The app does not measure airflow or control fan speeds.
 
 ### Changes in v0.5.11
 
