@@ -340,9 +340,6 @@ impl Canvas {
             Drive::Header(_) => "机箱",
         };
         let n = reading(s, snap, drive);
-        if let Some(slot) = slot {
-            self.single_fan_airflow(a, slot, n);
-        }
         self.block(42, 95, 504, 65, 10, BACK);
         self.name_text((52, 99, 484, 30), &name(s, drive), 19, true, INK, DT_CENTER);
         let caption = match slot {
@@ -465,9 +462,9 @@ impl Canvas {
                     399,
                     spec.flow(),
                     if spec.intake() {
-                        "机箱外  →  机箱内"
+                        "从机箱外吸入"
                     } else {
-                        "机箱内  →  机箱外"
+                        "向机箱外排出"
                     },
                 );
             }
@@ -555,7 +552,7 @@ impl Canvas {
             } else if drive == Drive::Cpu {
                 "此接口与底座的 CPU 转速栏共用。"
             } else if current.is_none() {
-                "按实际接线选择接口，绑定后显示转速。"
+                "粒子仅示意风向。绑定接口后跟随转速。"
             } else {
                 "更改绑定只影响显示，不调节实际转速。"
             };
@@ -575,97 +572,6 @@ impl Canvas {
     fn fan_button(&self, (x, y, w, h): Area, label: &str, bg: u32, fg: u32) {
         self.block(x, y, w, h, 8, bg);
         self.text((x, y, w, h), label, 14, true, fg, DT_CENTER);
-    }
-
-    // Project the fan's local inward normal. Reversing blade pitch or
-    // installation direction reverses both streams. The phase comes from
-    // the rotor itself, so a stop never leaves an independent timer running.
-    fn single_fan_airflow(&self, a: &App, slot: FanSlot, n: Option<u16>) {
-        let (x, y, r, facing, dx, dy) = a.view.fan_pose();
-        let spec = a.settings.dynamics.fans.positions[slot as usize];
-        let dir = if spec.intake() { 1. } else { -1. };
-        let phase = if n.is_some_and(|rpm| rpm > 0)
-            && a.settings.dynamics.spin
-            && a.view.motion_allowed()
-        {
-            (a.view.fan_phase(Drive::Header(slot as usize)) * 2. / std::f32::consts::TAU).fract()
-        } else {
-            0.
-        };
-        let (ink, fade) = if spec.intake() {
-            (TEAL, TINT)
-        } else {
-            (EXHAUST, EXHAUST_TINT)
-        };
-        let spread = dx.hypot(dy);
-        let (vx, vy) = if spread < 0.14 {
-            (0., 1.)
-        } else {
-            (dir * dx / spread, dir * dy / spread)
-        };
-        let cx = x as f32;
-        let cy = (y + twin::TOP) as f32;
-        // Keep the arrows in the margins instead of clipping the frame's
-        // square corners. The direction still follows the projected axis.
-        for side in [-1., 1.] {
-            let u = cx + side * (r + 58.);
-            let v = cy;
-            if spread < 0.14 {
-                // Dot = coming towards the viewer. Cross = flowing away.
-                let (u, v) = (u.round() as i32, v.round() as i32);
-                if !(30..555).contains(&u) || !(180..576).contains(&v) {
-                    continue;
-                }
-                let radius = (9. + phase * 5.).round() as i32;
-                self.block(
-                    u - radius,
-                    v - radius,
-                    radius * 2,
-                    radius * 2,
-                    radius,
-                    mix_color(ink, BACK, phase),
-                );
-                self.block(
-                    u - radius + 2,
-                    v - radius + 2,
-                    radius * 2 - 4,
-                    radius * 2 - 4,
-                    radius - 2,
-                    BACK,
-                );
-                if facing * dir > 0. {
-                    self.block(u - 3, v - 3, 6, 6, 3, ink)
-                } else {
-                    self.line((u - 4, v - 4), (u + 4, v + 4), ink);
-                    self.line((u + 4, v - 4), (u - 4, v + 4), ink);
-                }
-                continue;
-            }
-            for i in -2..=1 {
-                let stride = i as f32 + phase;
-                let t = stride * 21.;
-                let p = u + vx * t;
-                let q = v + vy * t;
-                if !(27.0..557.0).contains(&p) || !(180.0..585.0).contains(&q) {
-                    continue;
-                }
-                let tip = [
-                    (-6., -9.),
-                    (3., 0.),
-                    (-6., 9.),
-                    (-1., 9.),
-                    (8., 0.),
-                    (-1., -9.),
-                ]
-                .map(|(f, d)| {
-                    (
-                        (p + vx * f - vy * d).round() as i32,
-                        (q + vy * f + vx * d).round() as i32,
-                    )
-                });
-                self.poly(&tip, mix_color(ink, fade, 0.1 + 0.42 * stride.abs()));
-            }
-        }
     }
 }
 

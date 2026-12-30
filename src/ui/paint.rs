@@ -7,6 +7,7 @@ use twin::Part;
 mod fan_info;
 pub(super) use fan_info::MENU_ORIGIN as FAN_MENU_ORIGIN;
 mod airflow;
+pub(super) use airflow::FlowMotion;
 mod fans;
 mod general;
 pub(super) mod inspector;
@@ -305,11 +306,8 @@ impl Canvas {
             a.panel.sheet().then_some(PANEL.left / 2),
             twin::display(&a.settings, &a.status.snapshot),
             |image| {
-                let flows = (a.panel == Panel::Fans).then(|| airflow::Flows::new(a, image));
+                let flows = airflow::Flows::new(a, image);
                 self.model(image, flows.as_ref());
-                if let Some(flows) = flows {
-                    flows.label(self);
-                }
                 if !a.panel.sheet() && a.view.labels_visible() {
                     self.labels(a, image);
                 }

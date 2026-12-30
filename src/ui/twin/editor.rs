@@ -1,18 +1,41 @@
 //! The layout camera is independent of the inspected part under the sheet.
 //! Its offsets are relative to the left pane, including while dragging.
-use super::{CENTER_Y, Camera, Drive, FanSlot, HEIGHT, Part, View, WIDTH};
+use super::{CENTER_Y, Camera, Drive, FanSlot, HEIGHT, Part, V, View, WIDTH};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(in crate::ui) struct FanFlow {
     /// Logical model coordinates, without the window header.
     pub center: (f32, f32),
-    /// Unit screen vector, or zero if viewed along the fan axis.
-    pub direction: (f32, f32),
     /// Signed cosine of the flow direction with the local viewing ray.
     pub toward_eye: f32,
     pub radius: f32,
     /// Larger values are nearer the eye.
     pub depth: f32,
+    /// Homogeneous displacement columns relative to the projected hub.
+    pub(in crate::ui) basis: [V; 3],
+}
+
+impl FanFlow {
+    #[cfg(test)]
+    pub(super) fn direction(&self) -> (f32, f32) {
+        let V(x, y, _) = self.basis[2];
+        let length = x.hypot(y);
+        if length < 1e-3 {
+            (0., 0.)
+        } else {
+            (x / length, y / length)
+        }
+    }
+
+    /// Logical pixels for a point in fan radii. The two in-plane axes
+    /// are fixed to the mount. Positive z follows the actual airflow.
+    #[inline]
+    pub(in crate::ui) fn point(&self, u: f32, v: f32, z: f32) -> (f32, f32) {
+        let [a, b, c] = self.basis;
+        let V(dx, dy, dw) = a * u + b * v + c * z;
+        let scale = (1. + dw).recip();
+        (self.center.0 + dx * scale, self.center.1 + dy * scale)
+    }
 }
 
 impl View {

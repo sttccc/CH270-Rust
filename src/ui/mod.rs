@@ -419,6 +419,7 @@ struct App {
     names: NameList,
     fan_slot: FanSlot,
     all_flows: bool,
+    flow_motion: paint::FlowMotion,
     settings: Settings,
     status: Status,
     worker: Worker,
@@ -1075,6 +1076,7 @@ fn command(hwnd: HWND, id: usize) {
                     }
                 }
             });
+            sync_scene(hwnd);
             schedule_motion(hwnd);
             refresh(hwnd);
         }
@@ -1170,7 +1172,7 @@ fn command(hwnd: HWND, id: usize) {
 fn sync_scene(hwnd: HWND) {
     let visible = unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 };
     let changed = change_app(|a| {
-        let was_moving = (a.view.spinning(), a.view.pulsing());
+        let was_moving = (a.view.spinning(), a.view.pulsing(), a.flow_motion.moving());
         a.view
             .fan_editor((a.panel == Panel::Fans).then_some(a.fan_slot));
         // Isolated boards and the CPU package have no visible rotors.
@@ -1191,7 +1193,8 @@ fn sync_scene(hwnd: HWND) {
                             || (a.view.selected == twin::Part::Board
                                 && a.settings.dynamics.slots.iter().any(Option::is_some))))),
         );
-        was_moving != (a.view.spinning(), a.view.pulsing())
+        paint::FlowMotion::sync(a, visible);
+        was_moving != (a.view.spinning(), a.view.pulsing(), a.flow_motion.moving())
     });
     if changed {
         schedule_motion(hwnd);
@@ -1293,19 +1296,22 @@ fn motion_enabled() -> bool {
 // from interactive camera moves, and stop drawing entirely in the tray.
 fn schedule_motion(hwnd: HWND) {
     unsafe {
-        let (camera, fans, pulse, gpu) = with_app(|a| {
+        let (camera, fans, pulse, particles, gpu) = with_app(|a| {
             (
                 a.view.animating(),
                 a.view.spinning(),
                 a.view.pulsing(),
+                a.flow_motion.moving(),
                 a.view.using_gpu(),
             )
         });
-        if !camera && !fans && !pulse {
+        if !camera && !fans && !pulse && !particles {
             KillTimer(hwnd, ANIMATION);
             return;
         }
         let interval = match (camera, gpu) {
+            // Particle-only frames reuse the scene even in software mode.
+            (false, _) if !fans && particles => 32,
             (false, _) if !fans => 64,
             (true, true) => 16,
             (true, false) | (false, true) => 32,
@@ -1330,6 +1336,7 @@ fn suspend_view(hwnd: HWND) {
     change_app(|a| {
         a.worker.watch_storage(false);
         a.view.suspend();
+        a.flow_motion.pause();
         *a.surface.get_mut() = None;
     });
 }
@@ -1742,9 +1749,14 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             WM_TIMER if wp == ANIMATION => {
                 let reschedule = change_app(|a| {
                     let camera = a.view.animating();
-                    a.view.advance(std::time::Instant::now());
+                    let now = std::time::Instant::now();
+                    a.view.advance(now);
+                    a.flow_motion.advance(now);
                     camera != a.view.animating()
-                        || (!a.view.animating() && !a.view.spinning() && !a.view.pulsing())
+                        || (!a.view.animating()
+                            && !a.view.spinning()
+                            && !a.view.pulsing()
+                            && !a.flow_motion.moving())
                 });
                 if reschedule {
                     schedule_motion(hwnd);
@@ -1919,6 +1931,7 @@ pub fn run() -> io::Result<()> {
             names: NameList::default(),
             fan_slot: FanSlot::SideUpper,
             all_flows: false,
+            flow_motion: Default::default(),
             worker: Worker::start(settings.clone(), preview),
             settings,
             status: Status::default(),

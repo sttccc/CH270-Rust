@@ -53,9 +53,9 @@ impl Canvas {
         self.block(500, 608, 110, 51, 8, background);
         if installed {
             let route = if fan.intake() {
-                "外 → 内"
+                "由外向内"
             } else {
-                "内 → 外"
+                "由内向外"
             };
             self.text((500, 611, 110, 24), fan.flow(), 16, true, color, DT_CENTER);
             self.text((500, 634, 110, 21), route, 13, false, color, DT_CENTER);
@@ -121,6 +121,8 @@ impl Canvas {
                 if rpm.is_some() { TEAL } else { SOFT },
                 DT_RIGHT,
             );
+        } else {
+            self.text((161, 0, 90, b.h), "风向示意", 13, false, SOFT, DT_RIGHT);
         }
         if !dim {
             self.poly(

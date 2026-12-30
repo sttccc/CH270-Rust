@@ -12,6 +12,7 @@ use std::f32::consts::TAU;
 const X: V = V(1., 0., 0.);
 const Y: V = V(0., 1., 0.);
 const Z: V = V(0., 0., 1.);
+const APERTURE_RADIUS_RATIO: f32 = 0.475;
 
 #[derive(Default)]
 pub(super) struct FanMap {
@@ -125,7 +126,7 @@ impl Rim {
             part,
             center: center + axis * (depth * facing.signum()),
             axis,
-            radius: drive.diameter(layout) * 0.475,
+            radius: drive.diameter(layout) * APERTURE_RADIUS_RATIO,
         })
     }
 
@@ -146,46 +147,69 @@ impl Rim {
 }
 
 impl Image {
+    fn flow_camera(&self, slot: FanSlot) -> Option<Projection> {
+        (self.width > 0 && self.height > 0 && self.fan_map.layout.installed(slot))
+            .then(|| Projection::new(self.fan_map.camera, self.width, self.height))
+    }
+
+    /// The isolated preview mounts a single fan at the origin, even for a
+    /// side or bottom fan. Use the camera from this exact frame during F4.
+    pub(in crate::ui) fn isolated_flow(&self, slot: FanSlot, intake: bool) -> Option<FanFlow> {
+        let p = self.flow_camera(slot)?;
+        let radius = self.fan_map.layout.diameter(slot) as f32 * APERTURE_RADIUS_RATIO;
+        Some(self.project_flow(&p, V::default(), [X, Y], intake, radius))
+    }
+
     /// Project a mounted fan's true axis using the same lens and layout as
     /// the depth-tested frame. Report even an occluded slot for the all-flow
     /// overlay. Picking the actual model still requires a visible fan pixel.
     pub(in crate::ui) fn fan_flow(&self, slot: FanSlot) -> Option<FanFlow> {
         let layout = self.fan_map.layout;
-        if self.width == 0 || self.height == 0 || !layout.installed(slot) {
-            return None;
-        }
-        let p = Projection::new(self.fan_map.camera, self.width, self.height);
+        let p = self.flow_camera(slot)?;
         let rim = Rim::new(layout, &p, Drive::Header(slot as usize))?;
         let center = fan_center(layout, slot) + p.offset(rim.part);
-        let exhaust = match rim.part {
-            Part::Top => Y,
-            Part::Bottom => Y * -1.,
-            _ => X * -1.,
+        // Match the chassis mount before flipping the fan assembly. Its
+        // cross product points into the case, independent of blade type.
+        let plane = match rim.part {
+            Part::Top => [X, Z],
+            Part::Bottom => [X, Z * -1.],
+            _ => [Y, Z],
         };
         let intake = layout.positions[slot as usize].intake();
-        let axis = if intake { exhaust * -1. } else { exhaust };
+        Some(self.project_flow(&p, center, plane, intake, rim.radius))
+    }
+
+    fn project_flow(
+        &self,
+        p: &Projection,
+        center: V,
+        [u, v]: [V; 2],
+        intake: bool,
+        radius: f32,
+    ) -> FanFlow {
+        let axis = u.cross(v) * if intake { 1. } else { -1. };
         let eye = (p.eye * DIST - center * p.perspective).unit();
         let V(x, y, depth) = p.point(center);
-        // Perspective sends even parallel axes in slightly different screen
-        // directions. Measure the projected axis through the actual spindle.
-        let V(u, v, _) = p.point(center + axis * rim.radius);
         let sx = WIDTH as f32 / self.width as f32;
         let sy = HEIGHT as f32 / self.height as f32;
-        let dx = (u - x) * sx;
-        let dy = (v - y) * sy;
-        let length = dx.hypot(dy);
-        let radius = rim.radius * p.scale * sy / (1. - center.dot(p.eye) * p.perspective / DIST);
-        Some(FanFlow {
+        // Factor Projection::point around the hub, normalising its homogeneous
+        // denominator to 1. Every particle reuses the same three columns.
+        let r = radius / (1. - center.dot(p.eye) * p.perspective / DIST);
+        let basis = [u, v, axis].map(|d| {
+            let dw = -d.dot(p.eye) * p.perspective * r / DIST;
+            V(
+                (d.dot(p.right) * p.scale * r + (p.width - x) * dw) * sx,
+                (-d.dot(p.up) * p.scale * r + (p.height - y) * dw) * sy,
+                dw,
+            )
+        });
+        FanFlow {
             center: (x * sx, y * sy),
-            direction: if length < 1e-3 {
-                (0., 0.)
-            } else {
-                (dx / length, dy / length)
-            },
             toward_eye: axis.dot(eye).clamp(-1., 1.),
-            radius,
+            radius: r * p.scale * sy,
             depth,
-        })
+            basis,
+        }
     }
 
     /// Project the selected aperture onto the presentation buffer only.
@@ -209,7 +233,7 @@ impl Image {
             x1 = x1.max(x.ceil() as usize);
             y1 = y1.max(y.ceil() as usize);
         }
-        let fill = 0.06 + 0.44 * pulse;
+        let fill = 0.035 + 0.24 * pulse;
         let edge = 0.35 + 0.65 * pulse;
         for y in y0..y1.min(self.height) {
             for x in x0..x1.min(self.width) {
@@ -336,9 +360,9 @@ mod tests {
             s.positions[slot as usize].flipped = false;
             let exhaust = flow(s);
             match slot {
-                FanSlot::TopLeft | FanSlot::TopRight => assert!(exhaust.direction.1 < -0.9),
-                FanSlot::Bottom => assert!(exhaust.direction.1 > 0.9),
-                _ => assert!(exhaust.direction.0 < -0.7),
+                FanSlot::TopLeft | FanSlot::TopRight => assert!(exhaust.direction().1 < -0.9),
+                FanSlot::Bottom => assert!(exhaust.direction().1 > 0.9),
+                _ => assert!(exhaust.direction().0 < -0.7),
             }
             assert_eq!(exhaust.toward_eye < 0., slot == FanSlot::Bottom);
             for (reverse, flipped) in [(false, false), (false, true), (true, false), (true, true)] {
@@ -350,9 +374,82 @@ mod tests {
                 assert_eq!(f.radius, exhaust.radius);
                 assert_eq!(f.depth, exhaust.depth);
                 assert_eq!(f.toward_eye, sign * exhaust.toward_eye);
-                let dot = f.direction.0 * exhaust.direction.0 + f.direction.1 * exhaust.direction.1;
+                assert_eq!(f.point(0., 0., 0.), f.center);
+                assert_eq!(
+                    f.point(0.7, -0.2, 1.1),
+                    exhaust.point(0.7, -0.2, sign * 1.1)
+                );
+                let dot = f.direction().0 * exhaust.direction().0
+                    + f.direction().1 * exhaust.direction().1;
                 assert!((dot - sign).abs() < 1e-5);
             }
+        }
+    }
+
+    #[test]
+    fn editor_particle_paths_match_the_rendering_lens_at_every_mount() {
+        let mut layout = FanLayout::default();
+        layout.positions[FanSlot::SideMiddle as usize].installed = true;
+        for (yaw, pitch, angle) in [
+            (-0.81, 0.32, Angle::Orbit),
+            (2.3, -1.05, Angle::Orbit),
+            (0., 0., Angle::Top),
+            (0., 0., Angle::Left),
+        ] {
+            let camera = Camera {
+                yaw,
+                pitch,
+                angle,
+                offset: (-123., -22.),
+                zoom: 1.72,
+                ..Camera::default()
+            };
+            let image = Image {
+                width: 1200,
+                height: 790,
+                fan_map: FanMap::new(layout, camera),
+                ..Default::default()
+            };
+            let p = Projection::new(camera, WIDTH as usize, HEIGHT as usize);
+            for slot in FanSlot::ORDER {
+                let flow = image.fan_flow(slot).unwrap();
+                let center = fan_center(layout, slot);
+                // Default layout has top exhaust, side and bottom intake.
+                let (a, b, c) = match slot {
+                    FanSlot::TopLeft | FanSlot::TopRight => (X, Z, Y),
+                    FanSlot::Bottom => (X, Z * -1., Y),
+                    _ => (Y, Z, X),
+                };
+                for (u, v, z) in [(0.88, -0.14, 1.7), (-0.5, 0.6, -1.25), (0., 1., 0.)] {
+                    let world = center + (a * u + b * v + c * z) * 57.;
+                    let V(x, y, _) = p.point(world);
+                    let (px, py) = flow.point(u, v, z);
+                    assert!((px - x).hypot(py - y) < 0.001, "{slot:?}: {u} {v} {z}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn isolated_particles_stay_on_the_spindle_when_the_camera_flips() {
+        let mut view = View::default();
+        let slot = FanSlot::SideUpper;
+        view.layout.side = SideSize::Mm140;
+        view.inspect_fan(Drive::Header(slot as usize));
+        for front in [true, false] {
+            let p = Projection::new(view.camera, WIDTH as usize, HEIGHT as usize);
+            view.draw(480, 316, None, None, |image| {
+                assert!(image.isolated_flow(FanSlot::SideMiddle, true).is_none());
+                let intake = image.isolated_flow(slot, true).unwrap();
+                let exhaust = image.isolated_flow(slot, false).unwrap();
+                assert_eq!(intake.toward_eye > 0., front);
+                assert_eq!(intake.point(0., 0., 0.), (p.width, p.height));
+                assert_eq!(intake.point(0.2, 0.5, 1.), exhaust.point(0.2, 0.5, -1.));
+                let V(x, y, _) = p.point(V(0.2, 0.5, 1.) * 66.5);
+                let (px, py) = intake.point(0.2, 0.5, 1.);
+                assert!((px - x).hypot(py - y) < 0.001);
+            });
+            view.flip_fan();
         }
     }
 
@@ -375,7 +472,7 @@ mod tests {
             .fan_flow(slot)
         };
         let flow = pose(480, 316, layout, Angle::Left, FanSlot::SideUpper).unwrap();
-        assert_eq!(flow.direction, (0., 0.));
+        assert_eq!(flow.direction(), (0., 0.));
         assert_eq!(flow.toward_eye, -1.);
         assert!(pose(480, 316, layout, Angle::Left, FanSlot::SideMiddle).is_none());
         for (w, h) in [(960, 632), (1200, 790), (1920, 1264)] {
@@ -391,7 +488,7 @@ mod tests {
         assert!((large.radius / flow.radius - 140. / 120.).abs() < 0.001);
         assert!(large.center.1 > flow.center.1);
         let top = pose(480, 316, layout, Angle::Top, FanSlot::TopLeft).unwrap();
-        assert_eq!(top.direction, (0., 0.));
+        assert_eq!(top.direction(), (0., 0.));
         assert_eq!(top.toward_eye, 1.);
     }
 
