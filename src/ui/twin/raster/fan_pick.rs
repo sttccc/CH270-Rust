@@ -193,7 +193,7 @@ impl Image {
         let sx = WIDTH as f32 / self.width as f32;
         let sy = HEIGHT as f32 / self.height as f32;
         // Factor Projection::point around the hub, normalising its homogeneous
-        // denominator to 1. Every ribbon sample reuses the same three columns.
+        // denominator to 1. Mist and picking use the same projected aperture.
         let r = radius / (1. - center.dot(p.eye) * p.perspective / DIST);
         let basis = [u, v, axis].map(|d| {
             let dw = -d.dot(p.eye) * p.perspective * r / DIST;

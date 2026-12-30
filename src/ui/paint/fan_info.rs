@@ -552,7 +552,7 @@ impl Canvas {
             } else if drive == Drive::Cpu {
                 "此接口与底座的 CPU 转速栏共用。"
             } else if current.is_none() {
-                "风带示意风向。绑定接口后跟随转速。"
+                "薄雾示意风向，流速跟随已绑定的转速。"
             } else {
                 "更改绑定只影响显示，不调节实际转速。"
             };

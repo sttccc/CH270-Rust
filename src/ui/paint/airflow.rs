@@ -1,12 +1,7 @@
-//! Airflow is a visualisation of the mount, not a flow measurement. The
-//! ribbons are projected in 3D but only touch the presentation buffer.
-mod guide;
+//! Local fan mist follows mounting and RPM in the presentation buffer.
+mod mist;
 use super::*;
-use ch270::{
-    chassis::{V, fan_center},
-    model::FanLayout,
-};
-use guide::{Guide, local};
+use mist::Mist;
 use std::time::Instant;
 use twin::FanFlow;
 
@@ -87,7 +82,7 @@ impl FlowMotion {
         let dt = now.saturating_duration_since(last).as_secs_f32();
         if dt <= 0.25 {
             for (phase, rate) in self.phase.iter_mut().zip(self.rate) {
-                // Every wave completes a whole number of cycles per eight turns.
+                // Both noise layers repeat seamlessly after eight turns.
                 *phase = (*phase + dt * rate) % 8.;
             }
         }
@@ -104,7 +99,6 @@ fn rate(binding: Option<Option<u16>>) -> f32 {
 }
 
 struct Stream {
-    layout: FanLayout,
     flow: FanFlow,
     phase: f32,
     slot: FanSlot,
@@ -135,7 +129,6 @@ impl Flows {
                 image.fan_flow(slot)
             };
             streams[i] = flow.map(|flow| Stream {
-                layout,
                 flow,
                 phase: a.flow_motion.phase[i],
                 slot,
@@ -172,112 +165,91 @@ fn ease(t: f32) -> f32 {
     t * t * (3. - 2. * t)
 }
 
-fn tint(intake: bool, interior: f32) -> u32 {
-    let heat = if intake { interior } else { 1. - interior };
-    if heat < 0.5 {
-        mix(0x00aea6, 0x7ed9c3, heat * 2.)
-    } else {
-        mix(0x7ed9c3, 0xfa923d, heat * 2. - 1.)
-    }
-}
-
-type Layer = ((f32, f32), f32, f32);
-
 impl Stream {
     fn paint(&self, frame: &mut Frame) {
-        let slot = self.slot;
-        let hub = fan_center(self.layout, slot);
-        let radius = self.layout.diameter(slot) as f32 * 0.475;
-        let guide = Guide::new(self.layout, slot, frame.detail);
-        let dir = if self.intake { 1. } else { -1. };
-        let seed = (slot as usize + 1) as f32 * 2.17;
-        let eye = self.flow.toward_eye * dir;
-        let scale = frame.scale * self.flow.radius;
-        let (sx, sy) = (frame.scale, frame.sy);
-        let project = |p: V| {
-            let V(x, y, z) = local(slot, (p - hub) * radius.recip());
-            let (x, y) = self.flow.point(x, y, z * dir);
-            (x * sx, y * sy)
-        };
-        let lanes = if frame.detail { 6 } else { 3 };
-        // End-on closeups compress a whole fold into a few pixels.
-        // Soften that edge so the blades remain legible under the veil.
-        let edge = if frame.detail {
-            0.46 - 0.32 * eye * eye
+        let f = self.flow;
+        let (cx, cy) = f.center;
+        let sign = if self.intake { 1. } else { -1. };
+        // Project the physical inward axis once. Reversing a mount changes
+        // only the direction of travel and the tint, not the fog bounds.
+        let (px, py) = f.point(0., 0., sign);
+        let (dx, dy) = (px - cx, py - cy);
+        let len = dx.hypot(dy);
+        let (ax, ay) = if len > 0.001 {
+            (dx / len, dy / len)
         } else {
-            0.46
+            (1., 0.)
         };
-        // Phase winds by whole turns at the clock boundary. Use arc length,
-        // so the moving folds keep their speed around tight corners.
-        let clock = dir * self.phase * std::f32::consts::TAU;
-        let strength = if self.selected { 1. } else { 0.86 };
-        for lane in 0..lanes {
-            let angle = lane as f32 * std::f32::consts::TAU / lanes as f32 + 0.25;
-            let mut previous: Option<[Layer; 3]> = None;
-            for k in guide.knots() {
-                let s = k.distance;
-                let r = s / radius;
-                let fade = ease((s + guide.outside) / (0.62 * guide.outside))
-                    * ease((guide.inside - s) / (0.62 * guide.inside).min(111.));
-                let wave = r * 3.1 - clock + seed + angle;
-                let billow = (wave * 0.5 + angle).sin();
-                let ripple = (r * 5.4 - clock * 1.75 + 2. * angle).sin();
-                let inner = if frame.detail { 0. } else { ease(s / 69.) };
-                // Converge along the narrow gap to the left of the CPU cooler.
-                let pinch = if !frame.detail && slot == FanSlot::SideLower {
-                    ease(s / 20.) * (1. - ease((k.position.1 + 14.) / 22.))
-                } else {
-                    0.
-                };
-                let aperture = 1. - inner;
-                let flare = eye * r * 0.32 * aperture;
-                let roll = if frame.detail { 0.43 } else { 0.13 };
-                let (v, u) = (angle + r * roll + 0.10 * billow).sin_cos();
-                let span = if frame.detail { 0.59 } else { 0.39 };
-                let spread = span * (1. + flare + 0.12 * billow + 0.05 * ripple);
-                let normal = k.across * u + k.depth * v;
-                let across =
-                    ((1. - inner * 0.57) * spread * u + 0.048 * billow) * (1. - 0.74 * pinch);
-                let depth = (1. - inner * 0.56) * spread * v + 0.035 * ripple;
-                let center = k.position + (k.across * across + k.depth * depth) * radius;
-                let width = (if frame.detail { 0.165 } else { 0.235 })
-                    * (1. + 0.14 * billow + 0.11 * ripple - 0.23 * inner)
-                    * (1. - 0.4 * pinch);
-                let t = if frame.detail {
-                    0.
-                } else {
-                    ease((s / guide.inside - 0.14) * 1.18) * 0.72
-                };
-                let colour = tint(self.intake, t);
-                let alpha = fade * strength * (0.82 + 0.34 * wave.sin() + 0.12 * ripple);
-                // Feathered veil, a broad translucent fold and its soft edge.
-                // Low-frequency drift carries the vapour beyond the fold.
-                let layers = [
-                    (
-                        project(center + (k.depth * billow + k.across * ripple) * (radius * 0.105)),
-                        width * 1.80,
-                        0.10 + 0.045 * ripple,
-                    ),
-                    (project(center), width, 0.32),
-                    (
-                        project(center + normal * (radius * width * 0.52)),
-                        width * 0.112,
-                        edge,
-                    ),
-                ];
-                let layers = layers.map(|(point, w, opacity)| (point, w, alpha * opacity));
-                if let Some(last) = previous {
-                    for ((a, prev_w, prev_alpha), (b, w, opacity)) in last.into_iter().zip(layers) {
-                        frame.veil(
-                            a,
-                            b,
-                            (scale * (prev_w + w) * 0.5).max(1.35),
-                            (opacity + prev_alpha) * 0.5,
-                            colour,
-                        );
-                    }
+        let eye = f.toward_eye * sign;
+        let face = ease((eye.abs() - 0.64) / 0.33);
+        let extent = if frame.detail { 1.23 } else { 1.38 };
+        let length = extent + (0.91 - extent) * eye * eye;
+        let width = 0.72 + 0.19 * eye * eye;
+        let reach = length * f.radius;
+        let (right, top, bottom) = frame.clip;
+        let x0 = ((cx - reach) * frame.scale) as usize;
+        let x1 = (((cx + reach) * frame.scale).ceil() as usize).min(right);
+        let y0 = (((cy - reach) * frame.sy) as usize).max(top);
+        let y1 = (((cy + reach) * frame.sy).ceil() as usize).min(bottom);
+        if x0 >= x1 || y0 >= y1 || f.radius <= 0. {
+            return;
+        }
+        let noise = Mist::shared();
+        let seed = (self.slot as usize + 1) as f32 * 43.;
+        let drift = self.phase * 128. * sign;
+        let ink = if self.intake { 0x00ada6 } else { 0xf78b39 };
+        let strength = if frame.detail {
+            0.44
+        } else if self.selected {
+            0.69
+        } else {
+            0.62
+        };
+        let sx = (frame.scale * f.radius).recip();
+        let sy = (frame.sy * f.radius).recip();
+        let (ox, oy) = (cx * frame.scale - 0.5, cy * frame.sy - 0.5);
+        let il = length.recip();
+        let iw = width.recip();
+        for j in y0..y1 {
+            let y = (j as f32 - oy) * sy;
+            let row = &mut frame.pixels[j * frame.stride..][x0..x1];
+            for (i, pixel) in row.iter_mut().enumerate() {
+                let x = ((x0 + i) as f32 - ox) * sx;
+                let along = ax * x + ay * y;
+                let across = ax * y - ay * x;
+                let distance = (along * il).powi(2) + (across * iw).powi(2);
+                if distance >= 1. {
+                    continue;
                 }
-                previous = Some(layers);
+                let radius2 = x * x + y * y;
+                let mut density = 0.;
+                if face < 1. {
+                    density = (1. - face)
+                        * noise.density(
+                            along * 93. + seed,
+                            across * 142. + seed,
+                            drift,
+                            across * iw,
+                        );
+                }
+                if face > 0. {
+                    // The axis shrinks to a point when viewed face-on.
+                    // Change to inward/outward diffusion across the blades.
+                    let r = radius2.sqrt();
+                    let angle = y.atan2(x) * (256. / std::f32::consts::TAU);
+                    density += face
+                        * noise.density(
+                            r * 220. + seed,
+                            angle + seed,
+                            drift * eye.signum(),
+                            (r - 0.51) * 1.8,
+                        );
+                }
+                let fade = ease((1. - distance) * 1.18);
+                let hub = 1. - (0.26 + 0.7 * face) * (1. - ease(radius2 / 0.15));
+                let alpha = (fade * hub * strength * density).min(0.73);
+                let colour = mix(ink, 0xffffff, 0.15 + 0.10 * density);
+                *pixel = mix(*pixel, colour, alpha);
             }
         }
     }
@@ -315,57 +287,6 @@ impl<'a> Frame<'a> {
             clip,
         }
     }
-
-    // Integrate an overlapping compact kernel along a projected curve.
-    // Weight by distance, not sample count: tight bends and end-on views
-    // stay transparent, and neither endpoints nor individual dots show.
-    fn veil(&mut self, a: (f32, f32), b: (f32, f32), r: f32, opacity: f32, ink: u32) {
-        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-        let length = (dx * dx + dy * dy).sqrt();
-        let n = (length / (0.48 * r)).ceil().max(1.);
-        let alpha = opacity * length / (r * n);
-        if alpha < 0.003 {
-            return;
-        }
-        let (right, top, bottom) = self.clip;
-        let rr = r * r;
-        let inv = rr.recip();
-        // The kernel outside this radius rounds to zero in the 8-bit blend.
-        let cut = rr * (0.5 / (256. * alpha)).sqrt();
-        for i in 0..n as usize {
-            let f = (i as f32 + 0.5) / n;
-            let x = a.0 + dx * f - 0.5;
-            let y = a.1 + dy * f - 0.5;
-            let edge = x
-                .min(right as f32 - x)
-                .min(y - top as f32)
-                .min(bottom as f32 - y);
-            let alpha = alpha * ease((edge + 0.25 * r) / (r + 14. * self.scale));
-            if alpha < 0.002 {
-                continue;
-            }
-            let y0 = ((y - r) as usize).max(top);
-            let y1 = ((y + r + 1.) as usize).min(bottom);
-            for py in y0..y1 {
-                let span = rr - (py as f32 - y).powi(2);
-                if span <= cut {
-                    continue;
-                }
-                let half = (span - cut).sqrt();
-                let x0 = (x - half).ceil() as usize;
-                let x1 = ((x + half + 1.) as usize).min(right);
-                if x0 >= x1 {
-                    continue;
-                }
-                let row = &mut self.pixels[py * self.stride..][x0..x1];
-                for (i, px) in row.iter_mut().enumerate() {
-                    let d = (x0 + i) as f32 - x;
-                    let w = (span - d * d) * inv;
-                    *px = mix(*px, ink, alpha * w * w);
-                }
-            }
-        }
-    }
 }
 
 fn mix(a: u32, b: u32, t: f32) -> u32 {
@@ -377,6 +298,7 @@ fn mix(a: u32, b: u32, t: f32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ch270::chassis::V;
     use std::time::Duration;
 
     #[test]
@@ -422,14 +344,13 @@ mod tests {
     }
 
     #[test]
-    fn ribbons_move_on_axis_and_oblique_and_do_not_touch_controls() {
+    fn mist_moves_on_axis_and_oblique_and_do_not_touch_controls() {
         let w = twin::WIDTH as usize;
         let h = twin::HEIGHT as usize;
         let mut pixels = vec![BACK; w * h];
         for detail in [false, true] {
             for axial in [false, true] {
                 let mut stream = Stream {
-                    layout: FanLayout::default(),
                     flow: FanFlow {
                         center: (235., 260.),
                         radius: 60.,
@@ -489,7 +410,6 @@ mod tests {
                 intake,
                 phase,
                 selected: true,
-                layout: FanLayout::default(),
                 flow: FanFlow {
                     center: (240., 300.),
                     radius: 65.,
@@ -508,13 +428,61 @@ mod tests {
         let intake = render(true, 0.25);
         let exhaust = render(false, 7.75);
         let forward = render(false, 0.25);
-        let mask = |pixels: &[u32]| pixels.iter().map(|&c| c != 0).collect::<Vec<_>>();
+        // Threshold at comparable opacity on black for each tint. A
+        // nonzero-pixel test would count the entire soft fringe as solid.
+        let mask = |pixels: &[u32]| {
+            pixels
+                .iter()
+                .map(|&c| (c >> 16) > 42 || ((c >> 8) & 255) > 33)
+                .collect::<Vec<_>>()
+        };
         let changed = |p: &[bool], q: &[bool]| p.iter().zip(q).filter(|(a, b)| a != b).count();
         let same = changed(&mask(&intake), &mask(&exhaust));
         let opposite = changed(&mask(&intake), &mask(&forward));
-        assert!(opposite > 200 && same * 4 < opposite);
-        assert!(intake.iter().all(|c| c >> 16 == 0));
+        assert!(
+            opposite > 200 && same * 4 < opposite,
+            "same {same}, opposite {opposite}"
+        );
+        assert!(intake.iter().any(|c| ((c >> 8) & 255) > (c >> 16) + 24));
         assert!(exhaust.iter().any(|c| c >> 16 > 80));
         assert!(changed(&mask(&render(true, 0.)), &mask(&render(true, 8.))) < 10);
+    }
+
+    #[test]
+    fn mist_stays_within_one_and_a_half_radii_of_each_fan() {
+        let (w, h) = (1200, 790);
+        let center = (224., 312.);
+        let mut pixels = vec![BACK; w * h];
+        for (i, slot) in FanSlot::ORDER.into_iter().enumerate() {
+            let r = if slot.is_side() { 70. } else { 60. };
+            let eye = i as f32 * 0.4 - 1.;
+            let flow = FanFlow {
+                center,
+                radius: r,
+                toward_eye: eye,
+                basis: [V::default(), V::default(), V(0.8 * r, 0.6 * r, 0.01)],
+                ..Default::default()
+            };
+            let stream = Stream {
+                slot,
+                flow,
+                intake: i % 2 == 0,
+                selected: true,
+                phase: i as f32 + 0.3,
+            };
+            pixels.fill(BACK);
+            stream.paint(&mut Frame::new(&mut pixels, w, h, false));
+            let mut visible = 0;
+            for (idx, &c) in pixels.iter().enumerate().filter(|(_, c)| **c != BACK) {
+                let x = ((idx % w) as f32 + 0.5) / 1.25 - center.0;
+                let y = ((idx / w) as f32 + 0.5) / 1.25 - center.1;
+                assert!(
+                    x * x + y * y < (1.5 * r).powi(2),
+                    "{slot:?} mist leaked to {x},{y} ({c:x})"
+                );
+                visible += 1;
+            }
+            assert!(visible > 200);
+        }
     }
 }
