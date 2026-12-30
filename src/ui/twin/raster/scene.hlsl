@@ -296,19 +296,22 @@ float3 resolveColor(int2 p, int ss) {
 
 // Exactly one depth and ID sample feeds both LED projection and picking.
 // Averaging either value across silhouettes would invent hits.
-uint resolve(float4 pos : SV_Position) : SV_Target {
+uint2 resolve(float4 pos : SV_Position) : SV_Target {
     int ss = (int)canvas.z;
     int2 p = int2(pos.xy) * ss;
     float3 c = resolveColor(p, ss);
     uint4 b = (uint4)round(saturate(float4(c, colors[p].a)) * 255);
-    // Only the front of the LED strip needs depth on the host. Encode a
-    // plane flag with the picking ID instead of reading a second 32-bit image.
+    // The LED plane flag stays in the packed word, even without airflow.
+    float depth = depths[p] * 2;
     if (b.a == 11u) {
         float2 uv = (p + 0.5 - projection.xy) * float2(1, -1) / projection.z;
-        float z = depths[p] * 2 - 1;
+        float z = depth - 1;
         float localZ = (dot(uv, float2(horizontal.z, vertical.z)) + eye.z*z*projection.w)
                      / (1 + mode.x*z) - delta[11].z;
         if (abs(localZ - 111.8) <= 0.18) b.a |= 16u;
     }
-    return (b.a << 24) | (b.r << 16) | (b.g << 8) | b.b;
+    uint packed = (b.a << 24) | (b.r << 16) | (b.g << 8) | b.b;
+    // R32_UINT drops the second word. RG32_UINT returns it alongside the
+    // pick sample for airflow occlusion in software depth units (sky = 0).
+    return uint2(packed, asuint(depth));
 }

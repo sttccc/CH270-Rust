@@ -127,8 +127,8 @@ impl View {
             .filter(|&slot| self.layout.installed(slot))
     }
 
-    /// The airflow overlay sits above the case. Match its paint order when
-    /// projected hubs overlap, leaving the rest of the model to fan_at.
+    /// A hidden hub must not steal a click from a foreground part.
+    /// Outside the small projected hub region, use normal mesh picking.
     pub fn editor_flow_at(&self, x: i32, y: i32, all: bool) -> Option<FanSlot> {
         let selected = self.editor?;
         let cache = self.cache.borrow();
@@ -139,12 +139,26 @@ impl View {
                 let flow = cache.image.fan_flow(s)?;
                 let dx = flow.center.0 - x as f32;
                 let dy = flow.center.1 - y as f32;
-                (dx * dx + dy * dy <= 18. * 18.).then_some((s, flow.depth))
+                if dx * dx + dy * dy > 18. * 18. {
+                    return None;
+                }
+                let image = &cache.image;
+                if !image.scene_depth.is_empty() {
+                    if !(0..WIDTH).contains(&x) || !(0..HEIGHT).contains(&y) {
+                        return None;
+                    }
+                    let px = x as usize * image.width / WIDTH as usize;
+                    let py = y as usize * image.height / HEIGHT as usize;
+                    let depth = image.scene_depth[py * image.width + px];
+                    image
+                        .volume(super::Vent::Case(s), false)?
+                        .visibility(px, py, depth)?;
+                }
+                Some((s, flow.depth))
             })
             .max_by(|&(a, za), &(b, zb)| {
-                (a == selected)
-                    .cmp(&(b == selected))
-                    .then_with(|| za.total_cmp(&zb))
+                za.total_cmp(&zb)
+                    .then_with(|| (a == selected).cmp(&(b == selected)))
             })
             .map(|(s, _)| s)
     }

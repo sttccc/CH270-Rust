@@ -71,6 +71,7 @@ fn changing_temperature_and_fan_motion_do_not_retain_stale_pixels() {
         quick: false,
         selected: Part::Empty,
         spinning: true,
+        airflow: false,
         frame: live::Frame::default(),
     };
     let mut draw = |key| software.render(&mesh, key).pixels;
@@ -100,6 +101,7 @@ fn one_tachometer_moves_only_its_own_visible_gpu_fan() {
         selected: view.selected,
         quick: false,
         spinning: true,
+        airflow: false,
         width: 480,
         height: 316,
         frame: Default::default(),
@@ -168,6 +170,7 @@ fn each_temperature_changes_visible_geometry_on_its_inspection_page() {
             selected: part,
             quick: true,
             spinning: false,
+            airflow: false,
             width: 480,
             height: 316,
             frame: Default::default(),
@@ -775,6 +778,7 @@ fn inspecting_the_intake_shows_the_moving_rotor_through_the_filter() {
         selected: v.selected,
         quick: false,
         spinning: true,
+        airflow: false,
         width: 480,
         height: 316,
         frame: Default::default(),

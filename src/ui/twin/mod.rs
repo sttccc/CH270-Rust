@@ -13,7 +13,10 @@ mod tests;
 
 use ch270::model::{FanLayout, FanSlot, Mode, Page, Quality, Settings, Snapshot};
 use mesh::{Detail, Drive, Mesh, V};
-pub(super) use raster::Image;
+pub(super) use raster::{
+    Image,
+    air::{Vent, Volume},
+};
 use std::cell::RefCell;
 use std::time::Instant;
 
@@ -130,6 +133,7 @@ struct RenderKey {
     height: usize,
     quick: bool,
     spinning: bool,
+    airflow: bool,
     frame: live::Frame,
 }
 impl View {
@@ -587,6 +591,9 @@ impl View {
             height,
             quick,
             spinning: self.spinning(),
+            airflow: self.editor.is_some()
+                || matches!(sample, Some(Drive::Cpu | Drive::Header(_)))
+                || (preview_center.is_none() && selected == Part::Gpu && camera.card == 1.),
             frame,
         };
         let mut cache = self.cache.borrow_mut();

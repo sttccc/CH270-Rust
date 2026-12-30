@@ -16,8 +16,8 @@ const APERTURE_RADIUS_RATIO: f32 = 0.475;
 
 #[derive(Default)]
 pub(super) struct FanMap {
-    layout: FanLayout,
-    camera: Camera,
+    pub(super) layout: FanLayout,
+    pub(super) camera: Camera,
 }
 
 impl FanMap {
@@ -154,6 +154,7 @@ impl Image {
 
     /// The isolated preview mounts a single fan at the origin, even for a
     /// side or bottom fan. Use the camera from this exact frame during F4.
+    #[cfg(test)]
     pub(in crate::ui) fn isolated_flow(&self, slot: FanSlot, intake: bool) -> Option<FanFlow> {
         let p = self.flow_camera(slot)?;
         let radius = self.fan_map.layout.diameter(slot) as f32 * APERTURE_RADIUS_RATIO;
@@ -179,7 +180,7 @@ impl Image {
         Some(self.project_flow(&p, center, plane, intake, rim.radius))
     }
 
-    fn project_flow(
+    pub(super) fn project_flow(
         &self,
         p: &Projection,
         center: V,
@@ -237,16 +238,30 @@ impl Image {
         let edge = 0.35 + 0.65 * pulse;
         for y in y0..y1.min(self.height) {
             for x in x0..x1.min(self.width) {
-                let ray = Ray::pixel(&p, x as f32 + 0.5, y as f32 + 0.5);
+                let sample = if self.scene_depth.is_empty() {
+                    0.5
+                } else {
+                    self.depth_sample
+                };
+                let ray = Ray::pixel(&p, x as f32 + sample, y as f32 + sample);
                 let d = rim.distance_squared(&ray);
                 if d > rim.radius * rim.radius {
                     continue;
                 }
                 let i = y * self.width + x;
+                if let Some(&z) = self.scene_depth.get(i)
+                    && z > 0.
+                {
+                    let surface = (z - 1.) * DIST / (1. + p.perspective * (z - 1.));
+                    let t = (rim.center - ray.plane).dot(rim.axis) / ray.toward_eye.dot(rim.axis);
+                    if surface > t + 1.5 {
+                        continue;
+                    }
+                }
                 let inset = rim.radius - d.sqrt();
                 let band = (1.8 - (inset - 1.8).abs()) * p.scale;
-                // Keep blade detail visible through the tint. The continuous
-                // rim also identifies the fan behind a perforated panel.
+                // Keep blade detail visible through the tint. Openings in
+                // a perforated panel expose only the rim visible behind it.
                 let tint = if self.ids[i] == rim.part {
                     fill
                 } else {
@@ -517,12 +532,38 @@ mod tests {
         assert_eq!(v.editor_flow_at(x, y, true), Some(FanSlot::TopLeft));
         v.fan_editor(Some(FanSlot::TopRight));
         for all in [true, false] {
-            assert_eq!(v.editor_flow_at(x, y, all), Some(FanSlot::TopRight));
+            let expected = if all {
+                FanSlot::TopLeft
+            } else {
+                FanSlot::TopRight
+            };
+            assert_eq!(v.editor_flow_at(x, y, all), Some(expected));
             assert_eq!(v.editor_flow_at(x + 19, y, all), None);
         }
         v.layout.positions[FanSlot::TopRight as usize].installed = false;
         assert_eq!(v.editor_flow_at(x, y, false), None);
         assert_eq!(v.editor_flow_at(x, y, true), Some(FanSlot::TopLeft));
+    }
+
+    #[test]
+    fn foreground_blocks_both_pulse_and_hub_clicks() {
+        let mut v = View::default();
+        let slot = FanSlot::SideUpper;
+        v.fan_editor(Some(slot));
+        let frame = Image::mist_fixture(-1.1, 0.18, 236);
+        let (cx, cy) = frame.fan_flow(slot).unwrap().center;
+        let (x, y) = (cx.round() as i32, cy.round() as i32);
+        let mut pixels = vec![0; frame.width * frame.height];
+        frame.highlight_fan(&mut pixels, slot, 1.);
+        assert!(pixels.iter().any(|&p| p != 0));
+        v.cache.get_mut().image = frame;
+        assert_eq!(v.editor_flow_at(x, y, true), Some(slot));
+        pixels.fill(0);
+        let frame = &mut v.cache.get_mut().image;
+        frame.scene_depth.fill(1.8);
+        frame.highlight_fan(&mut pixels, slot, 1.);
+        assert!(pixels.iter().all(|&p| p == 0));
+        assert_eq!(v.editor_flow_at(x, y, true), None);
     }
 
     #[test]

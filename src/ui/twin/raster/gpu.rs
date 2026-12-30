@@ -68,15 +68,27 @@ fn restore_display(image: &mut Image, dirty: Rect, pixel: impl Fn(usize, usize) 
 // Every resolved pixel carries its pick ID and an optional front-plane
 // flag. Long runs of background or one component need one lookup per
 // eight pixels. Use the scalar path at silhouettes and for odd widths.
-fn unpack(src: &[u32], pixels: &mut [u32], ids: &mut [Part], track: bool) -> (u16, bool) {
-    debug_assert_eq!(src.len(), pixels.len());
-    debug_assert_eq!(src.len(), ids.len());
+fn unpack<const CHANNELS: usize>(
+    src: &[u32],
+    pixels: &mut [u32],
+    ids: &mut [Part],
+    depth: &mut [f32],
+    track: bool,
+) -> (u16, bool) {
+    debug_assert_eq!(src.len(), pixels.len() * CHANNELS);
+    debug_assert_eq!(pixels.len(), ids.len());
+    debug_assert_eq!(depth.len(), pixels.len() * (CHANNELS - 1));
     let mut visible = 0;
     let mut changed = false;
-    let (words, tail) = src.as_chunks::<8>();
+    let (words, tail) = src.as_chunks::<CHANNELS>().0.as_chunks::<8>();
     let (colors, rest) = pixels.as_chunks_mut::<8>();
     let (tags, last) = ids.as_chunks_mut::<8>();
-    for ((block, rgb), dst) in words.iter().zip(colors).zip(tags) {
+    let (depths, end) = depth.as_chunks_mut::<8>();
+    for (i, ((samples, rgb), dst)) in words.iter().zip(colors).zip(tags).enumerate() {
+        if CHANNELS == 2 {
+            depths[i] = samples.map(|v| f32::from_bits(v[1]));
+        }
+        let block = samples.map(|v| v[0]);
         *rgb = block.map(|v| v & 0xffffff);
         let first = part(block[0]);
         if block
@@ -97,7 +109,11 @@ fn unpack(src: &[u32], pixels: &mut [u32], ids: &mut [Part], track: bool) -> (u1
             }
         }
     }
-    for ((&word, pixel), id) in tail.iter().zip(rest).zip(last) {
+    for (i, ((sample, pixel), id)) in tail.iter().zip(rest).zip(last).enumerate() {
+        if CHANNELS == 2 {
+            end[i] = f32::from_bits(sample[1]);
+        }
+        let word = sample[0];
         *pixel = word & 0xffffff;
         let p = part(word);
         visible |= 1u16 << p as u8;
@@ -105,6 +121,21 @@ fn unpack(src: &[u32], pixels: &mut [u32], ids: &mut [Part], track: bool) -> (u1
         *id = p;
     }
     (visible, changed)
+}
+
+fn unpack_row(
+    image: &mut Image,
+    range: std::ops::Range<usize>,
+    words: &[u32],
+    track: bool,
+) -> (u16, bool) {
+    let pixels = &mut image.pixels[range.clone()];
+    let ids = &mut image.ids[range.clone()];
+    if image.scene_depth.is_empty() {
+        unpack::<1>(words, pixels, ids, &mut [], track)
+    } else {
+        unpack::<2>(words, pixels, ids, &mut image.scene_depth[range], track)
+    }
 }
 
 fn create<T>(f: impl FnOnce(*mut Option<T>) -> Result<()>) -> Result<T> {
@@ -143,9 +174,61 @@ struct Targets {
     color: ID3D11RenderTargetView,
     depth: ID3D11DepthStencilView,
     inputs: [Option<ID3D11ShaderResourceView>; 2],
+    readback: Readback,
+}
+
+// Switching airflow only changes the two native-size textures. Keep the
+// supersampled scene and depth targets alive across panel transitions.
+struct Readback {
+    airflow: bool,
     output: ID3D11Texture2D,
     resolved: ID3D11RenderTargetView,
     staging: ID3D11Texture2D,
+}
+
+fn texture_desc(width: usize, height: usize) -> D3D11_TEXTURE2D_DESC {
+    D3D11_TEXTURE2D_DESC {
+        Width: width as u32,
+        Height: height as u32,
+        MipLevels: 1,
+        ArraySize: 1,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        ..Default::default()
+    }
+}
+
+impl Readback {
+    fn new(device: &ID3D11Device, width: usize, height: usize, airflow: bool) -> Result<Self> {
+        let single = D3D11_TEXTURE2D_DESC {
+            Format: if airflow {
+                DXGI_FORMAT_R32G32_UINT
+            } else {
+                DXGI_FORMAT_R32_UINT
+            },
+            ..texture_desc(width, height)
+        };
+        let texture = |desc: D3D11_TEXTURE2D_DESC| unsafe {
+            create(|out| device.CreateTexture2D(&desc, None, Some(out)))
+        };
+        let output = texture(D3D11_TEXTURE2D_DESC {
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            ..single
+        })?;
+        let staging = texture(D3D11_TEXTURE2D_DESC {
+            Usage: D3D11_USAGE_STAGING,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            ..single
+        })?;
+        Ok(Self {
+            airflow,
+            resolved: unsafe { create(|o| device.CreateRenderTargetView(&output, None, Some(o)))? },
+            output,
+            staging,
+        })
+    }
 }
 
 // Keep the same sample grid while dragging, coasting and at rest. Cover
@@ -164,8 +247,9 @@ impl Targets {
         width: usize,
         height: usize,
         requested_ss: usize,
+        airflow: bool,
     ) -> Result<Self> {
-        let allocate = |ss| Self::allocate(device, width, height, requested_ss, ss);
+        let allocate = |ss| Self::allocate(device, width, height, requested_ss, ss, airflow);
         match allocate(requested_ss) {
             Err(_) if requested_ss > 1 => allocate(1),
             result => result,
@@ -178,24 +262,9 @@ impl Targets {
         height: usize,
         requested_ss: usize,
         ss: usize,
+        airflow: bool,
     ) -> Result<Self> {
-        let full = D3D11_TEXTURE2D_DESC {
-            Width: (width * ss) as u32,
-            Height: (height * ss) as u32,
-            MipLevels: 1,
-            ArraySize: 1,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            ..Default::default()
-        };
-        let single = D3D11_TEXTURE2D_DESC {
-            Width: width as u32,
-            Height: height as u32,
-            Format: DXGI_FORMAT_R32_UINT,
-            ..full
-        };
+        let full = texture_desc(width * ss, height * ss);
         let texture = |desc: D3D11_TEXTURE2D_DESC| unsafe {
             create(|out| device.CreateTexture2D(&desc, None, Some(out)))
         };
@@ -208,15 +277,6 @@ impl Targets {
             Format: DXGI_FORMAT_R32_TYPELESS,
             BindFlags: (D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE).0 as u32,
             ..full
-        })?;
-        let output = texture(D3D11_TEXTURE2D_DESC {
-            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
-            ..single
-        })?;
-        let staging = texture(D3D11_TEXTURE2D_DESC {
-            Usage: D3D11_USAGE_STAGING,
-            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-            ..single
         })?;
         let write_depth = D3D11_DEPTH_STENCIL_VIEW_DESC {
             Format: DXGI_FORMAT_D32_FLOAT,
@@ -248,9 +308,7 @@ impl Targets {
                         device.CreateShaderResourceView(&z, Some(&read_depth), Some(o))
                     })?),
                 ],
-                resolved: create(|o| device.CreateRenderTargetView(&output, None, Some(o)))?,
-                output,
-                staging,
+                readback: Readback::new(device, width, height, airflow)?,
             })
         }
     }
@@ -612,6 +670,7 @@ impl Renderer {
                 height,
                 quick,
                 spinning: false,
+                airflow: false,
                 frame,
             },
             None,
@@ -646,17 +705,31 @@ impl Renderer {
             .is_none_or(|t| t.size != (width, height) || t.requested_ss != requested_ss);
         if resized {
             self.targets = None;
-            self.targets = Some(Targets::new(&self.device, width, height, requested_ss)?);
+            self.targets = Some(Targets::new(
+                &self.device,
+                width,
+                height,
+                requested_ss,
+                key.airflow,
+            )?);
+        }
+        let mut refresh = resized;
+        if let Some(t) = &mut self.targets
+            && t.readback.airflow != key.airflow
+        {
+            t.readback = Readback::new(&self.device, width, height, key.airflow)?;
+            refresh = true;
         }
         let t = self
             .targets
             .as_ref()
             .ok_or_else(|| Error::from_hresult(E_FAIL))?;
         let ss = t.ss;
+        let readback = &t.readback;
         let (w, h) = (width * ss, height * ss);
         let proj = Projection::new(cam, w, h);
         let full = Rect::full(width, height);
-        let dirty = if !resized && (image.width, image.height) == (width, height) {
+        let dirty = if !refresh && (image.width, image.height) == (width, height) {
             Sweep::changed(&self.scene.sweeps, last, key, &proj, ss)
         } else {
             full
@@ -781,7 +854,7 @@ impl Renderer {
 
             ctx.RSSetViewports(Some(&[viewport(width, height)]));
             ctx.RSSetScissorRects(Some(&[rect(dirty, 1)]));
-            ctx.OMSetRenderTargets(Some(&[Some(t.resolved.clone())]), None);
+            ctx.OMSetRenderTargets(Some(&[Some(readback.resolved.clone())]), None);
             ctx.IASetInputLayout(None);
             ctx.VSSetShader(&self.screen, None);
             ctx.PSSetShaderResources(0, Some(&t.inputs));
@@ -798,45 +871,50 @@ impl Renderer {
                 back: 1,
             };
             ctx.CopySubresourceRegion(
-                &t.staging,
+                &readback.staging,
                 0,
                 area.left,
                 area.top,
                 0,
-                &t.output,
+                &readback.output,
                 0,
                 Some(&area),
             );
 
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            ctx.Map(&t.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            ctx.Map(&readback.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
             // RowPitch may include padding between rows. Use only the valid
             // texels of each row, never the padding at the end of a texture.
             let stride = mapped.RowPitch as usize;
+            let channels = if readback.airflow { 2 } else { 1 };
+            let row_words = width * channels;
             if mapped.pData.is_null()
-                || stride < width * 4
+                || stride < row_words * size_of::<u32>()
                 || !mapped.pData.cast::<u32>().is_aligned()
                 || !stride.is_multiple_of(4)
             {
-                ctx.Unmap(&t.staging, 0);
+                ctx.Unmap(&readback.staging, 0);
                 return Err(Error::from_hresult(E_FAIL));
             }
             // A staging texture retains the last complete frame outside the
-            // copied rectangle. Never assume RowPitch is exactly width * 4.
+            // copied rectangle. Each texel starts with the packed ID and RGB.
             // Decode from a contiguous row at a time, respecting RowPitch.
             // A spinning fan normally has no overlap with the LED strip.
             let mut rebuild = dirty == full;
             let row = |y: usize| {
-                std::slice::from_raw_parts(mapped.pData.byte_add(y * stride).cast::<u32>(), width)
+                std::slice::from_raw_parts(
+                    mapped.pData.byte_add(y * stride).cast::<u32>(),
+                    row_words,
+                )
             };
             if !rebuild {
                 for y in dirty.y0..dirty.y1 {
                     let i = y * width;
                     let range = i + dirty.x0..i + dirty.x1;
-                    let (mask, changed) = unpack(
-                        &row(y)[dirty.x0..dirty.x1],
-                        &mut image.pixels[range.clone()],
-                        &mut image.ids[range],
+                    let (mask, changed) = unpack_row(
+                        image,
+                        range,
+                        &row(y)[dirty.x0 * channels..dirty.x1 * channels],
                         true,
                     );
                     image.visible |= mask;
@@ -848,14 +926,14 @@ impl Renderer {
             }
             if rebuild {
                 let mut out = prepare(std::mem::take(image), key, self.scene.fan_layout);
+                out.depth_sample = 0.5 / ss as f32;
                 let shift = proj.offset(Part::Display);
                 let plane = 111.8 + shift.2;
                 let denom = proj.eye.2 * DIST - proj.perspective * plane;
                 for y in 0..height {
                     let r = y * width..(y + 1) * width;
                     let words = row(y);
-                    let (mask, _) =
-                        unpack(words, &mut out.pixels[r.clone()], &mut out.ids[r], false);
+                    let (mask, _) = unpack_row(&mut out, r, words, false);
                     out.visible |= mask;
                     if mask & DISPLAY_BIT == 0 {
                         continue;
@@ -865,9 +943,9 @@ impl Renderer {
                         &proj,
                         ss,
                         key.quick,
-                        |x, y| part(row(y)[x]),
+                        |x, y| part(row(y)[x * channels]),
                         |x, px, py| {
-                            if words[x] & (16 << 24) == 0 || denom.abs() <= 0.0001 {
+                            if words[x * channels] & (16 << 24) == 0 || denom.abs() <= 0.0001 {
                                 return f32::NAN;
                             }
                             let u = (px - proj.width) / proj.scale;
@@ -878,10 +956,10 @@ impl Renderer {
                 }
                 *image = annotate(out, &proj, ss);
             } else {
-                restore_display(image, dirty, |x, y| row(y)[x]);
+                restore_display(image, dirty, |x, y| row(y)[x * channels]);
                 image.locate_labels(&proj, ss);
             }
-            ctx.Unmap(&t.staging, 0);
+            ctx.Unmap(&readback.staging, 0);
             self.device.GetDeviceRemovedReason()?;
             Ok(())
         }
@@ -960,22 +1038,135 @@ mod tests {
                     let expected: Vec<Part> = words.iter().map(|&v| part(v)).collect();
                     let mask = expected.iter().fold(0, |m, p| m | 1u16 << (*p as u8));
                     assert_eq!(
-                        unpack(&words, &mut colors, &mut ids, true),
+                        unpack::<1>(&words, &mut colors, &mut ids, &mut [], true),
                         (mask, expected.contains(&Part::Display))
                     );
                     assert_eq!(ids, expected);
                     assert!(colors.iter().zip(&words).all(|(&a, &b)| a == b & 0xffffff));
-                    assert_eq!(unpack(&words, &mut colors, &mut ids, true), (mask, false));
+                    assert_eq!(
+                        unpack::<1>(&words, &mut colors, &mut ids, &mut [], true),
+                        (mask, false)
+                    );
                     let x = width / 2;
                     ids[x] = if ids[x] == Part::Display {
                         Part::Case
                     } else {
                         Part::Display
                     };
-                    assert_eq!(unpack(&words, &mut colors, &mut ids, true), (mask, true));
+                    assert_eq!(
+                        unpack::<1>(&words, &mut colors, &mut ids, &mut [], true),
+                        (mask, true)
+                    );
                 }
             }
         }
+    }
+
+    #[test]
+    fn airflow_unpack_preserves_depth_ids_and_partial_row_boundaries() {
+        // Exercise both the eight-pixel path and a tail with the LED flag.
+        let mut image = Image {
+            pixels: vec![0; 13],
+            ids: vec![Part::Empty; 13],
+            scene_depth: vec![-1.; 13],
+            ..Default::default()
+        };
+        let mut words = Vec::new();
+        for i in 0..11 {
+            let id = if i == 10 { 11 | 16 } else { i };
+            words.extend([(id << 24) | i, (i as f32 / 8.).to_bits()]);
+        }
+        let (mask, changed) = unpack_row(&mut image, 1..12, &words, true);
+        assert!(changed && mask & DISPLAY_BIT != 0);
+        assert!(!unpack_row(&mut image, 1..12, &words, true).1);
+        for i in 0..11 {
+            assert_eq!(image.pixels[1 + i], i as u32);
+            assert_eq!(
+                image.ids[1 + i],
+                if i == 10 { Part::Display } else { PARTS[i] }
+            );
+            assert_eq!(image.scene_depth[1 + i], i as f32 / 8.);
+        }
+        assert_eq!(image.scene_depth[0], -1.);
+        assert_eq!(image.scene_depth[12], -1.);
+    }
+
+    #[test]
+    #[ignore = "requires a D3D11 adapter, no sensors or HID"]
+    fn airflow_readback_matches_packed_frame_and_updates_depth() -> Result<()> {
+        let mesh = ch270::chassis::case();
+        let adapter = Device::new()?;
+        let mut renderer = Renderer::new(&adapter, &mesh)?;
+        let digits = Some([44, 36, 2, 1105]);
+        for quality in [Quality::Eco, Quality::Balanced] {
+            let packed = RenderKey {
+                camera: Camera::default(),
+                selected: Part::Empty,
+                width: 697,
+                height: 459,
+                quick: false,
+                spinning: true,
+                airflow: false,
+                quality,
+                frame: Default::default(),
+            };
+            let mut image = Image::default();
+            renderer.draw(packed, None, &mut image)?;
+            image.update(digits, true);
+            assert!(image.scene_depth.is_empty());
+            let rgb = image.pixels.clone();
+            let ids = image.ids.clone();
+            let scene = renderer.targets.as_ref().unwrap().depth.clone();
+            let fog = RenderKey {
+                airflow: true,
+                ..packed
+            };
+            renderer.draw(fog, Some(packed), &mut image)?;
+            image.update(digits, true);
+            let target = renderer.targets.as_ref().unwrap();
+            assert_eq!(scene, target.depth);
+            assert!(image.pixels == rgb && image.ids == ids);
+            assert_eq!(image.depth_sample, 0.5 / target.ss as f32);
+            assert_eq!(image.scene_depth.len(), fog.width * fog.height);
+            assert_eq!(image.scene_depth[0], 0.);
+
+            // Match the software rasterizer's supersampling grid for comparison.
+            let cpu = super::super::Software::default().render(
+                &mesh,
+                RenderKey {
+                    spinning: target.ss == 1,
+                    ..fog
+                },
+            );
+            let mut count = 0;
+            let mut close = 0;
+            for (&z, &reference) in image.scene_depth.iter().zip(&cpu.scene_depth) {
+                if reference > 0. {
+                    count += 1;
+                    close += usize::from((z - reference).abs() < 0.001);
+                }
+            }
+            assert!(
+                count > 1000 && close * 100 > count * 98,
+                "{close}/{count} depth samples"
+            );
+
+            // Partial blade readback must update depth as well as color.
+            let mut moved = fog;
+            moved.frame.phases.fill(0.42);
+            renderer.draw(moved, Some(fog), &mut image)?;
+            let mut full = Image::default();
+            renderer.draw(moved, None, &mut full)?;
+            image.update(digits, true);
+            full.update(digits, true);
+            assert!(image.scene_depth == full.scene_depth);
+            assert!(image.pixels == full.pixels && image.ids == full.ids);
+            renderer.draw(packed, Some(moved), &mut image)?;
+            image.update(digits, true);
+            assert!(image.scene_depth.is_empty());
+            assert!(image.pixels == rgb && image.ids == ids);
+        }
+        Ok(())
     }
 
     #[test]
@@ -1028,20 +1219,38 @@ mod tests {
             let cache = view.cache.borrow();
             assert!(cache.mesh.is_none());
             let gpu = cache.renderer.as_ref().unwrap();
+            let targets = gpu.targets.as_ref().unwrap();
+            assert_eq!(
+                targets.readback.airflow,
+                !cache.image.scene_depth.is_empty()
+            );
             (
-                gpu.targets.as_ref().unwrap().staging.clone(),
+                (targets.color.clone(), targets.depth.clone()),
                 gpu.scene.vertices.clone(),
+                targets.readback.staging.clone(),
+                targets.readback.airflow,
             )
         };
-        let (target, original) = draw(&view);
+        let (target, original, mut staging, mut airflow) = draw(&view);
+        assert!(!airflow);
         let before = view.cache.borrow().image.pixels.clone();
         for part in [Part::Cpu, Part::Gpu, Part::Board, Part::Bottom, Part::Psu] {
             view.inspect(part, 0, 0);
-            let (current, buffer) = draw(&view);
+            let (current, buffer, next, uses_depth) = draw(&view);
+            // The native readback must change format exactly when the card
+            // needs depth. Retain both supersampled targets across all views.
+            assert_eq!(uses_depth, part == Part::Gpu);
+            assert_eq!(staging == next, airflow == uses_depth);
+            staging = next;
+            airflow = uses_depth;
             assert_eq!(target, current);
             assert_ne!(buffer, original);
             view.zoom(120, 400, 200);
-            assert_eq!(draw(&view).1, buffer);
+            let (zoomed, vertices, readback, mode) = draw(&view);
+            assert_eq!(zoomed, target);
+            assert_eq!(vertices, buffer);
+            assert_eq!(readback, staging);
+            assert_eq!(mode, airflow);
             let cache = view.cache.borrow();
             match part {
                 Part::Cpu => assert!(cache.image.cpu_pins.iter().all(Option::is_some)),
@@ -1051,7 +1260,10 @@ mod tests {
             }
         }
         view.reset();
-        assert_eq!(draw(&view).0, target);
+        let (home, _, readback, mode) = draw(&view);
+        assert_eq!(home, target);
+        assert_eq!(readback, staging);
+        assert!(!mode);
         let cache = view.cache.borrow();
         assert_eq!(cache.image.pixels, before);
         assert!(!cache.image.spots.is_empty());
@@ -1154,6 +1366,7 @@ mod tests {
                     height,
                     quick: false,
                     spinning: true,
+                    airflow: false,
                     frame: Default::default(),
                 };
                 let mut image = Image::default();

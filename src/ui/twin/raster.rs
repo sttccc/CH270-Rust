@@ -1,6 +1,7 @@
 //! Software triangle rasterizer. A depth buffer resolves opaque geometry and
 //! an ID buffer supports mouse picking. The panes are composited afterwards.
 //! Rotor motion and thermal tint share the same state as the GPU path.
+pub(in crate::ui) mod air;
 mod fan_pick;
 pub(super) mod gpu;
 mod lighting;
@@ -20,6 +21,9 @@ pub(in crate::ui) struct Image {
     pub height: usize,
     pub pixels: Vec<u32>,
     ids: Vec<Part>,
+    // Resolved at the same subpixel as the visible ID, only for mist views.
+    pub(in crate::ui) scene_depth: Vec<f32>,
+    depth_sample: f32,
     fan_map: fan_pick::FanMap,
     // Conservative mask, cleared on the next full render.
     visible: u16,
@@ -990,6 +994,7 @@ fn render(
             height,
             quick,
             spinning: false,
+            airflow: false,
             frame,
         },
     )
@@ -1005,13 +1010,17 @@ fn finish(
     sample: impl Fn(usize, usize) -> (u32, Part, f32),
 ) -> Image {
     let mut out = prepare(reuse, key, layout);
+    out.depth_sample = 0.5 / ss as f32;
     for y in 0..key.height {
         let mut display = false;
         for x in 0..key.width {
-            let (c, part, _) = sample(x, y);
+            let (c, part, depth) = sample(x, y);
             let index = y * key.width + x;
             out.pixels[index] = c;
             out.ids[index] = part;
+            if key.airflow {
+                out.scene_depth[index] = depth;
+            }
             out.visible |= 1u16 << (part as u8);
             display |= part == Part::Display;
         }
@@ -1039,6 +1048,11 @@ fn prepare(mut reuse: Image, key: super::RenderKey, layout: ch270::model::FanLay
     // Dimensions are unchanged for almost every frame of a camera move.
     reuse.pixels.resize(width * height, 0);
     reuse.ids.resize(width * height, Part::Empty);
+    if key.airflow {
+        reuse.scene_depth.resize(width * height, 0.);
+    } else {
+        reuse.scene_depth = Vec::new();
+    }
     reuse.spots.clear();
     reuse.base_edge.clear();
     Image {
@@ -1049,6 +1063,7 @@ fn prepare(mut reuse: Image, key: super::RenderKey, layout: ch270::model::FanLay
         height,
         pixels: reuse.pixels,
         ids: reuse.ids,
+        scene_depth: reuse.scene_depth,
         spots: reuse.spots,
         base_edge: reuse.base_edge,
         ..Default::default()

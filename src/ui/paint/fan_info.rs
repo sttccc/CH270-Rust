@@ -102,7 +102,7 @@ fn shared(settings: &Settings, drive: Drive) -> bool {
     }
 }
 
-fn reading(settings: &Settings, snap: &Snapshot, drive: Drive) -> Option<u16> {
+pub(super) fn reading(settings: &Settings, snap: &Snapshot, drive: Drive) -> Option<u16> {
     match drive {
         Drive::Gpu(i) => snap.gpu.and(snap.gpu_detail.rpm[i]),
         Drive::Psu => None,

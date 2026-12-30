@@ -14,8 +14,8 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 ### v0.5.12 更新
 
-- **点风扇看风向。** 在[机箱 → 风扇布局](#风扇布局)里点模型或列表即可选中同一把风扇。薄雾只在扇口附近流动。切换正反叶或翻转安装后，薄雾和进排风标记同步变向。
-- **对照整机。** 打开「全部风向」，旋转或缩放机箱，查看每把风扇的安装方向。按 `F4` 仍可查看单扇详情。
+- **点风扇看风向。** 在[机箱 → 风扇布局](#风扇布局)中点模型或列表，默认只在选中的机箱风扇附近显示薄雾。切换正反叶或翻转安装后，薄雾和进排风标记同步变向。
+- **对照整机。** 打开「全部风向」，可同时查看机箱风扇、显卡三把风扇的正面进风，以及 CPU 风冷塔下方的冷风入口和上方的热风出口。旋转模型时，前景硬件会挡住后方的薄雾。
 - **就地绑定转速。** 选中风扇后点击「转速接口」即可换绑或解除绑定。多个位置使用同一接口时可查看共用者。
 
 ### v0.5.11 更新
@@ -109,7 +109,7 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 ![单扇的安装位置、气流方向、转速接口和配置入口](docs/images/CH270-fan-detail.png)
 
 - **机箱风扇** 显示安装位置、尺寸、正反叶、安装朝向和进排风。用「绑定接口」选择转速来源，用「风扇配置」打开当前位置的布局设置。共用一个接口的位置显示同一转速。还不确定接线时可先留作未绑定。
-- **CPU 风扇** 显示处理器温度、功耗和占用率。风扇接口与数显底座的 CPU 转速栏共用。单纯查看不会切换底座显示模式。
+- **CPU 风扇** 显示处理器温度、功耗和占用率。单扇视图只展示冷风入口，风冷塔和热风出口可在「全部风向」中查看。风扇接口与数显底座的 CPU 转速栏共用。单纯查看不会切换底座显示模式。
 - **电源风扇** 只作转动示意。硬件自带风扇的尺寸来自参考模型。所有绑定只用于读取和显示，不调节实际转速。
 
 ### CPU 开盖与主板温度
@@ -129,7 +129,7 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 ![整卡风扇面、三路独立转速和功耗，示例中 NVML 上报三路停转](docs/images/CH270-card.png)
 
-显卡风扇只显示各自的转速。点击扇体、转速标注或侧栏读数都会留在整卡视图。选 **拆开查看 PCB** 可移开散热器，查看电路板。拖动旋转，滚轮缩放。选 **查看整卡** 或按 `Esc` 会恢复拆开前的整卡视角。再按 `Esc` 返回机箱。
+整卡正面的三把风扇各自标注转速，扇口的青绿色薄雾表示进风。转到背面或选 **拆开查看 PCB** 后，进风提示隐藏。点击扇体、转速标注或侧栏读数都会留在整卡视图。拖动旋转，滚轮缩放。选 **查看整卡** 或按 `Esc` 会恢复拆开前的整卡视角。再按 `Esc` 返回机箱。
 
 - `0 RPM` 表示该通道报告停转，横线表示没有读数。不同采集来源提供的通道数可能不同。NVIDIA 用户可在 **设置 → 硬件来源** 将 GPU 设为 **NVML**，其他硬件组可以继续使用原来的来源。
 
@@ -169,9 +169,15 @@ PawnIO 在查看硬盘详情、硬盘测点或「硬件名称管理 → 硬盘�
 
 打开 **机箱 → 风扇布局**。点左侧模型里的机箱风扇，右侧列表会选中对应位置。也可以点右侧列表，让模型转到便于观察该位置的角度。左键拖动旋转，右键拖动平移，滚轮缩放。关闭风扇动画仍可查看定位提示，关闭 Windows 动画效果时所选风扇持续高亮。
 
-默认只显示所选风扇的气流。看扇口颜色即可辨认方向，**青绿色表示进风，浅橙色表示排风**。打开 **全部风向** 可在整机上对照所有已装机箱风扇。点击扇叶或轴心选中对应位置。空位不产生薄雾，离开布局页后自动关闭全部风向。
+默认只在选中的机箱风扇附近显示风向。点另一把风扇的扇叶或轴心即可切换。空位没有薄雾。打开 **全部风向** 可在整机上对照机箱、显卡和 CPU 散热器的风向，退出布局后自动关闭。
 
-按 `F4` 可单独查看一把机箱风扇，翻面或旋转观察扇口薄雾。绑定转速接口后，薄雾的流动速度跟随有效转速。未绑定时用固定速度演示安装方向，叶片仍按实际读数转动。实测 0 RPM、已绑定接口无读数、关闭「风扇动画」或关闭 Windows 动画时，薄雾静止。颜色只区分进风和排风。此效果仅示意风扇的安装方向，不推算机内风道、空气温度或风量。
+- **机箱风扇**　青绿色薄雾表示进风，浅橙色表示排风。风向由扇叶和安装朝向决定。
+- **显卡**　正面的三把风扇分别显示青绿色进风提示。转到背面或拆开查看 PCB 时会隐藏提示。
+- **CPU 风冷塔**　下方扇口的青绿色表示冷风吸入，上方鳍片出口的浅橙色表示热风排出。
+
+薄雾只出现在扇口和鳍片出口附近。程序根据每个像素的场景深度裁掉被硬件挡住的部分。颜色仅提示方向和冷热侧，无法据此判断机内实际风道、空气温度或风量。
+
+每把风扇的薄雾随对应的有效转速移动。CPU、显卡各通道和已绑定的机箱风扇在 `0 RPM` 或无读数时只保留静态提示，叶片停止转动。未绑定的机箱风扇仅用固定速度演示薄雾，叶片保持静止。隐藏或最小化窗口、关闭「风扇动画」或关闭 Windows 动画都会暂停薄雾。
 
 选中一行后，点 **添加风扇** 或 **移除风扇** 调整布局。顶部有两个 120 mm 位置，底部有一个 120 mm 位置。侧面可选 [3 × 120 mm](docs/images/CH270-side-120.png) 或 [2 × 140 mm](docs/images/CH270-side-140.png)。切换规格只改变可用位置和尺寸，空位由你决定是否安装。
 
@@ -186,7 +192,7 @@ PawnIO 在查看硬盘详情、硬盘测点或「硬件名称管理 → 硬盘�
 
 默认顶部两把正叶正装排风，侧面上、下两把反叶正装进风，底部一把正叶反装进风。侧面中间位初始为空。切换到 140 mm 后中间位停用，切回 120 mm 恢复之前的选择。移除风扇时保留该位置的设置和接口绑定，模型停止显示对应的风扇与读数。机箱已去除固定风扇的横条，底部防尘网独立保留。
 
-点击 **转速接口** 即可选择或解除绑定，多把风扇共用同一接口时会提示「共用读数」。缺少采样会保留绑定并显示「暂无读数」，实际采到零转速时显示 `0 RPM`。也可以在 **动态监测** 中统一设置。正常运行时布局自动保存，只读预览的改动只在本次有效。界面显示所选安装方式对应的风向，不模拟风量或调整真实风扇。压缩包中的 GLB 展示默认布局。
+点击 **转速接口** 即可选择或解除绑定，多把风扇共用同一接口时会提示「共用读数」。缺少采样会保留绑定并显示「暂无读数」，实际采到零转速时显示 `0 RPM`。也可以在 **动态监测** 中统一设置。正常运行时布局自动保存，只读预览的改动只在本次有效。修改模型不会调整实体风扇。压缩包中的 GLB 展示默认布局。
 
 ## 动态监测
 
@@ -296,7 +302,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 | [v0.5.9 · 正式版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.9) | 合入 v0.5.7 的硬件命名和 v0.5.8 的三档画质，随视角细化机箱和硬件。显卡先看风扇面与整卡功耗，可再拆开查看 PCB。点击单扇查看转速、安装和接口。 |
 | v0.5.10 · 本地版本 | 整机风扇定位、同级设置标签、硬件详情与来源及测点互相直达。可在单扇详情中直接选择其他风扇。 |
 | v0.5.11 · 本地版本 | 预览按程序路径复用，关闭预览释放连接，分组显示采集异常和最近成功时间，复用未变化的数显图像。 |
-| v0.5.12 · 本地版本 | 在整机上查看风向，点击模型选择风扇，在布局页绑定转速接口并识别共用读数。 |
+| v0.5.12 · 本地版本 | 在整机上对照机箱、显卡和 CPU 风冷塔的风向。点击模型选风扇，在布局页绑定转速接口并识别共用读数。 |
 
 后续先完善 v0.5.x 的硬件兼容性和交互，再规划 v0.6.0。
 
@@ -426,7 +432,13 @@ CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGI
 
 ### Changes in v0.5.12
 
-Select a case fan in the model or the list under **机箱 → 风扇布局**. A light mist appears only near each fan opening. Teal indicates intake and light orange indicates exhaust. It illustrates fan orientation without predicting airflow through the case. The same effect appears in the individual case fan view. Valid RPM changes the visual speed. Unbound fans illustrate direction at a fixed speed. A stopped or offline bound fan shows a stationary pattern, as does disabling animations. Enable **全部风向** to compare all installed case fans. Drag to orbit, right-drag to pan, and scroll to zoom. Leaving the layout clears the overlay. Use **转速接口** to bind or clear an RPM source. Shared readings are marked. Direction comes from the chosen blades and mounting orientation. The app does not measure airflow or control fan speeds.
+Select a case fan in the model or the list under **机箱 → 风扇布局**. By default, only that fan shows mist. Teal indicates intake and light orange indicates exhaust. Changing the blade type or flipping the mount reverses the indicated direction. Drag to orbit, right-drag to pan, and scroll to zoom. Use **转速接口** to assign or clear an RPM source. Shared readings are marked.
+
+Enable **全部风向** to see all installed case fans, the three front intakes on the graphics card and both sides of the CPU tower cooler. Teal marks the cool intake below the tower. Light orange marks the warm outlet above the fins. Leaving the layout turns this option off. The full-card view also shows the intakes. They disappear on the back of the card and in the PCB view. Press `F4` in the layout to inspect one fan. Choose the CPU fan under **选择风扇** to see its intake alone, without the tower.
+
+Mist stays near fan openings and the fin outlet. Per-pixel scene depth hides mist behind hardware. The colors indicate direction and the cool or warm side only. They do not predict airflow paths, air temperature or flow rate inside the case.
+
+Mist speed follows the measured RPM of each fan. At zero or with no reading, the CPU fan, each affected GPU fan and any assigned case fan show a static direction cue with stationary blades. Unassigned case fans use a fixed mist speed with stationary blades. Hiding or minimizing the window, disabling fan animation or turning off Windows animations pauses the effect. The app does not control physical fan speeds.
 
 ### Changes in v0.5.11
 
