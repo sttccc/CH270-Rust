@@ -92,6 +92,46 @@ impl Drop for Menu {
     }
 }
 
+pub(super) fn choose_rotor(hwnd: HWND) -> Option<ch270::chassis::Drive> {
+    use ch270::chassis::Drive;
+    let menu = Menu::new();
+    let drives = with_app(|a| {
+        let drives: Vec<_> = a.view.installed_fans().collect();
+        for (index, &drive) in drives.iter().enumerate() {
+            let (label, key) = match drive {
+                Drive::Cpu => ("CPU 散热风扇", Some(NameKey::CpuFan)),
+                Drive::Psu => ("电源风扇", None),
+                Drive::Header(_) => {
+                    let slot = drive.slot().expect("installed fan has a slot");
+                    (slot.name(), Some(NameKey::Fan(slot)))
+                }
+                Drive::Gpu(_) => continue,
+            };
+            let text = key
+                .as_ref()
+                .and_then(|k| a.settings.names.get(k))
+                .filter(|&n| n != label)
+                .map_or_else(|| label.to_owned(), |n| format!("{label}  ·  {n}"));
+            menu.add(index + 1, &text, a.view.active_fan == Some(drive));
+        }
+        drives
+    });
+    // TrackPopupMenu pumps messages. No application borrow may span it.
+    let dpi = scale(hwnd);
+    let (x, y) = paint::FAN_MENU_ORIGIN;
+    let mut pt = POINT {
+        x: px(dpi, x),
+        y: px(dpi, y),
+    };
+    unsafe {
+        if ClientToScreen(hwnd, &mut pt) == 0 {
+            return None;
+        }
+    }
+    let index = menu.pick(hwnd, pt.x, pt.y)?.checked_sub(1)?;
+    drives.get(index).copied()
+}
+
 pub(super) fn choose(hwnd: HWND, id: usize, options: &[(String, bool)]) -> Option<usize> {
     let menu = Menu::new();
     for (i, (label, checked)) in options.iter().enumerate() {

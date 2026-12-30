@@ -272,6 +272,126 @@ fn inspecting_a_card_opens_the_fans_before_the_pcb_and_restores_both_cameras() {
 }
 
 #[test]
+fn closing_pcb_skips_reassembly_but_escape_still_restores_the_custom_card() {
+    let mut v = View::default();
+    v.align(Angle::Left);
+    let case = v.camera;
+    v.inspect(Part::Gpu, 0, 0);
+    v.zoom(120, 340, 290);
+    let card = v.camera;
+    v.toggle_gpu();
+    assert!(v.dismiss());
+    assert_eq!(v.camera, card);
+    v.toggle_gpu();
+    v.close_inspector();
+    assert_eq!((v.camera, v.selected), (case, Part::Empty));
+    assert!(v.gpu_overview.is_none() && v.overview.is_none());
+    assert!(!v.dismiss());
+}
+
+#[test]
+fn sheet_hardware_targets_match_visible_surfaces_at_both_scales() {
+    let mut v = View::default();
+    v.align(Angle::Top);
+    let original = v.camera;
+    v.inspect(Part::Gpu, 0, 0);
+    v.toggle_gpu();
+    let pcb = v.camera;
+    for (w, h) in [(480, 316), (1200, 790)] {
+        v.panel(true, 236);
+        v.draw(w, h, Some(236), None, |_| {});
+        assert_eq!(v.overlay_target(10, 12, None), None);
+        let mut gpu = false;
+        let mut cpu = false;
+        let mut display = false;
+        let mut fan = false;
+        for y in (0..HEIGHT).step_by(4) {
+            for x in (0..472).step_by(4) {
+                match v.overlay_target(x, y, None) {
+                    Some(Target::Part(Part::Gpu)) => gpu = true,
+                    Some(Target::Part(Part::Cpu)) => cpu = true,
+                    Some(Target::Part(Part::Display)) => display = true,
+                    Some(Target::Fan(Drive::Gpu(_))) => panic!("GPU fan must stay on the card"),
+                    Some(Target::Fan(_)) => fan = true,
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            cpu && gpu && display && fan,
+            "{w}: {cpu} {gpu} {display} {fan}"
+        );
+        v.panel(false, 236);
+        v.focus_target(Target::Part(Part::Gpu));
+        assert_eq!(v.camera, pcb);
+    }
+    v.panel(true, 236);
+    v.fan_editor(Some(FanSlot::TopLeft));
+    assert_eq!(v.overlay_target(236, 330, None), None);
+    v.fan_editor(None);
+    v.panel(false, 236);
+    v.focus_target(Target::Part(Part::Cpu));
+    assert_eq!(v.selected, Part::Cpu);
+    v.close_inspector();
+    assert_eq!(v.camera, original);
+}
+
+#[test]
+fn menu_links_follow_the_visible_labels_and_never_pick_through_details() {
+    let mut v = View::default();
+    let menu = Some(crate::ui::VIEW_MENU.bottom);
+    v.draw(480, 316, None, None, |_| {});
+    assert_eq!(
+        v.overlay_target(820, 365 - TOP, menu),
+        Some(Target::Part(Part::Gpu))
+    );
+    assert_eq!(
+        v.overlay_target(820, 541 - TOP, menu),
+        Some(Target::Fan(Drive::Cpu))
+    );
+    v.align(Angle::Top);
+    v.draw(480, 316, None, None, |_| {});
+    assert_eq!(
+        v.overlay_target(94, 470 - TOP, menu),
+        Some(Target::Fan(Drive::Header(FanSlot::TopLeft as usize)))
+    );
+    v.inspect(Part::Gpu, 0, 0);
+    assert_eq!(v.overlay_target(94, 470 - TOP, menu), None);
+}
+
+#[test]
+fn direct_fan_selection_and_cycle_use_the_same_installed_positions() {
+    let mut v = View::default();
+    let original = v.camera;
+    let mut settings = Settings::default();
+    settings.dynamics.fans.positions[FanSlot::TopLeft as usize].installed = false;
+    v.synchronize(&settings, &fixture(), true);
+    let options: Vec<_> = v.installed_fans().collect();
+    v.fan_editor(Some(FanSlot::TopLeft));
+    assert_eq!(v.editor_target(), None);
+    v.fan_editor(Some(FanSlot::TopRight));
+    assert_eq!(
+        v.editor_target(),
+        Some(Target::Fan(Drive::Header(FanSlot::TopRight as usize)))
+    );
+    v.fan_editor(None);
+    assert!(!options.contains(&Drive::Header(FanSlot::TopLeft as usize)));
+    assert!(options.iter().all(|d| !matches!(d, Drive::Gpu(_))));
+    v.focus_target(Target::Fan(Drive::Cpu));
+    for (i, &d) in options.iter().enumerate() {
+        v.focus_target(Target::Fan(d));
+        assert_eq!(v.active_fan, Some(d));
+        v.cycle_fan(1);
+        assert_eq!(v.active_fan, Some(options[(i + 1) % options.len()]));
+    }
+    v.close_inspector();
+    assert_eq!(
+        (v.camera, v.selected, v.active_fan),
+        (original, Part::Empty, None)
+    );
+}
+
+#[test]
 fn gpu_rotors_stay_on_the_card_and_can_be_dragged() {
     let mut view = View::default();
     view.align(Angle::Left);
@@ -375,7 +495,7 @@ fn case_fan_hint_stops_repainting_and_layout_reconciles_the_selection() {
     v.flip_fan();
     assert!(v.fan_pose().3 < 0.);
     v.panel(true, 265);
-    v.fan_editor(Some((FanSlot::SideMiddle, FanView::Inside)));
+    v.fan_editor(Some(FanSlot::SideMiddle));
     v.fan_editor(None);
     v.panel(false, 265);
     assert_eq!(
@@ -790,7 +910,7 @@ fn close_up_ignores_non_visible_rotors_and_does_not_reuse_deleted_geometry() {
     };
     let slot = FanSlot::SideUpper;
     v.enable_motion(true);
-    v.fan_editor(Some((slot, FanView::Outside)));
+    v.inspect_fan(Drive::Header(slot as usize));
     v.synchronize(&settings, &snap, true);
     assert!(!v.spinning());
     v.draw(480, 316, Some(236), None, |_| {});
@@ -816,7 +936,7 @@ fn close_up_ignores_non_visible_rotors_and_does_not_reuse_deleted_geometry() {
 }
 
 #[test]
-fn fan_editor_shows_four_distinct_combinations_and_returns_to_the_case() {
+fn fan_detail_shows_four_distinct_combinations_and_returns_to_the_case() {
     let mut v = View::default();
     let mut s = Settings::default();
     let slot = FanSlot::SideUpper;
@@ -831,7 +951,7 @@ fn fan_editor_shows_four_distinct_combinations_and_returns_to_the_case() {
         spec.reverse_blade = reverse;
         spec.flipped = flipped;
         assert_eq!(spec.intake(), intake);
-        v.fan_editor(Some((slot, FanView::Inside)));
+        v.focus_target(Target::Fan(Drive::Header(slot as usize)));
         v.synchronize(&s, &Snapshot::default(), true);
         v.draw(384, 253, Some(236), None, |img| {
             for old in &variants {
@@ -853,11 +973,116 @@ fn fan_editor_shows_four_distinct_combinations_and_returns_to_the_case() {
             .vertices[0];
         assert_eq!(axis.dot(edge) < 0., reverse);
     }
-    v.fan_editor(None);
+    v.dismiss_fan();
     v.draw(384, 253, None, None, |img| {
         assert!(img.anchors[0].is_some())
     });
     assert_eq!(v.cache.borrow().mesh.as_ref().unwrap().rotors.len(), 10);
+}
+
+#[test]
+fn fan_layout_pulse_follows_selection_not_rotor_speed_or_telemetry() {
+    use std::time::Duration;
+    let mut v = View::default();
+    let mut s = Settings::default();
+    s.dynamics.spin = false;
+    let snap = fixture();
+    v.enable_motion(true);
+    v.panel(true, 236);
+    let slot = FanSlot::TopRight;
+    v.fan_editor(Some(slot));
+    v.synchronize(&s, &snap, true);
+    assert!(v.pulsing() && !v.spinning());
+    let start = v.pulse_start.unwrap();
+    assert_eq!(v.fan_marker(start), Some((slot, 1.)));
+    v.synchronize(&s, &snap, true);
+    assert!(v.fan_marker(start + Duration::from_millis(700)).unwrap().1 < 0.01);
+    v.suspend();
+    assert!(!v.pulsing());
+    v.synchronize(&s, &snap, false);
+    assert!(!v.pulsing());
+    v.synchronize(&s, &snap, true);
+    assert!(v.pulsing());
+    s.dynamics.fans.positions[slot as usize].installed = false;
+    v.synchronize(&s, &snap, true);
+    assert!(v.fan_marker(start).is_none() && !v.pulsing());
+    v.fan_editor(Some(FanSlot::Bottom));
+    v.synchronize(&s, &snap, true);
+    assert!(v.pulsing());
+    v.enable_motion(false);
+    assert!(!v.pulsing());
+    assert_eq!(v.fan_marker(start), Some((FanSlot::Bottom, 1.)));
+    v.fan_editor(None);
+    assert!(v.fan_marker(start).is_none());
+}
+
+#[test]
+fn fan_layout_shows_whole_case_and_highlights_only_the_selected_aperture() {
+    use ch270::model::SideSize;
+    let mut v = View::default();
+    let mut s = Settings::default();
+    s.dynamics.fans.positions[FanSlot::SideMiddle as usize].installed = true;
+    v.inspect_fan(Drive::Header(FanSlot::SideUpper as usize));
+    v.flip_fan();
+    let before = v.camera;
+    v.panel(true, 236);
+    for (size, slots) in [
+        (SideSize::Mm120, &FanSlot::TOP[..]),
+        (SideSize::Mm120, &FanSlot::SIDE[..]),
+        (SideSize::Mm120, &[FanSlot::Bottom][..]),
+        (SideSize::Mm140, &FanSlot::SIDE[..]),
+    ] {
+        s.dynamics.fans.side = size;
+        let mut marked = vec![false; 480 * 316];
+        let mut previous = None;
+        for &slot in slots {
+            v.fan_editor(Some(slot));
+            v.synchronize(&s, &fixture(), true);
+            assert_eq!(v.sample_drive(), None);
+            v.draw(480, 316, Some(236), None, |img| {
+                let mut bright = img.pixels.clone();
+                let mut dim = bright.clone();
+                img.highlight_fan(&mut bright, slot, 1.);
+                img.highlight_fan(&mut dim, slot, 0.);
+                let mut count = 0;
+                for (i, (&a, b)) in bright.iter().zip(dim).enumerate() {
+                    if a != b {
+                        assert!(i % 480 < 236 && !marked[i], "misplaced marker at {slot:?}");
+                        marked[i] = true;
+                        count += 1;
+                    }
+                }
+                if s.dynamics.fans.installed(slot) {
+                    assert!(count > 800, "{slot:?} {size:?}: {count}");
+                } else {
+                    assert_eq!(count, 0);
+                }
+            });
+            let cache = v.cache.borrow();
+            assert!(cache.mesh.as_ref().unwrap().rotors.len() >= 10);
+            let camera = cache.last.unwrap().camera;
+            if let Some(last) = previous {
+                assert_eq!(camera, last);
+            }
+            previous = Some(camera);
+        }
+    }
+    v.fan_editor(None);
+    v.panel(false, 236);
+    // The active side fan changed from 120 to 140 mm. Preserve the
+    // apparent diameter, custom pose and selected face on return.
+    assert!((before.zoom * 120. - v.camera.zoom * 140.).abs() < 0.01);
+    assert_eq!(
+        Camera {
+            zoom: v.camera.zoom,
+            ..before
+        },
+        v.camera
+    );
+    assert_eq!(
+        v.sample_drive(),
+        Some(Drive::Header(FanSlot::SideUpper as usize))
+    );
 }
 
 #[test]

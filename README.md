@@ -1,6 +1,10 @@
 # CH270 Rust
 
-**v0.5.9 正式版 · Windows 10 / 11 x64**　[下载 ZIP](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.9/CH270-Rust-v0.5.9-Windows-x64.zip) · [SHA-256 校验文件](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.9/CH270-Rust-v0.5.9-Windows-x64.zip.sha256) · [发布说明](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.9) · [English](#english)
+**v0.5.10 · Windows 10 / 11 x64**　[English](#english)
+
+**GitHub 正式版 v0.5.9**　[下载 ZIP](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.9/CH270-Rust-v0.5.9-Windows-x64.zip) · [SHA-256 校验文件](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.9/CH270-Rust-v0.5.9-Windows-x64.zip.sha256) · [发布说明](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.9)
+
+> 下文介绍本地版本 v0.5.10，尚未在 GitHub 发布。上方下载和校验文件对应 v0.5.9，使用该版时可按 `F6` 打开「设置 → 常规 → 硬件名称管理」。
 
 CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显底座控制软件。你可以让实体底座一直显示 CPU 温度和风扇转速，同时在电脑上转动 3D 机箱，点开显卡看功耗，或翻到主板背面查看硬盘温度。
 
@@ -8,9 +12,13 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 ![CH270 DIGITAL 的 3D 整机界面](docs/images/CH270-studio.png)
 
-**v0.5.9 同版本更新**　显卡风扇直接显示各路转速，点扇体或读数都会留在整卡视图。已下载初版的用户可重新下载 ZIP 和校验文件。启用 PawnIO 登录启动的用户请先看[同版本升级说明](#登录启动)。
+### v0.5.10 更新
 
-### v0.5.9 新功能
+- **在整机上定位风扇。** 打开[机箱 → 风扇布局](#风扇布局)，选中的风扇会在原位柔和闪烁。按 `F4` 查看单扇正反面和转速接口。
+- **从详情直接查看来源和测点。** 点击来源标记定位到对应硬件组，按 `F5` 查看测点。在来源或测点页点底栏按钮即可返回所选硬件的详情。
+- **减少返回步骤。** 设置的四个标签可直接切换，按一次 `Esc` 即可回到原视角。显卡 PCB 视图中按 `Esc` 返回整卡，点击详情的 × 直接回到机箱。
+
+### 主要功能
 
 - **先看整卡，再看 PCB。** 点显卡外壳或按 `F4`，查看[三路风扇转速和整卡功耗](#显卡整卡与-pcb)。点「拆开查看 PCB」检查核心与显存，按 `Esc` 逐层返回。
 - **查看风扇详情。** 悬停预览转速，单击机箱、CPU 或电源风扇查看[转速来源和风扇信息](#单扇详情)。机箱风扇还能查看气流方向、绑定接口和调整安装方式。
@@ -23,7 +31,7 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 ## 操作入口
 
-整卡风扇面、单扇详情和风扇近景来自 v0.5.9，页首和视图菜单来自 v0.5.8 画质优化版，硬件名称管理截图来自 v0.5.7，其余截图和演示沿用 v0.5.6 或更早版本。
+设置页、风扇布局、单扇详情和显卡界面的截图展示 v0.5.10 的操作方式。其他截图和演示沿用之前的版本。
 
 [对照查看 v0.5.6 正式版主界面](docs/images/CH270.png)
 
@@ -34,20 +42,24 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 | 设置 → [常规](docs/images/CH270-general.png) | 选择全局来源、打开安装选项、检查权限、管理登录启动或退出程序 | `Ctrl+,` |
 | 设置 → [硬件来源](docs/images/CH270-sources.png) | 为六类硬件分别选源，查看各组实际来源和异常提示 | — |
 | 设置 → [测点管理](docs/images/CH270-points.png) | 查看读数、修改别名、绑定测点 | `F5` |
-| 设置 → 常规 → [硬件名称管理](#硬件名称管理) | 给部件、风扇和硬盘改名，恢复默认名称（v0.5.7 起） | `F6` |
+| 设置 → [硬件名称](#硬件名称管理) | 给部件、风扇和硬盘改名，恢复默认名称（v0.5.7 起） | `F6` |
 | [点击数显底座](docs/images/CH270-settings.png) | 预览四项读数，切换数显开关、显示模式、温度单位、第四栏和 CPU 风扇接口 | `F2` |
 | 点击硬件或标注 | 显卡先显示整卡风扇面，点「拆开查看 PCB」进入电路板 | `F4` 依次查看 |
 | 点击机箱、CPU 或电源风扇 | 查看单扇详情，切换正反面或调整机箱风扇配置 | `←` / `→` 切换，`Esc` 返回 |
 
-面板打开时可直接点顶栏切换。在「设置」或「动态监测」中也能点数显底座。点“完成”、× 或面板外空白处返回原来的部件和视角。在「硬件名称管理」中按 `Esc` 先返回「常规」，再按一次关闭面板。
+「机箱」和「设置」各自记住本次运行最后查看的标签。要直接打开固定页面，可用上表快捷键。切换标签后，点「完成」、面板的 ×、空白处或按一次 `Esc`，即可回到之前的部件和视角。
+
+- **从模型进入详情。** 打开设置、动态监测或底座显示时，可以直接点击左侧机箱里的部件。打开「视图」菜单后，露出的整机和标注仍然可以点选。
+- **在详情和设置之间切换。** 点击硬件或风扇详情里的来源标记，打开对应的「硬件来源」。按 `F5` 查看当前硬件的测点。从「硬件来源」「测点管理」或「风扇布局」选好目标后，点底栏的详情按钮或按 `F4` 进入详情。空风扇位没有详情。
+- **返回机箱。** 点击详情右上角的 × 直接回到进入前的整机视角。按 `Esc` 则逐级返回，例如从显卡 PCB 回到整卡，再回到机箱。
 
 从 v0.5.4 升级后，数据来源和登录启动都在「设置」里。点击模型底座只调整数显。
 
 ## 硬件名称管理
 
-按 `F6`，或打开 **设置 → 常规 → 硬件名称管理**。选择「核心硬件」「风扇」或「硬盘」，点击要改名的那一行，输入最多 30 个字符，点「保存」。也可以在硬件详情里点名称旁的「改名」，或在「机箱 → 风扇布局」选中已安装的风扇后点「改名」。
+按 `F6`，或打开 **设置 → 硬件名称**。选择「核心硬件」「风扇」或「硬盘」，点击要改名的那一行，输入最多 30 个字符，点「保存」。也可以在硬件详情里点名称旁的「改名」，或在「机箱 → 风扇布局」选中已安装的风扇后点「改名」。
 
-![v0.5.7 硬件名称管理](docs/images/CH270-names.png)
+![硬件名称](docs/images/CH270-names.png)
 
 | 分类 | 名称如何保留 |
 | --- | --- |
@@ -80,7 +92,7 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 ### 单扇详情
 
-在整机视图中，将鼠标停在风扇上约 0.3 秒即可看到名称和转速。单击机箱、CPU 或电源风扇进入详情，拖动旋转，滚轮缩放，点下方按钮切换两面。点 **上一把**、**下一把** 或按左右方向键切换。切换时跳过显卡风扇和未安装的位置。点 **返回** 或按 `Esc` 回到进入时的视角。
+在整机视图中，将鼠标停在风扇上约 0.3 秒即可看到名称和转速。单击机箱、CPU 或电源风扇进入详情，拖动旋转，滚轮缩放，点下方按钮切换两面。用 **选择风扇** 直达目标，也可以点 **上一把**、**下一把** 或按左右方向键切换。切换时跳过显卡风扇和未安装的位置。点 **返回** 或按 `Esc` 回到进入时的视角。
 
 ![单扇的安装位置、气流方向、转速接口和配置入口](docs/images/CH270-fan-detail.png)
 
@@ -143,11 +155,13 @@ PawnIO 在查看硬盘详情、硬盘测点或「硬件名称管理 → 硬盘�
 
 ## 风扇布局
 
-打开 **机箱 → 风扇布局**，选择一行，再点 **添加风扇** 或 **移除风扇**。顶部有两个 120 mm 位置，底部有一个 120 mm 位置。侧面可选 [3 × 120 mm](docs/images/CH270-side-120.png) 或 [2 × 140 mm](docs/images/CH270-side-140.png)。切换规格只改变可用位置和尺寸，空位由你决定是否安装。
+打开 **机箱 → 风扇布局**，左侧始终显示整机。在右侧列表选中已安装的风扇，模型中对应的风扇会在原位柔和闪烁。选中空位时，模型中不会出现临时风扇。同一面上的风扇共用一个整机角度。关闭风扇动画仍可查看定位提示，关闭 Windows 动画效果时所选风扇持续高亮。
 
-![风扇布局，左侧可从机箱内外查看扇叶，右侧设置安装位置、尺寸和风向](docs/images/CH270-fans.png)
+选中一行后，点 **添加风扇** 或 **移除风扇** 调整布局。顶部有两个 120 mm 位置，底部有一个 120 mm 位置。侧面可选 [3 × 120 mm](docs/images/CH270-side-120.png) 或 [2 × 140 mm](docs/images/CH270-side-140.png)。切换规格只改变可用位置和尺寸，空位由你决定是否安装。
 
-选 **整机** 检查布局，选 **从机箱内看** 或 **从机箱外看** 观察单把风扇。模型把开放侧称为正面，另一面有电机支撑。正装时正面朝机箱内，反装时正面朝机箱外。风向由两个选项共同决定。
+![风扇布局，左侧整机标出选中的风扇，右侧设置安装位置、尺寸和风向](docs/images/CH270-fans.png)
+
+想看风扇正反面时，选中已安装的风扇，点底栏的 **查看风扇详情** 或按 `F4` 进入[单扇详情](#单扇详情)。模型把开放侧称为正面，另一面有电机支撑。正装时正面朝机箱内，反装时正面朝机箱外。风向由两个选项共同决定。
 
 | 扇叶 | 正装 | 反装 |
 | --- | --- | --- |
@@ -192,7 +206,7 @@ v0.5.8 将 CPU 温度提示集中到散热器的通风孔点阵和饰条，显�
 
 软件渲染沿用自己的采样策略，菜单会保留你为 GPU 选择的档位。画质与温度显示、采集频率及风扇转速绑定相互独立。
 
-打开 **机箱 → 风扇布局** 可以近看叶尖、轮毂和进风口的曲面。使用 GPU 的均衡或精细档时，默认窗口在 100% 至 200% 的系统缩放下，拖动、惯性转动和静止均使用 2 × 2 超采样。顶板和侧板按网线覆盖面积绘制，减少斜视时的闪烁。窗口像素过多或显存分配失败时，回退到原生分辨率并平滑边缘。连续点选硬件时，镜头沿当前运动方向平滑转向新目标。
+在[单扇详情](#单扇详情)中滚动滚轮放大模型，可以近看叶尖、轮毂和进风口的曲面。使用 GPU 的均衡或精细档时，默认窗口在 100% 至 200% 的系统缩放下，拖动、惯性转动和静止均使用 2 × 2 超采样。顶板和侧板按网线覆盖面积绘制，减少斜视时的闪烁。窗口像素过多或显存分配失败时，回退到原生分辨率并平滑边缘。连续点选硬件时，镜头沿当前运动方向平滑转向新目标。
 
 视角固定且只有扇叶转动时，显卡只重绘风扇及其附近的阴影区域，只将变化区域传回内存。软件渲染会缓存机箱与背景，使用原生分辨率。叶片静止且画面未变时复用上一帧，温度颜色、布局或视角变化时重新绘制。最小化或收进托盘后释放模型和画面缓冲，保留可复用的显卡连接，继续采集和刷新底座。
 
@@ -211,8 +225,8 @@ v0.5.8 将 CPU 温度提示集中到散热器的通风孔点阵和饰条，显�
 | 单击 CPU、显卡等部件或标注 | 镜头转向部件，右侧或底栏显示详情，实体屏保持当前模式 |
 | 单击底部风扇或[滤网露出的边缘](docs/images/CH270-intake.png) | 点扇体查看单扇详情并绑定转速接口。点滤网边缘从下方查看 120 mm 底扇和镂空滤网 |
 | “视图”中的硬件标注、拆解视图、重置视角 | 隐藏或显示读数，分开查看内部件，恢复初始视图 |
-| 单击数显底座或按 `F2` | 调整显示模式、温度单位、第四栏和 CPU 风扇接口，或关闭数显。模型底座与面板中的预览同步更新 |
-| 点“完成”、面板右上角的 ×、面板外空白处或按 `Esc` | 恢复原来的视角和部件选择。名称管理页按 `Esc` 先返回常规。关闭面板不会撤销已保存的更改 |
+| 单击数显底座或按 `F2` | 调整显示模式、温度单位、第四栏和 CPU 风扇接口，或关闭数显。再次单击底座或按 `F2` 收起面板 |
+| 点“完成”、面板右上角的 ×、面板外空白处或按 `Esc` | 恢复原来的视角和部件选择。切换过多个设置标签也只需返回一次。关闭面板不会撤销已保存的更改 |
 
 外形参考 [CH270 DIGITAL 产品规格](https://global.deepcool.com/products/Cases/CH270-Digital-WH-High-Airflow-Vertical-M-ATX-Compact-Case-with-Data-Screen/2025/20033.shtml)。内部按一套装机样例近似建模，省略线材。尺寸标注用于查看模型，不能用于校核实际装机间隙。
 
@@ -264,12 +278,13 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 | v0.5.7 · 本地预览版 | 支持自定义硬件名称。按 `F6` 集中管理，或直接在硬件详情和风扇布局中改名。 |
 | v0.5.8 · 本地画质优化版 | 加入三档画质并优化拖动响应。改进 3D 材质、摄影棚光照和前玻璃反光。改用局部温度提示，保留芯片和 PCB 温区。 |
 | [v0.5.9 · 正式版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.9) | 合入 v0.5.7 的硬件命名和 v0.5.8 的三档画质，随视角细化机箱和硬件。显卡先看风扇面与整卡功耗，可再拆开查看 PCB。点击单扇查看转速、安装和接口。 |
+| v0.5.10 · 本地版本 | 整机风扇定位、同级设置标签、硬件详情与来源及测点互相直达。可在单扇详情中直接选择其他风扇。 |
 
 后续先完善 v0.5.x 的硬件兼容性和交互，再规划 v0.6.0。
 
 ## 开始使用
 
-1. 从旧版升级时，请先在托盘菜单中退出旧版，关闭主窗口只会收进托盘。将 [v0.5.9 正式包](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.9) 解压到固定目录。原有设置保存在用户目录。采集模块需要 .NET Framework 4.7.2 或更高版本。
+1. 从旧版升级时，请先在托盘菜单中退出旧版，关闭主窗口只会收进托盘。将本地包 `CH270-Rust-v0.5.10-Windows-x64.zip` 解压到固定目录。原有设置保存在用户目录。采集模块需要 .NET Framework 4.7.2 或更高版本。
 2. 如正在运行 DeepCool 桌面程序，请从托盘退出它。无需卸载或停服务。若原厂软件同时负责调速，先确认退出它不会影响你的调速方案。
 3. 打开 `ch270.exe`。未检测到 PawnIO、DeepCool 或可用的 HWiNFO 共享内存时，程序会显示“安装选项”。可以前往 [PawnIO 官网](https://pawnio.eu/) 安装标准签名版驱动，或访问 [DeepCool 下载中心](https://global.deepcool.com/downloadpage/)。也可跳过，之后从 **设置 → 常规 → 安装选项** 再打开。程序不会静默安装驱动。
 4. 按 `Ctrl+,` 打开 **设置 → 常规**，选择全局来源，需要时在 **硬件来源** 为个别硬件单独选择。使用 PawnIO 读取 CPU 和主板风扇时，推荐按下方[登录启动](#登录启动)设置一次。只想本次使用时，点击“以管理员身份重启”。HWiNFO、DeepCool 服务和 NVML 可按普通权限读取。
@@ -278,9 +293,11 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 
 ## 登录启动
 
-**已用旧版 v0.5.9 启用 PawnIO 登录启动时**，登录任务仍会运行原来的受保护副本。先从托盘退出旧版，在任务计划程序中查看当前用户的 `CH270-Rust-<用户 SID>` 任务。确认操作指向下文所列的 `0.5.9` 目录后，备份该目录中的 `ch270.exe`，用校验通过的新版同名文件替换它。保留原任务和 `--tray` 参数，运行该任务即可。若使用普通登录启动，维持原程序路径即可。
+**从旧版升级到 v0.5.10**　先退出旧版，再运行解压后的 `ch270.exe`。需要登录启动时，在新版「设置 → 常规」检查并启用该选项。只使用 `--preview` 时保留原启动项即可。
 
-1. 已安装 PawnIO 的用户在 **设置 → 常规** 选择全局“自动”或“PawnIO”，勾选“登录时自动启动”，阅读提示后确认 Windows 管理员授权。升级旧版时，请在新版本中勾选一次，让启动项指向新版本。
+**仅限 v0.5.9 同版本更新**　使用初版 v0.5.9 创建的 PawnIO 登录任务仍会运行原来的受保护副本。先从托盘退出旧版，在任务计划程序中查看当前用户的 `CH270-Rust-<用户 SID>` 任务。确认操作指向下文所列的 `0.5.9` 目录后，备份该目录中的 `ch270.exe`，用校验通过的 v0.5.9 显卡转速更新包中的同名文件替换它。保留原任务和 `--tray` 参数，运行该任务即可。若使用普通登录启动，维持原程序路径即可。
+
+1. 已安装 PawnIO 的用户在 **设置 → 常规** 选择全局“自动”或“PawnIO”，勾选“登录时自动启动”，阅读提示后确认 Windows 管理员授权。
 2. 确认已启用管理员登录任务后，下次登录约 5 秒后程序会自动在托盘启动。若开机时主板驱动未就绪，采集模块会重试。原厂程序也在自启动时，请在原厂关闭桌面程序自启动以免争用底座。
 3. 取消勾选可移除本程序的登录任务。安装了 PawnIO 时，只要 GPU 以外的任一组使用“自动”或“PawnIO”，登录启动就需要管理员授权。仅给 GPU 指定 NVML 不影响其他组的权限需求。
 
@@ -292,7 +309,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 
 按 `Ctrl+,` 打开 **设置 → 常规**，全局可选自动、PawnIO、HWiNFO 或 DeepCool。切到 **硬件来源**，可分别设置 CPU、GPU、主板、内存、硬盘和风扇。举例来说，全局选 PawnIO，只把 GPU 改为 NVML，其余组保持“跟随全局”。
 
-![v0.5.6 硬件来源，分别查看六组硬件的设置与实际来源](docs/images/CH270-sources.png)
+![硬件来源，分别查看六组硬件的设置与实际来源](docs/images/CH270-sources.png)
 
 - **跟随全局** 会沿用常规页的选择。单独选 **自动** 会按下表顺序为这一组寻找完整读数，跳过不支持的来源。不同组可用不同来源，同一组只用一个来源。CPU 风扇接口属于风扇组。
 - **指定来源** 后，断开时该组会提示异常并等待恢复，其他组继续采集。底座当前页面缺少必要读数时会暂停显示。仅缺少所选风扇时，界面显示横线，底座转速栏暂时为零。
@@ -308,7 +325,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 
 按 `F5` 或打开 **设置 → 测点管理**。选择硬件组，用滚轮翻页。点选一行可以设置别名，或把读数绑定到同一组、同一量纲的显示项。例如，要让 GPU 功耗显示整卡读数，在 GPU 组中选中整卡功耗测点，再点“绑定到…”并选“GPU 功耗”。点击“解除绑定…”可逐项恢复自动匹配。设置别名时留空并保存，可以恢复原名。
 
-![v0.5.6 测点管理，查看实时读数、别名和手动绑定](docs/images/CH270-points.png)
+![测点管理，查看实时读数、别名和手动绑定](docs/images/CH270-points.png)
 
 - CPU 和 GPU 可绑定温度、功耗、占用率及频率。GPU 还支持热点、显存温度和三路风扇转速。主板可绑定 CPU、系统、供电、芯片组温度，内存可绑定频率和占用率。
 - 没有对应显示项的读数仅供查看，电压和硬盘健康度取决于驱动支持。无法区分的同名测点不能绑定。CPU 风扇接口在底座显示（`F2`）选择，机箱风扇在动态监测（`F3`）分配，硬盘仍在硬盘详情页指定 M.2 插槽。
@@ -361,7 +378,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 .\build.ps1 -Package
 ```
 
-构建结果位于 `dist\preview\CH270-Rust-v<版本>-Windows-x64\`。使用 `-Package` 时，ZIP 及其 `.sha256` 文件会生成在 `dist\packages\`。[GitHub Actions](https://github.com/sttccc/CH270-Rust/actions/workflows/windows.yml) 会对主分支、拉取请求和 `v*` 标签执行格式检查、Clippy、单元测试与打包。云端任务不写入硬件，正式的下载文件请从 Releases 获取。
+构建结果位于 `dist\preview\CH270-Rust-v0.5.10-Windows-x64\`。使用 `-Package` 时，`CH270-Rust-v0.5.10-Windows-x64.zip` 及其 `.sha256` 文件会生成在 `dist\packages\`。[GitHub Actions](https://github.com/sttccc/CH270-Rust/actions/workflows/windows.yml) 会对主分支、拉取请求和 `v*` 标签执行格式检查、Clippy、单元测试与打包。云端任务不写入硬件，正式的下载文件请从 Releases 获取。
 
 - 主程序使用 Rust 2024、MSVC x64 工具链和 Windows SDK。sensors/Collector.cs 使用 .NET Framework 自带的 x64 C# 编译器构建。采集子进程只接受读取请求，通过标准输入输出和 Rust 传输数据。用 `build.ps1` 构建会把采集模块、所需 DLL 和校验清单嵌入主程序。直接使用 `cargo build` 的开发版不含 PawnIO 采集组件，不能注册管理员登录任务。
 - 有完整依赖缓存时可加 `-Offline`。`sensors/packages.json` 列出了每个 NuGet 包的版本、文件及 SHA-256。第三方许可与源码说明随包附在 licenses 目录。
@@ -383,13 +400,17 @@ CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGI
 
 **Latest stable release**　[Download v0.5.9 for Windows x64](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.9/CH270-Rust-v0.5.9-Windows-x64.zip) · [SHA-256](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.9/CH270-Rust-v0.5.9-Windows-x64.zip.sha256) · [19-second demo](docs/images/CH270-tour.webp)
 
-The updated v0.5.9 ZIP keeps GPU fan speeds visible on the card. Download the matching checksum again. If the original v0.5.9 already starts via a PawnIO logon task, exit it from the tray, back up and replace the protected `ch270.exe` referenced by that task, then run the task again.
+**Local build v0.5.10** is not yet on GitHub. The links above point to the stable v0.5.9 release. For the local build, extract `CH270-Rust-v0.5.10-Windows-x64.zip` and run `.\ch270.exe --preview` from its program folder in PowerShell. Preview mode leaves the physical display, saved settings and startup entry unchanged.
 
-### Hardware inspection in v0.5.9
+### Changes in v0.5.10
 
-Hover over a fan in the case to see its speed. Click a case, CPU or power supply fan to inspect both faces. Use the arrow keys to cycle through these fans and `Esc` to return. Case fans show position, size, airflow and header assignment. A dash means no reading. Zero means the sensor reported a stopped fan. The power supply fan is illustrative.
+The fan layout keeps the full case in view and highlights the selected fan in place. You can switch directly between all four settings tabs. Click the source badge in a hardware inspector to view its data source, or press `F5` to check readings. From the GPU PCB, press `Esc` to return to the card or click × to return directly to the case.
 
-Click a component to inspect the CPU package, graphics card PCB, motherboard connectors or memory. The fan editor shows both sides of each fan, including the mounting holes. Zooming in on the whole case adds exterior details first, then the full assembly. The included GLB contains the full default assembly. Component geometry and placement are approximate.
+### Hardware inspection
+
+Hover over a fan in the case to see its speed. Click a case, CPU or power supply fan to inspect both faces. Use **选择风扇** to pick a fan directly or the arrow keys to cycle through them and `Esc` to return. Case fans show position, size, airflow and header assignment. A dash means no reading. Zero means the sensor reported a stopped fan. The power supply fan is illustrative.
+
+Click a component to inspect the CPU package, graphics card PCB, motherboard connectors or memory. The individual fan view shows both faces and the mounting holes. Zooming in on the whole case adds exterior details first, then the full assembly. The included GLB contains the full default assembly. Component geometry and placement are approximate.
 
 ### Materials and lighting
 
@@ -403,7 +424,7 @@ With a Direct3D 11 device and cached build dependencies, run `.\tools\benchmark\
 
 ### Custom hardware names since v0.5.7
 
-Press `F6` or open **设置 → 常规 → 硬件名称管理** ([Hardware names](docs/images/CH270-names.png)). Choose **核心硬件** (components), **风扇** (fans) or **硬盘** (drives). Click a row, enter up to 30 characters and select **保存** (Save). You can also select **改名** (Rename) in a hardware detail panel or for an installed fan in the fan layout. Press `Esc` to return to General. The hardware names screenshot shows v0.5.7. The demo was recorded with v0.5.6.
+Press `F6` or open **设置 → 硬件名称** ([Hardware names](docs/images/CH270-names.png)). Choose **核心硬件** (components), **风扇** (fans) or **硬盘** (drives). Click a row, enter up to 30 characters and select **保存** (Save). You can also select **改名** (Rename) in a hardware detail panel or for an installed fan in the fan layout. Press `Esc` once to return to the previous view. The screenshot shows the v0.5.10 layout. The demo was recorded with v0.5.6.
 
 Your names appear in 3D labels and hardware details. The detail panel keeps the detected model visible when available. Hover over a shortened name to read it in full.
 
@@ -417,9 +438,9 @@ Press `Ctrl+,` to open **设置 → 常规** and choose a global source. In [硬
 
 Press `F5` to open [测点管理 (Sensor readings)](docs/images/CH270-points.png). Choose a group, scroll through the pages and click a row to set an alias or assign a compatible reading. If a reading disappears, the app keeps the assignment and temporarily uses automatic matching within the group. For a standalone GPU check run `ch270.exe --check --source nvml --mode gpu`. Specifying `--source` ignores group overrides and bindings for that run.
 
-When upgrading, exit the old app from the tray before starting the new version. If you use automatic startup, check the startup entry in the new version. Sensor sources and startup options are now under [Settings](docs/images/CH270-general.png). The base panel controls the physical display.
+When upgrading, exit the old app from the tray before starting the new version. If you use automatic startup, check that it is enabled in the new version. Sensor sources and startup options are now under [Settings](docs/images/CH270-general.png). The base panel controls the physical display.
 
-Drag with the left mouse button to orbit, right-drag to pan and scroll to zoom. Click a component to inspect it or select **视图 → 拆解视图** for an exploded view. Click the display base or press **F2** to open [display settings](docs/images/CH270-settings.png). Press **Esc** or click outside the panel to return to the previous view or component. Changes take effect immediately in normal mode. Run `ch270.exe --preview` for a read-only session alongside an older installation. The case interior is illustrative. The included `docs/CH270.glb` is a static model.
+Drag with the left mouse button to orbit, right-drag to pan and scroll to zoom. Click a component to inspect it or select **视图 → 拆解视图** for an exploded view. Click the display base or press **F2** to open [display settings](docs/images/CH270-settings.png). Click the source badge in a hardware inspector to open its source settings. Use the footer button or **F4** to inspect the selection in the sources, sensor or fan layout panel. Press **Esc** or click an empty area outside the panel to return to the previous view or component. Changes take effect immediately in normal mode. Run `ch270.exe --preview` for a read-only session alongside an older installation. The case interior is illustrative. The included `docs/CH270.glb` is a static model.
 
 Click the CPU or its temperature on the motherboard to inspect the [CPU package](docs/images/CH270-cpu.png). Each CCD uses one measured temperature. The I/O die stays untinted unless a separate hotspot or average reading is available. Drag to rotate, scroll to zoom or select **合上顶盖** to replace the lid. The board view labels the CPU, VRM, chipset and hottest memory reading. System temperature appears beside the board name. Screens marked **采样回放** use recorded readings for illustration.
 
@@ -427,7 +448,7 @@ Click the GPU housing or one of its fans, or press `F4` in the case view to see 
 
 Under **硬盘**, use the arrow keys to pick a drive and assign M2_1 through M2_4 by hand. M2_4 is on the back of the motherboard model. **未绑定** clears the assignment. Assignments persist in normal mode only. PawnIO queries storage while viewing drive details, drive names, drive sensor readings or a board with assigned drives. Anonymous or ambiguous readings cannot be assigned. Inspecting parts leaves the selected base page unchanged.
 
-Select **机箱 → 风扇布局** to [edit case fans](docs/images/CH270-fans.png). Add or remove individual fans, switch between three 120 mm or two 140 mm side positions and inspect each fan from either side. The open face points into the case in the normal mounting position. Reversing the blade pitch or flipping the mount reverses the indicated airflow. These settings affect only the model.
+Select **机箱 → 风扇布局** to [edit case fans](docs/images/CH270-fans.png). The layout keeps the entire case in view. Select an installed fan to see it pulse gently in place. Empty positions have no highlight. With Windows animations disabled, the selected fan stays highlighted. Click **查看风扇详情** or press `F4` to inspect both faces of the selected fan. You can add or remove fans and choose three 120 mm or two 140 mm side positions. The open face points into the case in the normal mounting position. Reversing the blade pitch or flipping the mount reverses the indicated airflow. These settings affect only the model.
 
 Open **机箱 → 动态监测** (`F3`) to control fan animation and thermal colors. The CPU fan follows the selected motherboard header. GPU channels 1–3 drive the three modeled rotors individually from top to bottom. Sensor-driven blades stop if the reading is missing or zero. Case fan positions start unassigned. A splitter can share one reading across several positions. Animation runs in slow motion while the numbers show measured RPM. The PSU fan spins by default as a visual effect without reporting RPM. Thermal colors use a shared visual scale. No physical fan controls are changed.
 

@@ -12,6 +12,8 @@ const TAB: i32 = W / 5;
 pub(in crate::ui) enum Action {
     Tab(Part),
     Close,
+    Back,
+    Sources(Hardware),
     Rename,
     Disk(i32),
     Assign(Option<usize>),
@@ -21,6 +23,7 @@ pub(in crate::ui) enum Action {
     FlipBoard,
     FanPrevious,
     FanNext,
+    SelectFan,
     FanFlip,
     FanConfigure,
     FanBinding,
@@ -55,6 +58,18 @@ fn rename_area(part: Part) -> (i32, i32, i32, i32) {
     }
 }
 
+pub(in crate::ui) fn group_for(part: Part) -> Option<Hardware> {
+    Some(match part {
+        Part::Cpu => Hardware::Cpu,
+        Part::Gpu => Hardware::Gpu,
+        Part::Board => Hardware::Board,
+        Part::Memory => Hardware::Memory,
+        Part::Storage => Hardware::Storage,
+        Part::Fan | Part::Top | Part::Side | Part::Bottom => Hardware::Fans,
+        _ => return None,
+    })
+}
+
 fn hit_at(part: Part, disks: usize, x: i32, y: i32) -> Option<Action> {
     if !twin::DETAILS.contains(&part) || !(LEFT..936).contains(&x) || !(86..678).contains(&y) {
         return None;
@@ -62,6 +77,8 @@ fn hit_at(part: Part, disks: usize, x: i32, y: i32) -> Option<Action> {
     let (ex, ey, ew, eh) = rename_area(part);
     Some(if (883..921).contains(&x) && (96..134).contains(&y) {
         Action::Close
+    } else if (707..813).contains(&x) && (100..130).contains(&y) {
+        Action::Sources(group_for(part)?)
     } else if (X..RIGHT).contains(&x) && (143..177).contains(&y) {
         Action::Tab(twin::DETAILS[((x - X) / TAB) as usize])
     } else if (part != Part::Storage || disks > 0)
@@ -175,7 +192,7 @@ pub(super) fn watts(m: Option<Metrics>, package: Option<f32>) -> String {
         format!("{v:.1} W")
     })
 }
-pub(super) fn source(group: &GroupStatus) -> &'static str {
+fn source(group: &GroupStatus) -> &'static str {
     group.source.map_or(
         if group.issue.is_some() {
             "暂无读数"
@@ -335,20 +352,19 @@ impl Canvas {
         }
     }
 
+    pub(super) fn source_link(&self, x: i32, y: i32, group: &GroupStatus) {
+        self.block(x, y, 106, 30, 7, TINT);
+        self.text((x + 1, y, 86, 30), source(group), 12, true, TEAL, DT_CENTER);
+        self.text((x + 83, y - 1, 20, 30), "›", 18, true, TEAL, DT_CENTER);
+    }
+
     pub(super) fn inspector(&self, a: &App, p: Part) {
         let snap = &a.status.snapshot;
-        let group = snap.group(match p {
-            Part::Cpu => Hardware::Cpu,
-            Part::Gpu => Hardware::Gpu,
-            Part::Board => Hardware::Board,
-            Part::Memory => Hardware::Memory,
-            Part::Storage => Hardware::Storage,
-            _ => return,
-        });
+        let Some(hardware) = group_for(p) else { return };
+        let group = snap.group(hardware);
         self.inspector_frame("硬件详情");
-        self.block(710, 103, 86, 24, 6, TINT);
-        self.text((710, 103, 86, 24), source(group), 12, true, TEAL, DT_CENTER);
-        self.text((800, 100, 78, 30), "F4 切换", 12, false, SOFT, DT_CENTER);
+        self.source_link(707, 100, group);
+        self.text((815, 100, 68, 30), "F4 切换", 12, false, SOFT, DT_CENTER);
         self.block(X, 143, W, 34, 8, FILL);
         for (i, (part, label)) in twin::DETAILS
             .into_iter()
@@ -873,6 +889,11 @@ mod tests {
     #[test]
     fn inspector_intercepts_only_its_visible_bounds_and_controls() {
         for (i, p) in twin::DETAILS.into_iter().enumerate() {
+            assert_eq!(
+                hit_at(p, 3, 758, 114),
+                Some(Action::Sources(Hardware::ALL[i]))
+            );
+            assert_eq!(hit_at(p, 3, 843, 114), Some(Action::Body));
             assert_eq!(
                 hit_at(Part::Gpu, 3, X + TAB * i as i32 + TAB / 2, 160),
                 Some(Action::Tab(p))

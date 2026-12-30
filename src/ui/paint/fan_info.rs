@@ -1,6 +1,6 @@
 //! On-model fan callouts and the single-fan inspector use the same sensor
 //! snapshot as the rotors. No additional sampling or timers are needed.
-use super::inspector::{Action, LEFT, RIGHT, W, X, rpm, source, temp, watts};
+use super::inspector::{Action, LEFT, RIGHT, W, X, rpm, temp, watts};
 use super::*;
 use ch270::model::Snapshot;
 
@@ -8,13 +8,16 @@ type Area = (i32, i32, i32, i32);
 type Pins = [Option<(i32, i32)>; 4];
 
 const RENAME: Area = (RIGHT - 54, 146, 54, 32);
+const SELECT: Area = (750, 99, 123, 32);
+pub(in crate::ui) const MENU_ORIGIN: (i32, i32) = (SELECT.0, SELECT.1 + SELECT.3);
+const SOURCE: Area = (RIGHT - 106, 452, 106, 30);
 const BIND: Area = (X, 486, W, 37);
 const CONFIG: Area = (785, 547, 130, 39);
 const FACES: [Area; 2] = [(164, 605, 130, 37), (294, 605, 130, 37)];
 const STEPS: [(Area, &str, Action); 3] = [
     ((X, 625, 98, 38), "上一把", Action::FanPrevious),
     ((X + 106, 625, 98, 38), "下一把", Action::FanNext),
-    ((X + 212, 625, 98, 38), "返回", Action::Close),
+    ((X + 212, 625, 98, 38), "返回", Action::Back),
 ];
 const POWER: Area = (196, 553, 198, 68);
 const HOVER_WIDTH: i32 = 203;
@@ -44,8 +47,12 @@ pub(super) fn hit(drive: Drive, outside: bool, x: i32, y: i32) -> Option<Action>
     let adjustable = matches!(drive, Drive::Cpu | Drive::Header(_));
     Some(if inside((883, 96, 38, 38), x, y) {
         Action::Close
+    } else if inside(SELECT, x, y) {
+        Action::SelectFan
     } else if adjustable && inside(RENAME, x, y) {
         Action::FanRename
+    } else if adjustable && inside(SOURCE, x, y) {
+        Action::Sources(Hardware::Fans)
     } else if adjustable && inside(BIND, x, y) {
         Action::FanBinding
     } else if drive.slot().is_some() && inside(CONFIG, x, y) {
@@ -394,8 +401,9 @@ impl Canvas {
         self.text((196, 650, 196, 32), face, 13, false, SOFT, DT_CENTER);
 
         self.inspector_frame("风扇详情");
-        self.block(770, 102, 103, 26, 7, TINT);
-        self.text((770, 102, 103, 26), key, 13, true, TEAL, DT_CENTER);
+        self.fan_button(SELECT, "选择风扇    ", TINT, TEAL);
+        self.line((848, 113), (853, 118), TEAL);
+        self.line((853, 118), (858, 113), TEAL);
         self.block(X, 136, W, 1, 0, RULE);
         let adjustable = matches!(drive, Drive::Cpu | Drive::Header(_));
         self.name_text(
@@ -504,7 +512,8 @@ impl Canvas {
         }
         if adjustable {
             let current = header(s, drive);
-            self.title(452, "转速接口", source(snap.group(Hardware::Fans)));
+            self.title(SOURCE.1, "转速接口", "");
+            self.source_link(SOURCE.0, SOURCE.1, snap.group(Hardware::Fans));
             self.block(X, BIND.1, W, BIND.3, 7, FILL);
             self.name_text(
                 (X + 12, BIND.1, 212, BIND.3),
@@ -548,7 +557,7 @@ impl Canvas {
         }
         self.block(X, 613, W, 1, 0, RULE);
         for (area, label, action) in STEPS {
-            let (bg, fg) = if action == Action::Close {
+            let (bg, fg) = if action == Action::Back {
                 (TINT, TEAL)
             } else {
                 (FILL, INK)
@@ -668,7 +677,17 @@ mod tests {
     fn fan_hits_are_limited_to_the_actions_visible_for_each_drive() {
         for drive in [Drive::Cpu, Drive::Header(5), Drive::Psu] {
             let button = |x, y| hit(drive, false, x, y);
+            assert_eq!(button(810, 115), Some(Action::SelectFan));
+            assert_eq!(button(902, 115), Some(Action::Close));
             let editable = matches!(drive, Drive::Header(_) | Drive::Cpu);
+            assert_eq!(
+                button(860, 466),
+                Some(if editable {
+                    Action::Sources(Hardware::Fans)
+                } else {
+                    Action::Body
+                })
+            );
             assert_eq!(
                 button(886, 162),
                 Some(if editable {
@@ -695,7 +714,7 @@ mod tests {
             );
             assert_eq!(button(654, 645), Some(Action::FanPrevious));
             assert_eq!(button(760, 645), Some(Action::FanNext));
-            assert_eq!(button(868, 645), Some(Action::Close));
+            assert_eq!(button(868, 645), Some(Action::Back));
             assert_eq!(button(296, 310), None);
             assert_eq!(button(200, 612), Some(Action::Body));
             assert_eq!(button(340, 612), Some(Action::FanFlip));

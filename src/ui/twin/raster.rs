@@ -42,9 +42,21 @@ struct Spot {
 }
 impl Image {
     fn label_at(&self, x: i32, y: i32) -> Option<&super::Label> {
-        self.labels.iter().find(|label| {
-            let (l, t) = label.pos;
-            (l..l + 132).contains(&x) && (t..t + 81).contains(&y)
+        self.labels.iter().find(|label| label.contains(x, y))
+    }
+    pub(in crate::ui) fn placed_labels(
+        &self,
+        menu_bottom: Option<i32>,
+    ) -> impl Iterator<Item = super::Label> + '_ {
+        let mut next = menu_bottom.map(|v| v + 30 - super::TOP);
+        self.labels.iter().copied().map(move |mut label| {
+            if let Some(y) = &mut next
+                && label.pos.0 > WIDTH / 2
+            {
+                label.pos.1 = label.pos.1.max(*y);
+                *y = label.pos.1 + 116;
+            }
+            label
         })
     }
     // Keep the ungrouped surface ID for picking fans and backplates.

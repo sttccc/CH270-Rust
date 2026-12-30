@@ -35,6 +35,10 @@ impl Ray {
         // the ray is nearer the viewer, including in orthographic views.
         let x = x as f32 * image.width as f32 / WIDTH as f32;
         let y = y as f32 * image.height as f32 / HEIGHT as f32;
+        Self::pixel(p, x, y)
+    }
+
+    fn pixel(p: &Projection, x: f32, y: f32) -> Self {
         let plane = (p.right * (x - p.width) + p.up * (p.height - y)) * p.scale.recip();
         Self {
             plane,
@@ -125,17 +129,68 @@ impl Rim {
     }
 
     fn contains(&self, ray: &Ray) -> bool {
+        ray.toward_eye.dot(self.axis) > 1e-6
+            && self.distance_squared(ray) <= self.radius * self.radius
+    }
+
+    fn distance_squared(&self, ray: &Ray) -> f32 {
         let slope = ray.toward_eye.dot(self.axis);
-        if slope <= 1e-6 {
-            return false;
+        if slope.abs() < 1e-6 {
+            return f32::INFINITY;
         }
         let delta = self.center - ray.plane;
         let v = delta - ray.toward_eye * (delta.dot(self.axis) / slope);
-        v.dot(v) <= self.radius * self.radius
+        v.dot(v)
     }
 }
 
 impl Image {
+    /// Project the selected aperture onto the presentation buffer only.
+    /// A stationary scene can pulse without re-rendering or accumulating tint.
+    pub(in crate::ui) fn highlight_fan(&self, pixels: &mut [u32], slot: FanSlot, pulse: f32) {
+        let p = Projection::new(self.fan_map.camera, self.width, self.height);
+        let drive = Drive::Header(slot as usize);
+        let Some(rim) = Rim::new(self.fan_map.layout, &p, drive) else {
+            return;
+        };
+        // Bound the work by the projected fan frame, including the bottom
+        // intake where the near face is on the negative side of the axis.
+        let u = rim.axis.cross(Z);
+        let mut x0 = self.width;
+        let mut y0 = self.height;
+        let (mut x1, mut y1) = (0, 0);
+        for corner in [u + Z, u - Z, Z - u, (u + Z) * -1.] {
+            let V(x, y, _) = p.point(rim.center + corner * rim.radius);
+            x0 = x0.min(x as usize);
+            y0 = y0.min(y as usize);
+            x1 = x1.max(x.ceil() as usize);
+            y1 = y1.max(y.ceil() as usize);
+        }
+        let fill = 0.06 + 0.44 * pulse;
+        let edge = 0.35 + 0.65 * pulse;
+        for y in y0..y1.min(self.height) {
+            for x in x0..x1.min(self.width) {
+                let ray = Ray::pixel(&p, x as f32 + 0.5, y as f32 + 0.5);
+                let d = rim.distance_squared(&ray);
+                if d > rim.radius * rim.radius {
+                    continue;
+                }
+                let i = y * self.width + x;
+                let inset = rim.radius - d.sqrt();
+                let band = (1.8 - (inset - 1.8).abs()) * p.scale;
+                // Keep blade detail visible through the tint. The continuous
+                // rim also identifies the fan behind a perforated panel.
+                let tint = if self.ids[i] == rim.part {
+                    fill
+                } else {
+                    0.25 * fill
+                };
+                let alpha = tint + (edge - tint) * band.clamp(0., 1.);
+                pixels[i] = super::mix(pixels[i], 0x00d9b2, (alpha * 256.) as u32);
+            }
+        }
+    }
+
     pub(in crate::ui) fn fan_at(&self, x: i32, y: i32, labels: bool) -> Option<Drive> {
         if labels && let Some(label) = self.label_at(x, y) {
             return label

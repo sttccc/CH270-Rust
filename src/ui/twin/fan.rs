@@ -41,13 +41,7 @@ impl View {
     }
 
     pub(super) fn sample_drive(&self) -> Option<Drive> {
-        if self.editor.is_some() {
-            self.sample_slot().map(|s| Drive::Header(s as usize))
-        } else if self.sheet_open {
-            None
-        } else {
-            self.active_fan
-        }
+        self.active_fan.filter(|_| !self.sheet_open)
     }
 
     pub(super) fn fan_camera(&self, drive: Drive, outside: bool) -> Camera {
@@ -112,16 +106,19 @@ impl View {
         self.goto(target, Part::Fan, if switching { 235 } else { 370 });
     }
 
-    pub fn cycle_fan(&mut self, delta: i32) {
-        let Some(current) = self.active_fan else {
-            return;
-        };
-        let drives: Vec<_> = FanSlot::ORDER
+    pub fn installed_fans(&self) -> impl Iterator<Item = Drive> + '_ {
+        FanSlot::ORDER
             .into_iter()
             .filter(|&s| self.layout.installed(s))
             .map(|s| Drive::Header(s as usize))
             .chain([Drive::Cpu, Drive::Psu])
-            .collect();
+    }
+
+    pub fn cycle_fan(&mut self, delta: i32) {
+        let Some(current) = self.active_fan else {
+            return;
+        };
+        let drives: Vec<_> = self.installed_fans().collect();
         if let Some(i) = drives.iter().position(|&d| d == current) {
             self.inspect_fan(drives[(i as i32 + delta).rem_euclid(drives.len() as i32) as usize]);
         }

@@ -162,6 +162,7 @@ impl View {
     pub fn enable_motion(&mut self, enabled: bool) {
         self.animations = enabled;
         if !enabled {
+            self.pulse_start = None;
             self.flight = None;
             self.live.pause();
         }
@@ -272,9 +273,22 @@ impl View {
             self.toggle_gpu();
             return true;
         }
+        self.close_inspector();
+        true
+    }
+
+    // Escape steps back inside an inspection. The close icon always leaves
+    // the entire inspection, even from the PCB or a fan over an intake view.
+    pub fn close_inspector(&mut self) {
+        if self.active_fan.is_some() {
+            self.dismiss_fan();
+            if self.selected == Part::Empty {
+                return;
+            }
+        }
+        self.gpu_overview = None;
         let target = self.overview.take().unwrap_or(self.camera);
         self.goto(target, Part::Empty, 345);
-        true
     }
 
     pub fn board_rear(&self) -> bool {

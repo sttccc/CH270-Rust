@@ -4,8 +4,8 @@ mod instance;
 mod name_tips;
 mod names;
 use names::{
-    BACK_GENERAL, NAME_COMPONENTS, NAME_DISKS, NAME_FANS, NAME_FIRST, NAME_LAST, NAME_NEXT,
-    NAME_PREV, NameList, OPEN_NAMES, RENAME_FAN, RESET_NAMES,
+    NAME_COMPONENTS, NAME_DISKS, NAME_FANS, NAME_FIRST, NAME_LAST, NAME_NEXT, NAME_PREV, NameList,
+    OPEN_NAMES, RENAME_FAN, RESET_NAMES,
 };
 #[cfg(test)]
 mod navigation_tests;
@@ -112,15 +112,13 @@ const BLADE_NORMAL: usize = 148;
 const BLADE_REVERSE: usize = 149;
 const MOUNT_NORMAL: usize = 150;
 const MOUNT_FLIPPED: usize = 151;
-const FAN_ASSEMBLY: usize = 152;
-const FAN_INSIDE: usize = 153;
-const FAN_OUTSIDE: usize = 154;
 
 const OPEN_VIEW: usize = 155;
 const OPEN_GENERAL: usize = 156;
 const QUALITY_ECO: usize = 206;
 const QUALITY_BALANCED: usize = 207;
 const QUALITY_HIGH: usize = 208;
+const OPEN_DETAIL: usize = 209;
 const QUALITIES: [Quality; 3] = [Quality::Eco, Quality::Balanced, Quality::High];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -173,19 +171,78 @@ impl Panel {
         }))
     }
 
-    fn navigate(self, id: usize) -> Option<Self> {
+    fn hardware_target(self, hardware: Hardware, view: &twin::View) -> twin::Target {
+        use ch270::chassis::Drive;
+        use twin::{Part, Target};
+        if matches!(self, Self::Sources | Self::Points) {
+            return match hardware {
+                Hardware::Fans => Target::Fan(view.active_fan.unwrap_or(Drive::Cpu)),
+                Hardware::Cpu => Target::Part(Part::Cpu),
+                Hardware::Gpu => Target::Part(Part::Gpu),
+                Hardware::Board => Target::Part(Part::Board),
+                Hardware::Memory => Target::Part(Part::Memory),
+                Hardware::Storage => Target::Part(Part::Storage),
+            };
+        }
+        // From a panel go straight back to the current inspection. Only
+        // cycle devices when an inspection is already in the foreground.
+        if self != Self::Closed {
+            if let Some(drive) = view.active_fan {
+                return Target::Fan(drive);
+            }
+            if view.details() {
+                return Target::Part(view.selected);
+            }
+        }
+        let next = twin::DETAILS
+            .iter()
+            .position(|&p| p == view.selected)
+            .map_or(Part::Gpu, |i| twin::DETAILS[(i + 1) % twin::DETAILS.len()]);
+        Target::Part(next)
+    }
+}
+
+// Only the top-level section buttons resume a tab. Function keys and the
+// tray menu continue to open their named destinations. Never write this to
+// settings: every new session starts on General and Dynamics.
+struct SectionTabs {
+    chassis: Panel,
+    settings: Panel,
+}
+
+impl Default for SectionTabs {
+    fn default() -> Self {
+        Self {
+            chassis: Panel::Dynamics,
+            settings: Panel::General,
+        }
+    }
+}
+
+impl SectionTabs {
+    fn remember(&mut self, panel: Panel) {
+        if panel.chassis() {
+            self.chassis = panel;
+        } else if panel.settings() {
+            self.settings = panel;
+        }
+    }
+
+    fn navigate(&self, current: Panel, id: usize) -> Option<Panel> {
         Some(match id {
-            OPEN_VIEW => self.toggle(Self::View),
-            OPEN_CHASSIS if self.chassis() => Self::Closed,
-            OPEN_CHASSIS | MONITOR => Self::Dynamics,
-            EDIT_LAYOUT => Self::Fans,
-            OPEN_GENERAL if self.settings() => Self::Closed,
-            OPEN_GENERAL | GENERAL_TAB | BACK_GENERAL => Self::General,
-            OPEN_NAMES => Self::Names,
-            SOURCES_TAB => Self::Sources,
-            POINTS_TAB => Self::Points,
-            OPEN_BASE => Self::Base,
-            CLOSE_PANEL | DONE => Self::Closed,
+            OPEN_VIEW => current.toggle(Panel::View),
+            OPEN_CHASSIS if current.chassis() => Panel::Closed,
+            OPEN_CHASSIS => self.chassis,
+            MONITOR => Panel::Dynamics,
+            EDIT_LAYOUT => Panel::Fans,
+            OPEN_GENERAL if current.settings() => Panel::Closed,
+            OPEN_GENERAL => self.settings,
+            GENERAL_TAB => Panel::General,
+            OPEN_NAMES => Panel::Names,
+            SOURCES_TAB => Panel::Sources,
+            POINTS_TAB => Panel::Points,
+            OPEN_BASE => Panel::Base,
+            CLOSE_PANEL | DONE => Panel::Closed,
             _ => return None,
         })
     }
@@ -219,19 +276,18 @@ impl Button {
                 panel == Panel::View
             }
             OPEN_BASE => !panel.sheet(),
+            OPEN_DETAIL => matches!(panel, Panel::Fans | Panel::Sources | Panel::Points),
             CLOSE_PANEL | DONE => panel.sheet(),
             POWER..=CLOCK_OR_POWER => panel == Panel::Base,
-            AUTO..=SETUP | OPEN_NAMES => panel == Panel::General,
-            BACK_GENERAL..=RESET_NAMES => panel == Panel::Names,
+            AUTO..=SETUP => panel == Panel::General,
+            NAME_COMPONENTS..=RESET_NAMES => panel == Panel::Names,
             RENAME_FAN => panel == Panel::Fans,
-            GENERAL_TAB..=POINTS_TAB => {
-                matches!(panel, Panel::General | Panel::Sources | Panel::Points)
-            }
+            GENERAL_TAB..=POINTS_TAB | OPEN_NAMES => panel.settings(),
             GROUP_FIRST..=ROUTE_LAST => panel == Panel::Sources,
             FILTER_FIRST..=CLEAR_BINDINGS => panel == Panel::Points,
             MONITOR | EDIT_LAYOUT => panel.chassis(),
             SPIN | THERMAL | HEADER_FIRST..=HEADER_LAST => panel == Panel::Dynamics,
-            SIDE_120..=FAN_OUTSIDE => panel == Panel::Fans,
+            SIDE_120..=MOUNT_FLIPPED => panel == Panel::Fans,
             _ => false,
         }
     }
@@ -250,6 +306,7 @@ const BUTTONS: &[Button] = &[
     button(OPEN_CHASSIS, "机箱", 712, 15, 106, 38),
     button(OPEN_GENERAL, "设置", 826, 15, 106, 38),
     button(OPEN_BASE, "底座显示", 762, HEIGHT - 44, 170, 36),
+    button(OPEN_DETAIL, "查看所选详情", 268, HEIGHT - 44, 170, 36),
     button(CLOSE_PANEL, "关闭面板", 876, 96, 32, 32),
     button(POWER, "数显开关", 803, 95, 52, 34),
     button(CPU, "CPU", 500, 325, 130, 40),
@@ -260,9 +317,10 @@ const BUTTONS: &[Button] = &[
     button(RPM, "转速  RPM", 500, 497, 200, 40),
     button(CLOCK_OR_POWER, "频率  MHz", 708, 497, 200, 40),
     button(FAN, "选择风扇接口", 500, 583, 408, 40),
-    button(GENERAL_TAB, "常规", 500, 92, 84, 44),
-    button(SOURCES_TAB, "硬件来源", 592, 92, 116, 44),
-    button(POINTS_TAB, "测点管理", 716, 92, 116, 44),
+    button(GENERAL_TAB, "常规", 500, 92, 60, 44),
+    button(SOURCES_TAB, "硬件来源", 564, 92, 96, 44),
+    button(POINTS_TAB, "测点管理", 664, 92, 96, 44),
+    button(OPEN_NAMES, "硬件名称", 764, 92, 96, 44),
     button(GROUP_FIRST, "CPU 来源", 500, 182, 408, 42),
     button(161, "GPU 来源", 500, 230, 408, 42),
     button(162, "主板来源", 500, 278, 408, 42),
@@ -301,8 +359,6 @@ const BUTTONS: &[Button] = &[
     button(ADMIN, "以管理员身份重启", 738, 351, 170, 36),
     button(AUTO, "登录时自动启动", 500, 447, 179, 36),
     button(QUIT, "退出程序", 500, 683, 100, 38),
-    button(OPEN_NAMES, "硬件名称管理", 500, 615, 408, 42),
-    button(BACK_GENERAL, "返回常规", 500, 96, 78, 32),
     button(NAME_COMPONENTS, "核心硬件", 500, 150, 130, 36),
     button(NAME_FANS, "风扇", 639, 150, 130, 36),
     button(NAME_DISKS, "硬盘", 778, 150, 130, 36),
@@ -340,9 +396,6 @@ const BUTTONS: &[Button] = &[
     button(BLADE_REVERSE, "反叶", 745, 512, 163, 38),
     button(MOUNT_NORMAL, "正装 · 正面朝内", 575, 559, 162, 38),
     button(MOUNT_FLIPPED, "反装 · 正面朝外", 745, 559, 163, 38),
-    button(FAN_ASSEMBLY, "整机", 59, 607, 94, 38),
-    button(FAN_INSIDE, "从机箱内看", 160, 607, 123, 38),
-    button(FAN_OUTSIDE, "从机箱外看", 290, 607, 123, 38),
     button(DONE, "完成", 830, 683, 78, 38),
 ];
 
@@ -352,10 +405,10 @@ struct App {
     disk_index: usize,
     last_disk: Option<DiskKey>,
     panel: Panel,
+    tabs: SectionTabs,
     points: Selection,
     names: NameList,
     fan_slot: FanSlot,
-    fan_view: twin::FanView,
     settings: Settings,
     status: Status,
     worker: Worker,
@@ -368,11 +421,12 @@ struct App {
 }
 
 impl App {
-    fn sheet_base(&self, x: i32, y: i32) -> bool {
-        (self.panel.settings() || self.panel == Panel::Dynamics)
-            && x < PANEL.left
-            && !self.view.animating()
-            && self.view.pick(x, y) == twin::Part::Display
+    fn overlay_target(&self, x: i32, y: i32) -> Option<twin::Target> {
+        if self.panel == Panel::Closed || self.panel.contains(x, y + twin::TOP) || !on_model(x, y) {
+            return None;
+        }
+        let menu = (self.panel == Panel::View).then_some(VIEW_MENU.bottom);
+        self.view.overlay_target(x, y, menu)
     }
 
     fn enabled(&self, id: usize) -> bool {
@@ -385,14 +439,13 @@ impl App {
             }
             SLOT_FIRST..=SLOT_LAST => d.fans.fits(FanSlot::ORDER[id - SLOT_FIRST]),
             INSTALL => d.fans.fits(self.fan_slot),
-            BLADE_NORMAL..=MOUNT_FLIPPED | FAN_INSIDE | FAN_OUTSIDE => {
-                d.fans.installed(self.fan_slot)
-            }
+            BLADE_NORMAL..=MOUNT_FLIPPED => d.fans.installed(self.fan_slot),
             FAN => self.settings.page() == Page::CpuFan && !self.status.snapshot.fans.is_empty(),
             RPM | CLOCK_OR_POWER => self.settings.mode != Mode::Gpu,
             GROUP_FIRST..=CLEAR_BINDINGS => self.sensor_enabled(id),
             NAME_FIRST..=RESET_NAMES => self.names.enabled(id, &self.settings),
             RENAME_FAN => d.fans.installed(self.fan_slot),
+            OPEN_DETAIL => self.panel != Panel::Fans || d.fans.installed(self.fan_slot),
             AUTO => !self.preview,
             ADMIN => !self.preview && !self.admin,
             _ => true,
@@ -410,6 +463,7 @@ impl App {
             GENERAL_TAB => self.panel == Panel::General,
             SOURCES_TAB => self.panel == Panel::Sources,
             POINTS_TAB => self.panel == Panel::Points,
+            OPEN_NAMES => self.panel == Panel::Names,
             GROUP_FIRST..=CLEAR_BINDINGS => self.sensor_selected(id),
             NAME_COMPONENTS..=NAME_DISKS => self.names.selected(id),
             MONITOR => self.panel == Panel::Dynamics,
@@ -421,9 +475,6 @@ impl App {
             BLADE_REVERSE => installed && spec.reverse_blade,
             MOUNT_NORMAL => installed && !spec.flipped,
             MOUNT_FLIPPED => installed && spec.flipped,
-            FAN_ASSEMBLY => !installed || self.fan_view == twin::FanView::Assembly,
-            FAN_INSIDE => installed && self.fan_view == twin::FanView::Inside,
-            FAN_OUTSIDE => installed && self.fan_view == twin::FanView::Outside,
             TOP_VIEW => self.view.angle() == twin::Angle::Top,
             LEFT_VIEW => self.view.angle() == twin::Angle::Left,
             LABELS => self.view.labels_visible(),
@@ -453,9 +504,6 @@ impl App {
         let spec = &mut s.dynamics.fans.positions[self.fan_slot as usize];
         match id {
             SLOT_FIRST..=SLOT_LAST => self.fan_slot = FanSlot::ORDER[id - SLOT_FIRST],
-            FAN_ASSEMBLY => self.fan_view = twin::FanView::Assembly,
-            FAN_INSIDE => self.fan_view = twin::FanView::Inside,
-            FAN_OUTSIDE => self.fan_view = twin::FanView::Outside,
             SIDE_120 => s.dynamics.fans.side = SideSize::Mm120,
             SIDE_140 => s.dynamics.fans.side = SideSize::Mm140,
             INSTALL => spec.installed = !spec.installed,
@@ -780,7 +828,26 @@ fn refresh(hwnd: HWND) {
 // The three navigation buttons remain available above each panel. Hide the
 // inactive controls so neither mouse clicks nor Tab can reach them.
 fn show_panel(hwnd: HWND, next: Panel) {
-    if with_app(|a| a.panel == next) {
+    navigate(hwnd, next, None)
+}
+
+// Change the visible controls and the camera in one pass. Switching directly
+// from the sheet to a device must not repaint the previous page in between.
+fn navigate(hwnd: HWND, next: Panel, target: Option<twin::Target>) {
+    debug_assert!(target.is_none() || next == Panel::Closed);
+    if with_app(|a| a.panel == next) && target.is_none() {
+        return;
+    }
+    if let Some(target) = target
+        && with_app(|a| a.panel == Panel::Closed)
+    {
+        change_app(|a| {
+            a.view.focus_target(target);
+            a.follow_disk();
+        });
+        sync_scene(hwnd);
+        schedule_motion(hwnd);
+        refresh(hwnd);
         return;
     }
     tips(name_tips::NameTips::clear);
@@ -791,10 +858,33 @@ fn show_panel(hwnd: HWND, next: Panel) {
         change_app(|a| {
             a.view.cancel();
             a.view.clear_fan_hover();
+            let context = match a.panel {
+                Panel::Closed | Panel::View => inspector::group_for(a.view.selected),
+                Panel::Fans | Panel::Dynamics => Some(Hardware::Fans),
+                Panel::Sources | Panel::Points => Some(a.points.hardware),
+                Panel::Names if a.names.selected(NAME_FANS) => Some(Hardware::Fans),
+                Panel::Names if a.names.selected(NAME_DISKS) => Some(Hardware::Storage),
+                _ => None,
+            };
+            if let Some(group) = context {
+                match next {
+                    Panel::Points => a.points.focus(group),
+                    Panel::Names => a.names.focus(group),
+                    _ => {}
+                }
+            }
             if a.panel.sheet() != next.sheet() {
+                if a.panel == Panel::Fans {
+                    a.view.fan_editor(None);
+                }
                 a.view.panel(next.sheet(), PANEL.left / 2);
             }
             a.panel = next;
+            a.tabs.remember(next);
+            if let Some(target) = target {
+                a.view.focus_target(target);
+                a.follow_disk();
+            }
             if next == Panel::Names {
                 a.rebuild_names();
             }
@@ -816,7 +906,10 @@ fn show_panel(hwnd: HWND, next: Panel) {
                 Panel::View => GetDlgItem(hwnd, TOP_VIEW as i32),
                 Panel::Dynamics => GetDlgItem(hwnd, MONITOR as i32),
                 Panel::Fans => GetDlgItem(hwnd, EDIT_LAYOUT as i32),
-                Panel::Names => GetDlgItem(hwnd, BACK_GENERAL as i32),
+                Panel::General => GetDlgItem(hwnd, GENERAL_TAB as i32),
+                Panel::Sources => GetDlgItem(hwnd, SOURCES_TAB as i32),
+                Panel::Points => GetDlgItem(hwnd, POINTS_TAB as i32),
+                Panel::Names => GetDlgItem(hwnd, OPEN_NAMES as i32),
                 _ => GetDlgItem(hwnd, CLOSE_PANEL as i32),
             };
             SetFocus(focus);
@@ -899,18 +992,30 @@ fn apply_startup(hwnd: HWND, toggle: bool) {
 }
 
 fn command(hwnd: HWND, id: usize) {
-    if let Some(next) = with_app(|a| a.panel.navigate(id)) {
+    if let Some(next) = with_app(|a| a.tabs.navigate(a.panel, id)) {
         show_panel(hwnd, next);
         return;
     }
     match id {
+        OPEN_DETAIL => {
+            let target = with_app(|a| {
+                if a.panel == Panel::Fans {
+                    a.view.editor_target()
+                } else {
+                    Some(a.panel.hardware_target(a.points.hardware, &a.view))
+                }
+            });
+            if let Some(target) = target {
+                navigate(hwnd, Panel::Closed, Some(target));
+            }
+        }
         LABELS | EXPLODE | RESET | TOP_VIEW | LEFT_VIEW => {
             show_panel(hwnd, Panel::Closed);
             change_app(|a| match id {
                 TOP_VIEW => a.view.align(twin::Angle::Top),
                 LEFT_VIEW => a.view.align(twin::Angle::Left),
                 LABELS if !a.view.can_show_labels() => {
-                    a.view.dismiss();
+                    a.view.close_inspector();
                     a.view.hide_labels = false;
                 }
                 LABELS => a.view.hide_labels = !a.view.hide_labels,
@@ -962,9 +1067,9 @@ fn command(hwnd: HWND, id: usize) {
 fn sync_scene(hwnd: HWND) {
     let visible = unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 };
     let changed = change_app(|a| {
-        let was_moving = a.view.spinning();
+        let was_moving = (a.view.spinning(), a.view.pulsing());
         a.view
-            .fan_editor((a.panel == Panel::Fans).then_some((a.fan_slot, a.fan_view)));
+            .fan_editor((a.panel == Panel::Fans).then_some(a.fan_slot));
         // Isolated boards and the CPU package have no visible rotors.
         let fans_visible = a.panel.sheet()
             || !(matches!(
@@ -983,7 +1088,7 @@ fn sync_scene(hwnd: HWND) {
                             || (a.view.selected == twin::Part::Board
                                 && a.settings.dynamics.slots.iter().any(Option::is_some))))),
         );
-        was_moving != a.view.spinning()
+        was_moving != (a.view.spinning(), a.view.pulsing())
     });
     if changed {
         schedule_motion(hwnd);
@@ -1082,13 +1187,20 @@ fn motion_enabled() -> bool {
 // from interactive camera moves, and stop drawing entirely in the tray.
 fn schedule_motion(hwnd: HWND) {
     unsafe {
-        let (camera, fans, gpu) =
-            with_app(|a| (a.view.animating(), a.view.spinning(), a.view.using_gpu()));
-        if !camera && !fans {
+        let (camera, fans, pulse, gpu) = with_app(|a| {
+            (
+                a.view.animating(),
+                a.view.spinning(),
+                a.view.pulsing(),
+                a.view.using_gpu(),
+            )
+        });
+        if !camera && !fans && !pulse {
             KillTimer(hwnd, ANIMATION);
             return;
         }
         let interval = match (camera, gpu) {
+            (false, _) if !fans => 64,
             (true, true) => 16,
             (true, false) | (false, true) => 32,
             (false, false) => 84,
@@ -1197,18 +1309,29 @@ fn bind_fan(hwnd: HWND, drive: ch270::chassis::Drive) -> io::Result<()> {
 }
 
 fn inspect_action(hwnd: HWND, action: Action) {
+    if let Action::Sources(hardware) = action {
+        change_app(|a| a.points.focus(hardware));
+        show_panel(hwnd, Panel::Sources);
+        return;
+    }
+    if action == Action::Body {
+        return;
+    }
     if let Some(drive) = with_app(|a| a.view.active_fan) {
         match action {
+            Action::SelectFan => {
+                let Some(selected) = tray::choose_rotor(hwnd) else {
+                    return;
+                };
+                change_app(|a| {
+                    if a.view.active_fan == Some(drive) {
+                        a.view.focus_target(twin::Target::Fan(selected));
+                    }
+                });
+            }
             Action::FanConfigure => {
                 if let Some(slot) = drive.slot() {
-                    change_app(|a| {
-                        a.fan_slot = slot;
-                        a.fan_view = if a.view.fan_pose().3 < 0. {
-                            twin::FanView::Outside
-                        } else {
-                            twin::FanView::Inside
-                        };
-                    });
+                    change_app(|a| a.fan_slot = slot);
                     show_panel(hwnd, Panel::Fans);
                 }
                 return;
@@ -1263,7 +1386,8 @@ fn inspect_action(hwnd: HWND, action: Action) {
             a.disk_index = (a.disk_index as i32 + delta).rem_euclid(n) as usize;
             a.follow_disk();
         }
-        Action::Close => {
+        Action::Close => a.view.close_inspector(),
+        Action::Back => {
             a.view.dismiss();
         }
         _ => (),
@@ -1282,8 +1406,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 if with_app(|a| a.panel != Panel::Closed) {
                     let inside = with_app(|a| a.panel.contains(x, y + twin::TOP));
                     if msg == WM_LBUTTONDOWN && !inside {
-                        let base = with_app(|a| a.sheet_base(x, y));
-                        show_panel(hwnd, if base { Panel::Base } else { Panel::Closed });
+                        match with_app(|a| a.overlay_target(x, y)) {
+                            Some(twin::Target::Part(twin::Part::Display)) => {
+                                // Clicking the base again closes its panel, just like F2.
+                                show_panel(hwnd, with_app(|a| a.panel.toggle(Panel::Base)));
+                            }
+                            target => navigate(hwnd, Panel::Closed, target),
+                        }
                     }
                     return 0;
                 }
@@ -1384,7 +1513,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 ScreenToClient(hwnd, &mut p);
                 let (x, y) = model_position(p, scale(hwnd));
                 let cursor = with_app(|a| {
-                    if a.sheet_base(x, y) {
+                    if a.overlay_target(x, y).is_some() {
                         IDC_HAND
                     } else if a.panel != Panel::Closed || !on_model(x, y) {
                         IDC_ARROW
@@ -1466,7 +1595,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let reschedule = change_app(|a| {
                     let camera = a.view.animating();
                     a.view.advance(std::time::Instant::now());
-                    camera != a.view.animating() || (!a.view.animating() && !a.view.spinning())
+                    camera != a.view.animating()
+                        || (!a.view.animating() && !a.view.spinning() && !a.view.pulsing())
                 });
                 if reschedule {
                     schedule_motion(hwnd);
@@ -1514,7 +1644,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     if let Some(id) = tray::context(hwnd) {
                         // Tray commands always open their page, even if the window
                         // was minimized with the same page already selected.
-                        if let Some(panel) = Panel::Closed.navigate(id) {
+                        if let Some(panel) = SectionTabs::default().navigate(Panel::Closed, id) {
                             show(hwnd);
                             show_panel(hwnd, panel);
                         } else {
@@ -1629,10 +1759,10 @@ pub fn run() -> io::Result<()> {
             disk_index: 0,
             last_disk: None,
             panel: Panel::Closed,
+            tabs: SectionTabs::default(),
             points: Selection::default(),
             names: NameList::default(),
             fan_slot: FanSlot::SideUpper,
-            fan_view: twin::FanView::Inside,
             worker: Worker::start(settings.clone(), preview),
             settings,
             status: Status::default(),
@@ -1697,20 +1827,9 @@ pub fn run() -> io::Result<()> {
                 if msg.lParam & (1 << 30) == 0 {
                     show_panel(hwnd, panel);
                 }
-            } else if msg.message == WM_KEYDOWN
-                && msg.wParam == VK_F4 as usize
-                && with_app(|a| a.panel == Panel::Closed)
-            {
+            } else if msg.message == WM_KEYDOWN && msg.wParam == VK_F4 as usize {
                 if msg.lParam & (1 << 30) == 0 {
-                    let next = with_app(|a| {
-                        twin::DETAILS
-                            .iter()
-                            .position(|&p| p == a.view.selected)
-                            .map_or(twin::Part::Gpu, |i| {
-                                twin::DETAILS[(i + 1) % twin::DETAILS.len()]
-                            })
-                    });
-                    inspect_action(hwnd, Action::Tab(next));
+                    command(hwnd, OPEN_DETAIL);
                 }
             } else if msg.message == WM_KEYDOWN
                 && matches!(msg.wParam as u16, VK_LEFT | VK_RIGHT)
@@ -1734,9 +1853,7 @@ pub fn run() -> io::Result<()> {
                 if msg.lParam & (1 << 30) != 0 {
                     continue;
                 }
-                if with_app(|a| a.panel == Panel::Names) {
-                    show_panel(hwnd, Panel::General);
-                } else if with_app(|a| a.panel != Panel::Closed) {
+                if with_app(|a| a.panel != Panel::Closed) {
                     show_panel(hwnd, Panel::Closed);
                 } else if change_app(|a| a.view.dismiss()) {
                     sync_scene(hwnd);

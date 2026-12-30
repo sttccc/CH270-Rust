@@ -2,7 +2,6 @@
 use super::*;
 use ch270::model::Snapshot;
 pub(super) const OPEN_NAMES: usize = 190;
-pub(super) const BACK_GENERAL: usize = 191;
 pub(super) const NAME_COMPONENTS: usize = 192;
 pub(super) const NAME_FANS: usize = 193;
 pub(super) const NAME_DISKS: usize = 194;
@@ -95,6 +94,17 @@ impl Default for NameList {
     }
 }
 impl NameList {
+    pub fn focus(&mut self, hardware: Hardware) {
+        let tab = match hardware {
+            Hardware::Fans => NAME_FANS,
+            Hardware::Storage => NAME_DISKS,
+            _ => NAME_COMPONENTS,
+        };
+        if self.tab != tab {
+            self.tab = tab;
+            self.page = 0;
+        }
+    }
     pub fn selected(&self, id: usize) -> bool {
         self.tab == id
     }

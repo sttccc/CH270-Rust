@@ -92,33 +92,6 @@ impl Canvas {
             SOFT,
             DT_LEFT,
         );
-        let assembly = !installed || app.fan_view == twin::FanView::Assembly;
-        if !assembly {
-            self.name_text(
-                (20, 102, 432, 38),
-                custom.unwrap_or(&position),
-                21,
-                true,
-                INK,
-                DT_CENTER,
-            );
-            self.text(
-                (20, 144, 432, 25),
-                &format!("{}   /   {}   /   {}", fan.blade(), fan.mount(), fan.flow()),
-                15,
-                true,
-                color,
-                DT_CENTER,
-            );
-        }
-        let caption = if assembly {
-            "按安装位置查看整机布局"
-        } else if fan.flipped == (app.fan_view == twin::FanView::Inside) {
-            "背面   ·   电机支撑侧"
-        } else {
-            "正面   ·   开放侧"
-        };
-        self.text((16, 655, 440, 29), caption, 13, false, SOFT, DT_CENTER);
     }
 
     pub(super) fn fan_row(&self, b: Button, app: &App, fill: u32, ink: u32, selected: bool) {

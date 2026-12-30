@@ -52,7 +52,7 @@ impl Canvas {
     }
 
     pub(super) fn name_sheet(&self, a: &App) {
-        self.text((584, 92, 240, 42), "硬件名称管理", 18, true, INK, DT_CENTER);
+        self.block(866, 102, 1, 20, 0, RULE);
         for y in [140, 671] {
             self.block(500, y, 408, 1, 0, RULE);
         }
@@ -131,32 +131,6 @@ impl Canvas {
     }
 
     pub(super) fn name_button(&self, b: Button, a: &App, pressed: bool) {
-        if b.id == OPEN_NAMES {
-            self.block(0, 0, b.w, b.h, 8, if pressed { 0xa6eddd } else { TINT });
-            self.text((14, 0, 212, b.h), "硬件名称管理", 15, true, TEAL, DT_LEFT);
-            self.text((300, 0, 65, b.h), "F6", 13, true, TEAL, DT_RIGHT);
-            self.poly(
-                &[
-                    (380, 15),
-                    (383, 15),
-                    (389, 21),
-                    (383, 27),
-                    (380, 27),
-                    (386, 21),
-                ],
-                TEAL,
-            );
-            return;
-        }
-        if b.id == BACK_GENERAL {
-            self.block(0, 0, b.w, b.h, 7, if pressed { TINT } else { FILL });
-            self.poly(
-                &[(18, 10), (15, 10), (9, 16), (15, 22), (18, 22), (12, 16)],
-                TEAL,
-            );
-            self.text((22, 0, 48, b.h), "常规", 14, true, TEAL, DT_CENTER);
-            return;
-        }
         let Some(row) = a.names.row(b.id) else { return };
         let ink = if row.key.is_some() { INK } else { DIM };
         self.block(

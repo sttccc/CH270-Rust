@@ -26,6 +26,13 @@ pub(super) const DETAILS: [Part; 5] = [
     Part::Storage,
 ];
 
+/// A destination in the current model, independent of the open panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Target {
+    Part(Part),
+    Fan(Drive),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum Angle {
     #[default]
@@ -70,19 +77,12 @@ impl Default for Camera {
     }
 }
 
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum FanView {
-    Assembly,
-    #[default]
-    Inside,
-    Outside,
-}
-
 #[derive(Default)]
 pub(super) struct View {
     camera: Camera,
     layout: FanLayout,
-    editor: Option<(FanSlot, FanView)>,
+    editor: Option<FanSlot>,
+    pulse_start: Option<Instant>,
     pub selected: Part,
     pub active_fan: Option<Drive>,
     pub hover_fan: Option<Drive>,
@@ -150,18 +150,32 @@ impl View {
         };
         self.over_base = false;
     }
-    fn sample_slot(&self) -> Option<FanSlot> {
-        self.editor.and_then(|(slot, mode)| {
-            (mode != FanView::Assembly && self.layout.installed(slot)).then_some(slot)
-        })
+    fn installed_selection(&self) -> Option<FanSlot> {
+        self.editor.filter(|&slot| self.layout.installed(slot))
     }
-    pub fn fan_editor(&mut self, editor: Option<(FanSlot, FanView)>) {
+    pub fn editor_target(&self) -> Option<Target> {
+        self.installed_selection()
+            .map(|slot| Target::Fan(Drive::Header(slot as usize)))
+    }
+    pub fn fan_editor(&mut self, editor: Option<FanSlot>) {
         if self.editor != editor {
-            // draw() swaps the mesh when sample_drive changes, preserving
-            // the current GPU device, render targets and compiled shaders.
             self.editor = editor;
+            self.pulse_start = None;
             self.finish_motion();
         }
+    }
+    pub fn pulsing(&self) -> bool {
+        self.pulse_start.is_some()
+    }
+    /// Pulse independently of rotor speed. Keep a visible, steady marker
+    /// when the OS requests reduced motion.
+    pub fn fan_marker(&self, now: Instant) -> Option<(FanSlot, f32)> {
+        let slot = self.installed_selection()?;
+        let intensity = self.pulse_start.map_or(1., |start| {
+            let seconds = now.saturating_duration_since(start).as_secs_f32();
+            0.5 + 0.5 * (seconds * std::f32::consts::TAU / 1.4).cos()
+        });
+        Some((slot, intensity))
     }
     pub fn synchronize(&mut self, settings: &Settings, snap: &Snapshot, visible: bool) {
         self.quality = settings.quality;
@@ -190,6 +204,11 @@ impl View {
                 self.dismiss();
                 self.finish_motion();
             }
+        }
+        if visible && self.animations && self.installed_selection().is_some() {
+            self.pulse_start.get_or_insert_with(Instant::now);
+        } else {
+            self.pulse_start = None;
         }
         self.live.sync(settings, snap, self.animations && visible);
         if let Some(drive) = self.sample_drive() {
@@ -221,6 +240,7 @@ impl View {
     /// Release all scene resources before trimming the device. Lost devices
     /// are discarded; a healthy one can be reused on the next visible paint.
     pub fn suspend(&mut self) {
+        self.pulse_start = None;
         self.clear_fan_hover();
         self.cancel();
         self.flight = None;
@@ -380,6 +400,52 @@ impl View {
     pub fn pick(&self, x: i32, y: i32) -> Part {
         self.cache.borrow().image.pick(x, y, self.labels_visible())
     }
+    /// A sheet hides the labels. A floating menu moves the right column
+    /// but must not expose the case behind an inspector or fan editor.
+    pub fn overlay_target(&self, x: i32, y: i32, menu_bottom: Option<i32>) -> Option<Target> {
+        if self.editor.is_some() || self.animating() || (!self.sheet_open && self.details()) {
+            return None;
+        }
+        let cache = self.cache.borrow();
+        if menu_bottom.is_some()
+            && self.labels_visible()
+            && let Some(label) = cache
+                .image
+                .placed_labels(menu_bottom)
+                .find(|l| l.contains(x, y))
+        {
+            return Some(match (label.slot, label.part) {
+                (Some(slot), _) => Target::Fan(Drive::Header(slot as usize)),
+                (_, Part::Fan) => Target::Fan(Drive::Cpu),
+                (_, part) => Target::Part(part),
+            });
+        }
+        let part = cache.image.pick(x, y, false);
+        match part {
+            Part::Case | Part::Empty => None,
+            Part::Gpu => Some(Target::Part(Part::Gpu)),
+            _ => Some(
+                cache
+                    .image
+                    .fan_at(x, y, false)
+                    .map_or(Target::Part(part), Target::Fan),
+            ),
+        }
+    }
+
+    /// Direct navigation never toggles the destination off. In particular
+    /// selecting the same part while closing a sheet restores its camera.
+    pub fn focus_target(&mut self, target: Target) {
+        match target {
+            Target::Fan(drive) if self.active_fan != Some(drive) => self.inspect_fan(drive),
+            Target::Part(part)
+                if part != self.selected && !matches!(part, Part::Empty | Part::Display) =>
+            {
+                self.inspect(part, 0, 0);
+            }
+            _ => {}
+        }
+    }
     pub fn board_target(&self, x: i32, y: i32) -> Option<Part> {
         let pins = self.cache.borrow().image.board_pins;
         [(0, Part::Cpu), (3, Part::Memory)]
@@ -482,25 +548,15 @@ impl View {
             f.frame()
         } else if let Some(x) = preview_center {
             let mut camera = Camera::panel(x);
-            if let Some((slot, view)) = self.editor {
-                if self.sample_slot().is_some() {
-                    camera.yaw = if view == FanView::Inside {
-                        0.34
-                    } else {
-                        std::f32::consts::PI - 0.34
-                    };
-                    camera.pitch = 0.22;
-                    camera.zoom = 325. / self.layout.diameter(slot) as f32;
-                    camera.offset.1 = -4.;
-                } else {
-                    camera.zoom = 0.84;
-                    camera.offset.1 = -26.;
-                    (camera.yaw, camera.pitch) = match slot {
-                        FanSlot::TopLeft | FanSlot::TopRight => (0.22, 1.03),
-                        FanSlot::Bottom => (0.18, -1.05),
-                        _ => (-1.23, 0.10),
-                    };
-                }
+            if let Some(slot) = self.editor {
+                // Frame the entire case from the mounting side, keeping
+                // the camera fixed while selecting fans on the same face.
+                camera.zoom = 0.96;
+                (camera.yaw, camera.pitch) = match slot {
+                    FanSlot::TopLeft | FanSlot::TopRight => (0.22, 1.16),
+                    FanSlot::Bottom => (0.18, -1.05),
+                    _ => (-1.23, 0.10),
+                };
             }
             (camera, Part::Empty)
         } else {
@@ -648,6 +704,12 @@ pub(super) struct Label {
     pub pos: (i32, i32),
     pub pin: V,
     pub slot: Option<FanSlot>,
+}
+impl Label {
+    fn contains(&self, x: i32, y: i32) -> bool {
+        let (l, t) = self.pos;
+        (l..l + 132).contains(&x) && (t..t + 81).contains(&y)
+    }
 }
 const fn tag(part: Part, x: i32, y: i32, pin: V) -> Label {
     Label {

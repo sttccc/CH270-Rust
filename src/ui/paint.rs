@@ -5,6 +5,7 @@ use windows_sys::Win32::UI::Controls::{ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT,
 use ch270::chassis::Drive;
 use twin::Part;
 mod fan_info;
+pub(super) use fan_info::MENU_ORIGIN as FAN_MENU_ORIGIN;
 mod fans;
 mod general;
 pub(super) mod inspector;
@@ -301,7 +302,7 @@ impl Canvas {
             a.panel.sheet().then_some(PANEL.left / 2),
             twin::display(&a.settings, &a.status.snapshot),
             |image| {
-                self.model(image);
+                self.model(image, a.view.fan_marker(std::time::Instant::now()));
                 if !a.panel.sheet() && a.view.labels_visible() {
                     self.labels(a, image);
                 }
@@ -321,13 +322,13 @@ impl Canvas {
         );
         self.block(0, HEIGHT - 52, WIDTH, 1, 0, RULE);
         if a.panel.sheet() {
+            let (width, hint) = match a.panel {
+                Panel::Fans | Panel::Sources | Panel::Points => (268, "点击空白处或按 Esc 返回"),
+                _ => (PANEL.left, "点部件查看详情    ·    点击空白处或按 Esc 返回"),
+            };
             self.text(
-                (0, HEIGHT - 51, PANEL.left, 51),
-                if a.panel == Panel::Names {
-                    "按 Esc 返回常规设置    ·    点击空白处返回原视角"
-                } else {
-                    "点击空白处或按 Esc 返回原视角"
-                },
+                (0, HEIGHT - 51, width, 51),
+                hint,
                 13,
                 false,
                 SOFT,
@@ -363,7 +364,7 @@ impl Canvas {
         }
     }
 
-    fn model(&self, image: &twin::Image) {
+    fn model(&self, image: &twin::Image, marker: Option<(FanSlot, f32)>) {
         let (w, h) = (image.width as i32, image.height as i32);
         let y = self.s(twin::TOP);
         if let Some((pixels, width, height)) = self.dib
@@ -376,15 +377,22 @@ impl Canvas {
             // Finish any queued GDI work before touching the selected bitmap.
             // This canvas and the allocation are owned by the UI thread until
             // Surface::drop restores the old bitmap.
-            unsafe {
+            let frame = unsafe {
                 GdiFlush();
-                std::ptr::copy_nonoverlapping(
-                    image.pixels.as_ptr(),
+                std::slice::from_raw_parts_mut(
                     pixels.add(y as usize * image.width),
                     image.pixels.len(),
-                );
+                )
+            };
+            frame.copy_from_slice(&image.pixels);
+            if let Some((slot, strength)) = marker {
+                image.highlight_fan(frame, slot, strength);
             }
             return;
+        }
+        let mut frame = std::borrow::Cow::Borrowed(image.pixels.as_slice());
+        if let Some((slot, strength)) = marker {
+            image.highlight_fan(frame.to_mut(), slot, strength);
         }
         let bitmap = bitmap_info(w, h);
         unsafe {
@@ -398,7 +406,7 @@ impl Canvas {
                 0,
                 0,
                 h as u32,
-                image.pixels.as_ptr().cast(),
+                frame.as_ptr().cast(),
                 &bitmap,
                 DIB_RGB_COLORS,
             );
@@ -532,10 +540,8 @@ impl Canvas {
         let snap = &a.status.snapshot;
         let s = &a.settings;
         let angle = image.angle;
-        // The open view menu consumes clicks. Flow the entire right column
-        // below its shadow until the regular hit boxes become active again.
-        let mut next = VIEW_MENU.bottom + 30;
-        for (i, tag) in image.labels.iter().enumerate() {
+        let menu = (a.panel == Panel::View).then_some(VIEW_MENU.bottom);
+        for (i, tag) in image.placed_labels(menu).enumerate() {
             let (x, top) = tag.pos;
             let part = tag.part;
             let custom = match part {
@@ -556,11 +562,7 @@ impl Canvas {
             };
             let focus = a.view.selected == part;
             let right = x > twin::WIDTH / 2;
-            let mut y = top + twin::TOP;
-            if a.panel == Panel::View && right {
-                y = y.max(next);
-                next = y + 116;
-            }
+            let y = top + twin::TOP;
             let start = if right { x - 4 } else { x + 136 };
             let mid = y + 14;
             if let Some((px, py)) = image.anchors[i] {
@@ -916,7 +918,11 @@ impl Canvas {
         }
         self.text(
             (623, HEIGHT - 51, 109, 51),
-            "空白处 / Esc 返回",
+            if p == Part::Gpu && a.view.pcb() {
+                "Esc 返回整卡"
+            } else {
+                "空白处 / Esc 返回"
+            },
             12,
             false,
             SOFT,
@@ -1328,27 +1334,45 @@ impl Canvas {
             (FILL, INK)
         };
         match b.id {
-            OPEN_NAMES | BACK_GENERAL | NAME_FIRST..=NAME_LAST => self.name_button(b, app, pressed),
+            NAME_FIRST..=NAME_LAST => self.name_button(b, app, pressed),
             OPEN_VIEW | OPEN_CHASSIS | OPEN_GENERAL => self.nav_button(b, selected, pressed),
-            MONITOR | EDIT_LAYOUT | GENERAL_TAB..=POINTS_TAB => {
+            MONITOR | EDIT_LAYOUT | GENERAL_TAB..=POINTS_TAB | OPEN_NAMES => {
                 self.tab_button(b, selected, pressed)
             }
             GROUP_FIRST..=GROUP_LAST | POINT_FIRST..=POINT_LAST => {
                 self.sensor_row(b, app, fill, text, selected)
             }
             LABELS | EXPLODE => self.view_toggle(b, selected, pressed),
-            OPEN_BASE => {
+            OPEN_BASE | OPEN_DETAIL => {
+                let (label, key) = match b.id {
+                    OPEN_BASE => (b.text, "F2"),
+                    _ if app.panel == Panel::Fans => ("查看风扇详情", "F4"),
+                    _ => ("查看硬件详情", "F4"),
+                };
                 self.text(
                     (0, 0, 125, b.h),
-                    b.text,
+                    label,
                     13,
                     true,
-                    if pressed { INK } else { TEAL },
+                    if dim {
+                        DIM
+                    } else if pressed {
+                        INK
+                    } else {
+                        TEAL
+                    },
                     DT_RIGHT,
                 );
                 self.block(136, 6, 34, 24, 5, if pressed { TINT } else { RULE });
                 self.block(137, 7, 32, 22, 4, if pressed { TINT } else { FILL });
-                self.text((136, 6, 34, 24), "F2", 13, true, SOFT, DT_CENTER);
+                self.text(
+                    (136, 6, 34, 24),
+                    key,
+                    13,
+                    true,
+                    if dim { DIM } else { SOFT },
+                    DT_CENTER,
+                );
             }
             CLOSE_PANEL => {
                 if pressed {

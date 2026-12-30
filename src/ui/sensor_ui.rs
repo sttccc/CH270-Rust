@@ -46,6 +46,18 @@ impl Default for Selection {
     }
 }
 
+impl Selection {
+    // Keep the point and page when reopening the same component.
+    pub(super) fn focus(&mut self, hardware: Hardware) {
+        if self.hardware != hardware {
+            *self = Self {
+                hardware,
+                ..Default::default()
+            };
+        }
+    }
+}
+
 impl App {
     pub(super) fn page_count(&self) -> usize {
         self.status
@@ -131,10 +143,7 @@ impl App {
                 } else {
                     FILTER_FIRST
                 };
-                self.points = Selection {
-                    hardware: Hardware::ALL[id - first],
-                    ..Default::default()
-                };
+                self.points.focus(Hardware::ALL[id - first]);
                 self.track_point();
             }
             ROUTE_FIRST..=ROUTE_LAST => {

@@ -20,6 +20,15 @@ fn only_three_top_level_actions_and_no_overlapping_controls() {
     }
     for panel in PANELS {
         let visible: Vec<_> = BUTTONS.iter().filter(|b| b.visible(panel)).collect();
+        if panel == Panel::Fans {
+            // The layout always uses the whole case. Face selection lives
+            // in the separate single-fan inspector.
+            assert!(
+                visible
+                    .iter()
+                    .all(|b| b.x >= PANEL.left || b.id == OPEN_DETAIL)
+            );
+        }
         let top: Vec<_> = visible
             .iter()
             .filter(|b| b.y < twin::TOP)
@@ -46,10 +55,8 @@ fn base_and_general_settings_are_exclusive() {
         for b in BUTTONS {
             let group = match b.id {
                 POWER | CPU | GPU | PSU | C | F | FAN | RPM | CLOCK_OR_POWER => Panel::Base,
-                SOURCE_AUTO..=SOURCE_DEEPCOOL | ADMIN | SETUP | AUTO | QUIT | OPEN_NAMES => {
-                    Panel::General
-                }
-                BACK_GENERAL..=RESET_NAMES => Panel::Names,
+                SOURCE_AUTO..=SOURCE_DEEPCOOL | ADMIN | SETUP | AUTO | QUIT => Panel::General,
+                NAME_COMPONENTS..=RESET_NAMES => Panel::Names,
                 RENAME_FAN => Panel::Fans,
                 GROUP_FIRST..=ROUTE_LAST => Panel::Sources,
                 FILTER_FIRST..=CLEAR_BINDINGS => Panel::Points,
@@ -67,10 +74,14 @@ fn base_and_general_settings_are_exclusive() {
 
 #[test]
 fn all_destinations_are_reachable_without_closing_the_current_sheet() {
+    let tabs = SectionTabs::default();
     for panel in PANELS {
-        assert_eq!(panel.navigate(OPEN_VIEW), Some(panel.toggle(Panel::View)));
         assert_eq!(
-            panel.navigate(OPEN_GENERAL),
+            tabs.navigate(panel, OPEN_VIEW),
+            Some(panel.toggle(Panel::View))
+        );
+        assert_eq!(
+            tabs.navigate(panel, OPEN_GENERAL),
             Some(if panel.settings() {
                 Panel::Closed
             } else {
@@ -81,16 +92,21 @@ fn all_destinations_are_reachable_without_closing_the_current_sheet() {
             panel.shortcut(VK_F5, false),
             Some(panel.toggle(Panel::Points))
         );
-        assert_eq!(panel.navigate(OPEN_NAMES), Some(Panel::Names));
-        assert_eq!(panel.navigate(BACK_GENERAL), Some(Panel::General));
+        assert_eq!(tabs.navigate(panel, OPEN_NAMES), Some(Panel::Names));
+        assert_eq!(tabs.navigate(panel, GENERAL_TAB), Some(Panel::General));
+        for id in [GENERAL_TAB, SOURCES_TAB, POINTS_TAB, OPEN_NAMES] {
+            let tab = BUTTONS.iter().find(|b| b.id == id).unwrap();
+            assert_eq!(tab.visible(panel), panel.settings());
+            assert_eq!(tab.y, 92);
+        }
         assert_eq!(
             panel.shortcut(VK_F6, false),
             Some(panel.toggle(Panel::Names))
         );
-        assert_eq!(panel.navigate(SOURCES_TAB), Some(Panel::Sources));
-        assert_eq!(panel.navigate(POINTS_TAB), Some(Panel::Points));
+        assert_eq!(tabs.navigate(panel, SOURCES_TAB), Some(Panel::Sources));
+        assert_eq!(tabs.navigate(panel, POINTS_TAB), Some(Panel::Points));
         assert_eq!(
-            panel.navigate(OPEN_CHASSIS),
+            tabs.navigate(panel, OPEN_CHASSIS),
             Some(if panel.chassis() {
                 Panel::Closed
             } else {
@@ -98,11 +114,11 @@ fn all_destinations_are_reachable_without_closing_the_current_sheet() {
             })
         );
         if panel.chassis() {
-            assert_eq!(panel.navigate(EDIT_LAYOUT), Some(Panel::Fans));
-            assert_eq!(panel.navigate(MONITOR), Some(Panel::Dynamics));
+            assert_eq!(tabs.navigate(panel, EDIT_LAYOUT), Some(Panel::Fans));
+            assert_eq!(tabs.navigate(panel, MONITOR), Some(Panel::Dynamics));
         }
         for id in [DONE, CLOSE_PANEL] {
-            assert_eq!(panel.navigate(id), Some(Panel::Closed));
+            assert_eq!(tabs.navigate(panel, id), Some(Panel::Closed));
         }
         assert_eq!(
             panel.shortcut(VK_F2, false),
@@ -120,4 +136,94 @@ fn all_destinations_are_reachable_without_closing_the_current_sheet() {
     }
     assert!(!Panel::View.sheet());
     assert!(!Panel::Closed.sheet());
+}
+
+#[test]
+fn only_top_level_buttons_resume_last_tabs_and_do_not_build_a_back_stack() {
+    let mut tabs = SectionTabs::default();
+    for next in [
+        Panel::Sources,
+        Panel::Names,
+        Panel::Fans,
+        Panel::Base,
+        Panel::View,
+        Panel::Closed,
+    ] {
+        tabs.remember(next);
+    }
+    assert_eq!(
+        tabs.navigate(Panel::Closed, OPEN_GENERAL),
+        Some(Panel::Names)
+    );
+    assert_eq!(tabs.navigate(Panel::Names, OPEN_CHASSIS), Some(Panel::Fans));
+    assert_eq!(
+        tabs.navigate(Panel::Fans, OPEN_CHASSIS),
+        Some(Panel::Closed)
+    );
+    assert_eq!(tabs.navigate(Panel::Fans, OPEN_GENERAL), Some(Panel::Names));
+    assert_eq!(
+        tabs.navigate(Panel::Names, CLOSE_PANEL),
+        Some(Panel::Closed)
+    );
+    assert_eq!(
+        Panel::Names.shortcut(VK_OEM_COMMA, true),
+        Some(Panel::General)
+    );
+    assert_eq!(Panel::Closed.shortcut(VK_F3, false), Some(Panel::Dynamics));
+    assert_eq!(
+        SectionTabs::default().navigate(Panel::Closed, OPEN_GENERAL),
+        Some(Panel::General)
+    );
+}
+
+#[test]
+fn settings_tabs_are_peers_and_keyboard_routes_round_trip_each_device() {
+    use twin::{Part, Target};
+    let direct = BUTTONS.iter().find(|b| b.id == OPEN_DETAIL).unwrap();
+    for panel in PANELS {
+        assert_eq!(
+            direct.visible(panel),
+            matches!(panel, Panel::Fans | Panel::Sources | Panel::Points)
+        );
+    }
+    let mut view = twin::View::default();
+    assert_eq!(
+        Panel::Closed.hardware_target(Hardware::Cpu, &view),
+        Target::Part(Part::Gpu)
+    );
+    for (i, part) in twin::DETAILS.into_iter().enumerate() {
+        let group = inspector::group_for(part).unwrap();
+        for panel in [Panel::Sources, Panel::Points] {
+            assert_eq!(panel.hardware_target(group, &view), Target::Part(part));
+        }
+        view.focus_target(Target::Part(part));
+        for panel in [
+            Panel::Base,
+            Panel::Dynamics,
+            Panel::General,
+            Panel::Names,
+            Panel::View,
+        ] {
+            assert_eq!(panel.hardware_target(group, &view), Target::Part(part));
+        }
+        assert_eq!(
+            Panel::Closed.hardware_target(group, &view),
+            Target::Part(twin::DETAILS[(i + 1) % twin::DETAILS.len()])
+        );
+    }
+    let mut names = NameList::default();
+    for (group, tab) in [
+        (Hardware::Storage, NAME_DISKS),
+        (Hardware::Fans, NAME_FANS),
+        (Hardware::Gpu, NAME_COMPONENTS),
+    ] {
+        names.focus(group);
+        assert!(names.selected(tab));
+    }
+    let mut points = Selection::default();
+    points.page = 3;
+    points.focus(Hardware::Cpu);
+    assert_eq!(points.page, 3);
+    points.focus(Hardware::Gpu);
+    assert_eq!((points.page, points.hardware), (0, Hardware::Gpu));
 }
