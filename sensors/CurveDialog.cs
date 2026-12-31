@@ -27,6 +27,7 @@ internal sealed class CurveDialog : Form
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
     private Step running, next = Step.Check;
+    private bool controlConfirmed;
     private long lastBeat, validUntil;
     private volatile bool interrupted;
     private Thread worker;
@@ -197,6 +198,7 @@ internal sealed class CurveDialog : Form
         if (running != Step.None || (!demo && ActiveForm != this)) return;
         if (step != Step.Check && !Ready(step)) return;
         running = step;
+        controlConfirmed = false;
         next = Step.Check;
         if (step == Step.Check)
         {
@@ -204,7 +206,7 @@ internal sealed class CurveDialog : Form
             consent.Checked = false;
         }
         stage.ForeColor = Mint;
-        stage.Text = step == Step.Check ? "正在检查" : step == Step.Test ? "正在试转" : "持续调速中";
+        stage.Text = step == Step.Check ? "正在检查" : step == Step.Test ? "正在试转" : "正在确认接管";
         expiry.Text = step == Step.Control ? "可最小化  ·  请全程在场" : "";
         details.Text = "正在核对 SYS_FAN1 和传感器读数…";
         Interlocked.Exchange(ref lastBeat, clock.ElapsedMilliseconds);
@@ -246,6 +248,11 @@ internal sealed class CurveDialog : Form
                 stage.Text = Probe.RecoveryLabel;
                 expiry.Text = "已请求释放  ·  等待转速稳定";
             }
+            else if (running == Step.Control && message.StartsWith(CurveEngine.RunningLabel, StringComparison.Ordinal))
+            {
+                controlConfirmed = true;
+                if (!interrupted) stage.Text = "持续调速中";
+            }
             details.Text = message;
         });
     }
@@ -266,7 +273,8 @@ internal sealed class CurveDialog : Form
             consent.Checked = false;
             expiry.Text = step == Step.Control && result.Ok ? "核对结果后可关闭窗口" : "需重新检查";
             if (step == Step.Control)
-                stage.Text = result.Ok ? "已停止，需重新检查" : "调速结束，请核对结果";
+                stage.Text = result.Ok ? "已停止，需重新检查" :
+                    controlConfirmed ? "调速结束，请核对结果" : "未能接管，请核对结果";
             else if (step == Step.Test)
                 stage.Text = interrupted ? "试转中止，请核对结果" : "试转未通过，请核对结果";
             else

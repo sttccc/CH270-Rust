@@ -389,6 +389,92 @@ internal static class ProbeTests
         }
     }
 
+    // Keep the initial raw reports distinct from the scheduled output read.
+    // Only the control step uses this profile. Its prerequisite pulse is normal.
+    private sealed class StartFan : CurveFan
+    {
+        internal readonly List<long> Reports = new List<long>();
+        internal long FirstSample = -1, FirstApply = -1, ReleasedAt = -1;
+        internal bool CheckedSample;
+        private long Elapsed { get { return Now - StartTime; } }
+        private bool Starting { get { return Fault != null && Active && Applied == 0; } }
+
+        private FanState InitialState()
+        {
+            if ((Fault == "delayed start" && Elapsed >= 1250) || (Fault == "reverted" && Elapsed < 500))
+                return new FanState(true, 255, base.Read());
+            // Baseline command is 66. Even a one-count change must not be
+            // mistaken for a still-pending write to the original controller.
+            int command = Fault == "other command" ? 67 : Fault == "no output change" ? 255 : 66;
+            return new FanState(Fault != "other mode", command,
+                new FanReading(967, Fault == "other duty" ? 30 : 26, 50, 42));
+        }
+        internal override FanState Inspect()
+        {
+            if (!Starting) return base.Inspect();
+            if (FirstSample < 0) Reports.Add(Elapsed);
+            else CheckedSample = true;
+            return InitialState();
+        }
+        internal override FanReading Read()
+        {
+            if (!Starting) return base.Read();
+            if (FirstSample < 0) FirstSample = Elapsed;
+            return InitialState().Feedback;
+        }
+        internal override void Apply(int duty)
+        {
+            if (Applied == 0) FirstApply = Elapsed;
+            base.Apply(duty);
+        }
+        internal override void Release()
+        {
+            ReleasedAt = Elapsed;
+            base.Release();
+        }
+        internal bool Stop() { return Cancel() || (Starting && Fault == "cancel start" && Elapsed >= 600); }
+    }
+
+    private static void StartFeedback()
+    {
+        Action<string> log = delegate {};
+        Func<bool> keep = () => false;
+        foreach (var fault in new[] { "delayed start", "never accepted", "reverted", "no output change",
+            "other command", "other mode", "other duty", "cancel start" })
+        {
+            StartFan f = null;
+            string scenario = null;
+            using (var e = new CurveEngine(true, () => f = new StartFan { Fault = scenario },
+                line => line == null ? "curve1 demo mix 50" : f.Estimate(line)))
+            {
+                Assert(e.Check(keep, log).Ok && e.Test(keep, log).Ok, "arm start " + fault);
+                scenario = fault;
+                var result = e.Control(() => f.Stop(), log);
+                bool accepted = fault == "delayed start";
+                Assert(result.Ok == (accepted || fault == "cancel start"), fault + " " + result.Summary);
+                Assert(f.Starts == 1 && f.Releases == 1 && (accepted ? f.Applied > 0 : f.Applied == 0),
+                    "single initial command and release " + fault);
+                string reports = String.Join(",", f.Reports);
+                if (accepted)
+                {
+                    Assert(reports == "0,250,500,750,1000,1250", "read-only wait for start");
+                    Assert(f.FirstSample >= 1250 && f.CheckedSample && f.FirstApply >= f.FirstSample,
+                        "confirm output independently before reducing duty");
+                }
+                else if (fault == "never accepted")
+                    Assert(reports == "0,250,500,750,1000,1250,1500,1750" && f.ReleasedAt == 1750 &&
+                        result.Summary.Contains("未确认"), "bounded wait for unchanged start command");
+                else if (fault == "reverted" || fault == "no output change")
+                    Assert(result.Summary.Contains("首条指令曾确认") && reports == "0" && f.FirstSample == 1000 && f.CheckedSample &&
+                        f.ReleasedAt == (fault == "reverted" ? 1000 : 1750), "verify first output " + fault);
+                else if (fault == "cancel start")
+                    Assert(f.FirstSample < 0 && f.ReleasedAt >= 600 && f.ReleasedAt <= 750, "cancel pending start");
+                else
+                    Assert(reports == "0" && f.ReleasedAt == 0, "reject changed start state " + fault);
+            }
+        }
+    }
+
     // At the third step the command register already holds 85%, while both
     // output feedback sources still show the previous 90% until +1250 ms.
     private sealed class DelayedOutputFan : CurveFan
@@ -523,7 +609,7 @@ internal static class ProbeTests
                 Assert(result.Ok == success && f.Starts == writes && f.Releases == writes, "release " + fault + " " + result.Summary);
                 if (fault == "manual" || fault == "auto")
                     Assert(f.Applied == 8 && result.Summary.Contains(f.Automatic ? "自动" : "手动"), "normal ticks " + fault);
-                if (fault == "end read") Assert(f.Checks == 5, "inspect despite missing last sample");
+                if (fault == "end read") Assert(f.Checks == 6, "inspect despite missing last sample");
                 if (fault == "spike" || fault == "hot" || fault == "hot GPU" || fault == "closed" || fault == "late pipe")
                     Assert(f.Applied == 0, "never lower " + fault);
                 Assert(!e.Control(keep, log).Ok && stage == 3, "one shot authorization " + fault);
@@ -549,6 +635,7 @@ internal static class ProbeTests
         Curves();
         PulseFeedback();
         Recovery();
+        StartFeedback();
         OutputFeedback();
         var read = new Fake();
         Assert(read.Test(false).Ok && read.Pulses == 0 && read.Releases == 0, "preflight never writes");
