@@ -69,6 +69,7 @@ internal abstract class ProbeChannel : IDisposable
         StopRequested = null;
     }
     internal virtual void CheckExclusive() {}
+    internal virtual bool MsiBackground { get { return false; } }
     internal abstract FanState Inspect();
     internal abstract FanReading Read();
     internal abstract void Pulse100(Func<bool> cancelled);

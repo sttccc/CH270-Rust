@@ -1,6 +1,6 @@
 # CH270 Rust
 
-**v0.6.0-alpha.3.1 本地开发预览 · Windows 10 / 11 x64**　[English](#english)
+**v0.6.0-alpha.3.2 本地开发预览 · Windows 10 / 11 x64**　[English](#english)
 
 **GitHub 正式版 v0.5.12**　[下载 ZIP](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.12/CH270-Rust-v0.5.12-Windows-x64.zip) · [SHA-256 校验文件](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.12/CH270-Rust-v0.5.12-Windows-x64.zip.sha256) · [发布说明](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.12)
 
@@ -8,7 +8,7 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 **正式版解压后运行 `ch270.exe`。** 可以使用 PawnIO、HWiNFO 或已有的 DeepCool 传感器服务，NVIDIA 显卡还可单独使用 NVML。升级时请从托盘退出旧版。只想看 3D 界面时，可运行 `.\ch270.exe --preview` 与旧版并行，不写屏、不保存设置、不更新登录任务。
 
-**想试用风扇调控？** v0.6.0 Alpha 3.1 尚未正式发布。请用本地开发包或[从源码构建](#从源码构建)，运行 `.\ch270.exe --preview` 后按 `F7` 打开[风扇曲线预演](#风扇曲线预演)。v0.5.12 正式包没有此入口。曲线不会自动下发。可用 `.\ch270.exe --fan-curve-demo` 离线演练[持续调速](#持续调速)。
+**想试用风扇调控？** v0.6.0 Alpha 3.2 尚未正式发布。请用本地开发包或[从源码构建](#从源码构建)，运行 `.\ch270.exe --preview` 后按 `F7` 打开[风扇曲线预演](#风扇曲线预演)。v0.5.12 正式包没有此入口。曲线不会自动下发。可用 `.\ch270.exe --fan-curve-demo` 离线演练[持续调速](#持续调速)。
 
 ![CH270 Rust v0.5.12 开启主界面气流后的整机视图，青绿色标示进风，浅橙色标示排风](docs/images/CH270-home-airflow.png)
 
@@ -73,7 +73,7 @@ v0.5.12 正式版一并收录 v0.5.10 的导航改进和 v0.5.11 的预览与采
 
 ## 风扇曲线预演
 
-在 **v0.6.0 Alpha 3.1** 中按 `F7`，或打开 **机箱 → 风扇调控**。目标占空比是按曲线算出的百分比，供比较散热方案使用。编辑、保存和暂存曲线均不向风扇控制器发送指令。
+在 **v0.6.0 Alpha 3.2** 中按 `F7`，或打开 **机箱 → 风扇调控**。目标占空比是按曲线算出的百分比，供比较散热方案使用。编辑、保存和暂存曲线均不向风扇控制器发送指令。
 
 1. **选择温度输入。**「实时」跟随传感器。没有读数也能试「待机」「游戏」「CPU 渲染」，或在「自定义」输入 CPU、GPU 两个整数温度，例如 `65，72`（各 20–100 °C）。模拟数据仅用于曲线计算。
 2. **选择模式。** 默认「混合取高」分别算出 CPU 和 GPU 的需求，取较大的百分比。试用默认曲线时，「游戏」由 GPU 主导，目标 78%，「CPU 渲染」由 CPU 主导，目标 87%。缺少任一路温度时，混合目标显示 `--`。也可以选「仅 CPU」「仅 GPU」，或用「固定」直接指定百分比。
@@ -87,14 +87,14 @@ v0.5.12 正式版一并收录 v0.5.10 的导航改进和 v0.5.11 的预览与采
 
 若另一个监控程序短时占用主板总线，持续调速会在本轮读数有效期内等待。超时就尝试恢复，并显示受阻步骤和等待时间。结束时的「末次核实」指调速期间最近一次已确认的输出，恢复读数另列。
 
-**Alpha 3.1 本地开发预览。** 首次使用请先演练。打开窗口、移动尚未接管的滑块、保存曲线和登录都不会调速。滑块不会改写 F7 的曲线。
+**Alpha 3.2 本地开发预览。** 首次使用请先演练。打开窗口、移动尚未接管的滑块、保存曲线和登录都不会调速。滑块不会改写 F7 的曲线。
 
 | 使用场景 | 入口 | 方案来源 |
 | --- | --- | --- |
 | 离线演练 | `.\ch270.exe --fan-curve-demo` 或普通权限、只读预览下的 `F7` →「趋势与通道」→「模拟接管」 | 默认手动。选择曲线时，命令行加载配置或默认方案，F7 使用当前草稿。所有温度和转速都是模拟数据。 |
 | 有人在场的实测 | 管理员窗口的 `F7` →「趋势与通道」→「风扇接管」，也可单独运行 `.\ch270.exe --fan-curve` | 独立命令不启动底座或托盘。曲线模式在 F7 使用已保存的曲线，独立入口缺少曲线时可选一次性内置混合方案。 |
 
-1. **核对设备。** 仅限 MS-7E92、NCT6687DR、PawnIO 和独立接到 `SYS_FAN1` 的一把机箱风扇。排除水泵、CPU 风扇和分线器。先确认 FanControl、MSI Center 等调速程序和后台服务已退出。程序会拦截已知冲突，无法识别所有控制者，也不会替你停服务。
+1. **核对设备。** 仅限 MS-7E92、NCT6687DR、PawnIO 和独立接到 `SYS_FAN1` 的一把机箱风扇。排除水泵、CPU 风扇和分线器。先退出 FanControl 等调速程序及其后台服务。仅用 MSI Center 监控或控制灯光时，可先点「只读检查」。只有窗口允许且你能确认 MSI 未调节 SYS_FAN1 时才能继续。检查无法识别所有控制者，程序不会替你停服务。
 2. **选调速方式。** 默认「手动调速」，目标预设为 60%。可拖动滑块，或按加减按钮、方向键微调 1 个百分点。手动模式只用主板 CPU Core 和系统温度做高温保护。选「曲线调速」可使用 F7 的方案。GPU 或混合曲线还需要 NVIDIA 显卡 0 的 NVML 温度。F5 测点和预演负载不参与控制。打开窗口时会验证配置，损坏、字段不全、逆向曲线或零固定值需要先在 F7 修正并保存。
 3. **检查和试转。** 在低负载下点「只读检查」。核对模式、输出和转速，勾选确认，60 秒内点「全速试转」并再次确认。满速试转约 3 秒，随后释放并观察最多 15 秒。连续两次回稳后还会核对控制器原模式与指令。更换调速方式需要重新检查。出现异常时先看恢复结果，请勿连续试转。
 4. **单独启动调速。** 试转通过并恢复后，60 秒内点「开始持续调速」。程序先确认满速指令，再核对输出。窗口显示「手动调速中」或「曲线调速中」后，分栏显示实测 RPM、实测输出和本次指令。指令与输出可能短暂不同。手动模式下可直接拖动滑块，每轮只取最新目标。升速在下一次有效采样时响应，降速每次最多 5 个百分点，曲线模式额外等待连续三次降速需求。每秒约一次，主板反馈延迟时会先复查。下限取 40% 与接管前输出中的较高值。CPU 或参与计算的 GPU 达到 80 °C、系统达到 60 °C 时请求满速。这些阈值仅用于本开发版。
@@ -363,7 +363,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 | v0.5.11 · 随 v0.5.12 发布 | 预览按程序路径复用，关闭预览释放连接，分组显示采集异常和最近成功时间，复用未变化的数显图像。 |
 | [v0.5.12 · 正式版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.12) | 新增可单独开关的主界面气流、随视角遮挡的局部薄雾、模型选扇和布局页转速绑定。合入 v0.5.10 和 v0.5.11 的改进。 |
 | v0.5.13 · 本地开发预览 | 曲线预演、实测转速对照、近 5 分钟温度趋势和候选控制通道。尚未正式发布。 |
-| v0.6.0 Alpha 3.1 · 本地开发预览 | SYS_FAN1 手动滑块、曲线调速、单会话试转与恢复回读。 |
+| v0.6.0 Alpha 3.2 · 本地开发预览 | SYS_FAN1 手动滑块、曲线调速、单会话试转与恢复回读。 |
 
 后续验证计划见[开发路线](ROADMAP.md)。
 
@@ -475,7 +475,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 .\build.ps1 -Package
 ```
 
-当前源码的构建结果位于 `dist\preview\CH270-Rust-v0.6.0-alpha.3.1-Windows-x64\`。使用 `-Package` 时，`CH270-Rust-v0.6.0-alpha.3.1-Windows-x64.zip` 及其 `.sha256` 文件会生成在 `dist\packages\`。[GitHub Actions](https://github.com/sttccc/CH270-Rust/actions/workflows/windows.yml) 会对主分支、拉取请求和 `v*` 标签执行格式检查、Clippy、单元测试与打包。云端任务不写入硬件，正式的下载文件请从 Releases 获取。
+当前源码的构建结果位于 `dist\preview\CH270-Rust-v0.6.0-alpha.3.2-Windows-x64\`。使用 `-Package` 时，`CH270-Rust-v0.6.0-alpha.3.2-Windows-x64.zip` 及其 `.sha256` 文件会生成在 `dist\packages\`。[GitHub Actions](https://github.com/sttccc/CH270-Rust/actions/workflows/windows.yml) 会对主分支、拉取请求和 `v*` 标签执行格式检查、Clippy、单元测试与打包。云端任务不写入硬件，正式的下载文件请从 Releases 获取。
 
 - 主程序使用 Rust 2024、MSVC x64 工具链和 Windows SDK。sensors/Collector.cs 使用 .NET Framework 自带的 x64 C# 编译器构建。采集子进程只接受读取请求，通过标准输入输出和 Rust 传输数据。用 `build.ps1` 构建会把采集模块、所需 DLL 和校验清单嵌入主程序。直接使用 `cargo build` 的开发版不含 PawnIO 采集组件，不能注册管理员登录任务。
 - 有完整依赖缓存时可加 `-Offline`。`sensors/packages.json` 列出了每个 NuGet 包的版本、文件及 SHA-256。第三方许可与源码说明随包附在 licenses 目录。
@@ -499,7 +499,7 @@ CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGI
 
 Verify the ZIP against the SHA-256 file and extract it to a permanent folder. Exit the old controller from the tray before starting `ch270.exe`. To try the new UI alongside an older installation, run `.\ch270.exe --preview` in PowerShell. Preview mode leaves the display, saved settings and startup entry unchanged.
 
-### Fan curve preview in the local v0.6.0-alpha.3.1 build
+### Fan curve preview in the local v0.6.0-alpha.3.2 build
 
 This development build has not been released. Use a local build with `.\ch270.exe --preview` and press `F7` to open **机箱 → 风扇调控**. The stable v0.5.12 download does not include this page.
 
@@ -507,13 +507,15 @@ Compare live temperatures with idle, gaming, CPU rendering or custom inputs. The
 
 Compare the estimate with measured RPM or open **趋势与通道** for five minutes of real temperatures and any candidate motherboard controls reported through PawnIO. Readings do not establish fan wiring or write support. **保存曲线** saves the profile in normal mode. **暂存曲线** keeps it in memory until the preview exits. Editing or saving curves never starts a physical fan test.
 
-### Attended curve control in Alpha 3.1
+### Attended curve control in Alpha 3.2
 
 The controller allows brief contention for the motherboard bus within the current sample deadline. A timeout stops control and triggers a restoration attempt. The most recent verified output during control is shown separately from the restored baseline.
 
 Use `.\ch270.exe --fan-curve-demo` to rehearse with simulated data. Hardware operation remains unverified. The separate elevated `.\ch270.exe --fan-curve` window requires PawnIO and one independently wired case fan on SYS_FAN1 of the MS-7E92 with NCT6687DR. It uses your saved F7 profile. If no profile exists, you can explicitly opt into the built-in mixed curve for this session only. Incomplete profiles block startup. Exit competing controllers and their services first. CPU uses the board's CPU Core reading. GPU and mixed profiles require NVIDIA GPU 0 via NVML.
 
 The control window defaults to a temporary 60% manual slider. It never saves the slider value to the curve profile. Pick the adjacent curve option to use the selected profile. The manual path uses board CPU and system temperatures and does not require NVML. Changing modes disarms the session. The worker keeps one motherboard instance across inspection, trial and control. It checks both the initial command and actual output before reporting active control. No write is repeated while waiting for readback.
+
+If MSI Center is running, the SYS_FAN1 window checks its known component layout. Only continue after confirming that MSI and other software do not manage this header. Unknown layouts, recognized motherboard fan modules and changes to the monitored background processes block or interrupt control. The separate single-header test still requires MSI to be closed.
 
 Stay present. Check the original mode and feedback, acknowledge the wiring and confirm a three-second full-speed test. The read-only check after release allows up to 15 seconds for the fan to slow down. It requires two consecutive stable readings and a separate check of the original mode and command. Only after verified recovery can you start continuous control separately. It begins at full speed with a floor of at least 40% and the original duty. Stop from the dialog and check the read-back. An initially manual header returns to its original manual command. Terminating the helper or blocking the driver can leave the last duty in effect. Control never starts automatically at logon.
 

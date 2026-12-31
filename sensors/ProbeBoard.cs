@@ -23,6 +23,8 @@ internal sealed class ProbeBoard : ProbeChannel
     private readonly ISensor rpm, output, cpu, board;
     private readonly IControl control;
     private readonly Mutex bus;
+    private readonly MsiSession msi;
+    internal override bool MsiBackground { get { return msi.Present; } }
 
     internal static int Index(int header)
     {
@@ -55,10 +57,11 @@ internal sealed class ProbeBoard : ProbeChannel
             return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
     }
 
-    internal ProbeBoard(int selected)
+    internal ProbeBoard(int selected, bool attendedControl = false)
     {
         header = selected;
         int index = Index(header);
+        msi = new MsiSession(attendedControl && header == 1);
         if (!Admin() || !Environment.UserInteractive || !PawnIo.IsInstalled)
             throw new InvalidOperationException("实机验证需要交互式管理员会话和 PawnIO。");
         var version = typeof(Computer).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>();
@@ -102,23 +105,38 @@ internal sealed class ProbeBoard : ProbeChannel
         return sensors[0];
     }
 
+    private static readonly System.Collections.Generic.HashSet<string> Writers =
+        new System.Collections.Generic.HashSet<string>(new[] {
+            "FanControl", "FanCtrl", "ArgusMonitor", "SpeedFan", "FanControl.Service", "FanControlService",
+            "LibreHardwareMonitor", "OpenHardwareMonitor", "Cooling Wizard", "CoolingWizard", "MSI.CoolingWizard",
+            "MSI_Cooling_Wizard", "MSI.CoolingWizard.Service", "MSI.UserScenario", "MSI.AICooling", "Frozr AI Cooling"
+        }, StringComparer.OrdinalIgnoreCase);
+
     internal static bool Conflict(string process)
     {
-        return new[] { "FanControl", "FanCtrl", "ArgusMonitor", "SpeedFan", "MSI.CentralServer",
-                       "MSI Center", "MSI_Center_Service", "MSI_Central_Service", "FanControl.Service",
-                       "FanControlService", "MSI.CentralServer.Host", "LibreHardwareMonitor", "OpenHardwareMonitor" }
-            .Contains(process, StringComparer.OrdinalIgnoreCase);
+        return Writers.Contains(process) || (process.StartsWith("MSI", StringComparison.OrdinalIgnoreCase)
+            && MsiSession.Cooling(process));
     }
 
-    internal override void CheckExclusive()
+    internal override void CheckExclusive() { CheckProviders(msi); }
+
+    internal static void CheckProviders(MsiSession msi)
     {
         // Best effort only. Operators must also check for other writers.
         var conflicts = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (string name in new[] { "FanControl", "FanControl.Service", "MSI_Center_Service" })
+        var background = new System.Collections.Generic.List<string>();
+        foreach (string name in new[] { "FanControl", "FanControl.Service", "MSI_Center_Service", "MSI_Case_Service" })
         {
             using (var service = new ServiceController(name))
             {
-                try { if (service.Status != ServiceControllerStatus.Stopped) conflicts.Add(name); }
+                try
+                {
+                    var status = service.Status;
+                    if (status == ServiceControllerStatus.Stopped) continue;
+                    if (status == ServiceControllerStatus.Running && MsiSession.Background(name))
+                        background.Add("service:" + name);
+                    else conflicts.Add(name);
+                }
                 catch (InvalidOperationException e)
                 {
                     var cause = e.InnerException as System.ComponentModel.Win32Exception;
@@ -134,12 +152,14 @@ internal sealed class ProbeBoard : ProbeChannel
                 string name;
                 try { name = process.ProcessName; }
                 catch (InvalidOperationException) { continue; } // Process exited.
-                if (Conflict(name)) conflicts.Add(name);
+                if (MsiSession.Background(name)) background.Add(name + ":" + process.Id);
+                else if (Conflict(name)) conflicts.Add(name);
             }
         }
         finally { foreach (var process in processes) process.Dispose(); }
         if (conflicts.Count != 0)
             throw new InvalidOperationException("请先退出可能同时调速的程序或服务。\r\n" + String.Join("、", conflicts));
+        msi.Check(background, MsiSession.ModuleBlocker);
     }
 
     private static float Value(ISensor sensor)

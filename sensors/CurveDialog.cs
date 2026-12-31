@@ -196,9 +196,7 @@ internal sealed class CurveDialog : Form
         curvePanel.Visible = !useSlider;
         next = Step.Check;
         consent.Checked = false;
-        consent.Text = demo ? "我已了解这是离线模拟，准备演练试转和持续调速。"
-            : (!useSlider && engine.Builtin) ? "我选用本次内置曲线，已确认独立机箱风扇、退出其他调速软件并全程在场。"
-            : "我已确认接口单独连接一把机箱风扇，已退出其他调速软件，并会全程在场。";
+        SetConsent(false);
         stage.Text = "待检查";
         stage.ForeColor = Mint;
         expiry.Text = "每步确认限时 60 秒";
@@ -207,6 +205,15 @@ internal sealed class CurveDialog : Form
             + "3    试转并恢复后点击「开始持续调速」。从满速起步，逐步降速。";
         slider.Minimum = 40;
         UpdateTarget();
+    }
+
+    private void SetConsent(bool msi)
+    {
+        consent.ForeColor = msi ? Alert : Ink;
+        consent.Text = demo ? "我已了解这是离线模拟，准备演练试转和持续调速。"
+            : msi ? "我确认 MSI 和其他程序均未调节 SYS_FAN1，独立接线，测试全程在场。"
+            : (!useSlider && engine.Builtin) ? "我选用本次内置曲线，已确认独立机箱风扇、退出其他调速软件并全程在场。"
+            : "我已确认接口单独连接一把机箱风扇，已退出其他调速软件，并会全程在场。";
     }
 
     private void ResetIdleSession()
@@ -289,6 +296,9 @@ internal sealed class CurveDialog : Form
             notice = "本次手动调速。只使用 CPU 和系统温度保护，不修改已保存的曲线。\r\n" + notice;
         else if (engine.Builtin)
             notice = "没有已保存的曲线。本次使用内置 CPU 与 GPU 取高方案，不修改设置。\r\n" + notice;
+        if (engine.MsiBackground)
+            notice = "MSI 后台仍在运行。没有检测到已知主板调速模块，仍无法排除其他程序写入。\r\n"
+                + "仅当确认 MSI 未调节本接口，且 SYS_FAN1 只接一把机箱风扇时才继续。\r\n" + notice;
         if (MessageBox.Show(this, question + "\r\n\r\n" + details.Text + "\r\n\r\n"
                 + notice + "\r\n持续调速需另行启动。", demo ? "确认模拟试转" : "确认实机试转",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
@@ -309,6 +319,7 @@ internal sealed class CurveDialog : Form
         {
             interrupted = false;
             consent.Checked = false;
+            SetConsent(false);
             slider.Minimum = 40;
             UpdateTarget();
         }
@@ -319,13 +330,14 @@ internal sealed class CurveDialog : Form
         Interlocked.Exchange(ref lastBeat, clock.ElapsedMilliseconds);
         UpdateButtons();
         bool selected = useSlider;
+        bool confirmedMsi = step == Step.Test && engine.MsiBackground && consent.Checked;
         operations.Add(delegate
         {
             ProbeResult result;
             try
             {
                 if (step == Step.Check) result = engine.Check(Cancelled, Progress, selected);
-                else if (step == Step.Test) result = engine.Test(Cancelled, Progress);
+                else if (step == Step.Test) result = engine.Test(Cancelled, Progress, confirmedMsi);
                 else result = engine.Control(Cancelled, Progress);
             }
             catch (Exception ex)
@@ -395,6 +407,7 @@ internal sealed class CurveDialog : Form
         if (result.Ok && step != Step.Control && !Cancelled())
         {
             next = step == Step.Check ? Step.Test : Step.Control;
+            SetConsent(engine.MsiBackground);
             slider.Minimum = engine.Minimum;
             UpdateTarget();
             validUntil = clock.ElapsedMilliseconds + LifetimeMs;

@@ -109,7 +109,7 @@ internal static class ProbeTests
                !ProbeBoard.Supported(maker, "MS-7E92", version), "unsupported board or revision");
         Assert(ProbeBoard.Conflict("fanCONTROL") && ProbeBoard.Conflict("ArgusMonitor") &&
                !ProbeBoard.Conflict("ch270-sensors"), "process filter");
-        foreach (var name in new[] { "FanControl.Service", "FanControlService", "MSI_Center_Service", "MSI.CentralServer" })
+        foreach (var name in new[] { "FanControl.Service", "FanControlService", "MSI_CoolingWizard_Service", "MSI.UserScenario" })
             Assert(ProbeBoard.Conflict(name), name);
         foreach (int header in new[] { -9, -8, -1, 0, 5, 6, 99 })
             Reject(() => ProbeBoard.Index(header), "out of range " + header);
@@ -842,14 +842,22 @@ internal static class ProbeTests
         internal readonly List<int> Writes = new List<int>();
         internal int Requests, Last = 100, LastSample = -1;
         internal bool StuckOutput, RevertCommand, WrongTarget, WrongDemand, Hot;
+        internal bool Msi, BeforeChange;
+        internal override bool MsiBackground { get { return Msi; } }
         internal override FanReading Read()
         {
             if (!Active || Starts < 2) return base.Read();
-            return new FanReading(1400, StuckOutput && Duty == 91 ? 90 : Duty, Hot ? 84 : 47, 40);
+            return new FanReading(1400, StuckOutput && Duty == 91 ? 90 : Duty, Hot ? 84 : Msi ? 77 : 47, 40);
         }
         internal override FanState Inspect()
         {
             int value = RevertCommand && Duty == 91 ? 90 : Duty;
+            if (Msi && Active && Starts == 2 && Requests == 3 && Duty == 95)
+            {
+                BeforeChange = true;
+                if (Fault == "changed command") value = 96;
+                if (Fault == "hot before change") Hot = true;
+            }
             return new FanState(true, (byte)(value * 2.55f), Read());
         }
         internal override void Apply(int duty, Func<bool> cancelled)
@@ -870,6 +878,75 @@ internal static class ProbeTests
             Last = begin || Hot ? 100 : Math.Max(Last - 5, requested);
             return "target " + (WrongTarget && !begin ? 99 : Last) + " " +
                 (WrongDemand && !begin ? requested + 1 : requested) + " -1";
+        }
+    }
+
+    private static void MsiPolicy()
+    {
+        foreach (var name in new[] { "MSI_Center_Service", "MSI_Central_Service", "MSI.CentralServer", "MSI Center",
+                                     "MSI_Case_Service", "CC_Engine_x64", "msi.centralserver.host" })
+            Assert(MsiSession.Background(name) && !ProbeBoard.Conflict(name), "classify MSI background " + name);
+        foreach (var name in new[] { "FanControl", "FanControl.Service", "FanControlService", "Cooling Wizard",
+                                     "MSI.CoolingWizard", "MSI_SmartFan", "MSI.UserScenario" })
+            Assert(!MsiSession.Background(name) && ProbeBoard.Conflict(name), "never exempt " + name);
+        foreach (var name in new[] { "Cooling Wizard", "AI Cooling", "FROZR AI Cooling", "User_Scenario",
+                                     "Fan Control", "MSI.CoolingWizard.exe", "SmartFAN", "UserScenario" })
+            Assert(MsiSession.Cooling(name), "installed module " + name);
+        foreach (var name in new[] { "Case", "Mystic Light", "SDK", "AI Engine", "Coreliquid", "Engine Lib" })
+            Assert(!MsiSession.Cooling(name), "unrelated package label " + name);
+        Assert(MsiSession.CatalogOnly("Cooling Wizard", new[] { "ID" }, 0, 3001), "known catalog ID only");
+        Assert(!MsiSession.CatalogOnly("Cooling Wizard", new[] { "ID", "Version" }, 0, 3001) &&
+               !MsiSession.CatalogOnly("Cooling Wizard", new[] { "ID" }, 1, 3001) &&
+               !MsiSession.CatalogOnly("Cooling Wizard", new[] { "ID" }, 0, 3002) &&
+               !MsiSession.CatalogOnly("User Scenario", new[] { "ID" }, 0, 3001), "ambiguous modules blocked");
+
+        var ids = new[] { "MSI.CentralServer:11", "MSI_Central_Service:22" };
+        int calls = 0;
+        Func<string> known = () => { calls++; return null; };
+        var empty = new MsiSession(true);
+        empty.Check(new string[0], known);
+        Assert(!empty.Present && calls == 0, "skip MSI inventory without MSI");
+        Reject(() => empty.Check(ids, known), "new background after inspection");
+        Reject(() => new MsiSession(false).Check(ids, known), "generic pulse remains exclusive");
+        var session = new MsiSession(true);
+        session.Check(ids, known);
+        session.Check(new[] { ids[1], ids[0] }, known);
+        Assert(session.Present && calls == 2, "stable identities, modules rechecked on each tick");
+        Reject(() => session.Check(ids, () => "unknown"), "no module inventory");
+        Reject(() => session.Check(ids, () => "Cooling Wizard"), "module installed after confirmation");
+        Reject(() => session.Check(new[] { ids[0], "MSI_Central_Service:23" }, known), "restarted MSI service");
+        Reject(() => session.Check(new string[0], known), "background stopped after inspection");
+    }
+
+    private static void MsiControl()
+    {
+        Func<bool> keep = () => false;
+        Action<string> log = delegate {};
+        foreach (string fault in new[] { "no consent", "appeared", "changed command", "hot before change", "normal" })
+        {
+            var f = new SliderFan { Msi = fault != "appeared", Fault = fault };
+            using (var engine = new CurveEngine(true, () => f, f.SimulateParent))
+            {
+                engine.SetSlider(95);
+                var check = engine.Check(keep, log, true);
+                Assert(check.Ok && check.Summary.Contains("MSI") == f.Msi && f.Starts == 0, "preflight warning " + fault);
+                f.Msi = true;
+                var test = engine.Test(keep, log, fault != "no consent");
+                if (fault == "no consent" || fault == "appeared")
+                {
+                    Assert(!test.Ok && f.Starts == 0 && !engine.MsiBackground && f.Disposals == 1, "no trial " + fault);
+                    continue;
+                }
+                Assert(test.Ok && f.Starts == 1 && f.Releases == 1, "attended pulse " + fault);
+                int frames = 0;
+                engine.Running = sample => { if (++frames == 2) engine.SetSlider(90); };
+                var result = engine.Control(() => frames >= 3, log);
+                Assert(f.BeforeChange && f.Releases == 2 && f.Disposals == 1 && !engine.MsiBackground,
+                    "check after a steady tick then release " + fault);
+                string writes = String.Join(",", f.Writes);
+                if (fault == "changed command") Assert(!result.Ok && writes == "95", "foreign command prevents a change");
+                else Assert(result.Ok && writes == (fault == "normal" ? "95,90" : "95,100"), "verified update " + fault);
+            }
         }
     }
 
@@ -938,6 +1015,8 @@ internal static class ProbeTests
         InitialControl();
         BusCoordination();
         SampleBudget();
+        MsiPolicy();
+        MsiControl();
         SessionLifetime();
         ManualControl();
         Mapping();

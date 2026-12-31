@@ -1,6 +1,6 @@
 [package]
 name = "ch270"
-version = "0.6.0-alpha.3.1"
+version = "0.6.0-alpha.3.2"
 edition = "2024"
 default-run = "ch270"
 description = "Windows controller for the DeepCool CH270 DIGITAL base"

@@ -32,7 +32,7 @@ foreach ($pkg in $packages) {
 $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $lib = Join-Path $Destination 'LibreHardwareMonitorLib.dll'
 $exe = Join-Path $Destination 'ch270-sensors.exe'
-$probe = @('Probe.cs','ProbeBoard.cs','CurveEngine.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+$probe = @('Probe.cs','ProbeBoard.cs','MsiSession.cs','CurveEngine.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
 & $csc /nologo /codepage:65001 /platform:x64 /target:exe /optimize+ "/out:$exe" "/reference:$lib" /reference:System.ServiceProcess.dll "/reference:$Destination\DiskInfoToolkit.dll" /reference:System.Web.Extensions.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:Accessibility.dll (Join-Path $PSScriptRoot 'Collector.cs') (Join-Path $PSScriptRoot 'ProbeDialog.cs') (Join-Path $PSScriptRoot 'CurveDialog.cs') (Join-Path $PSScriptRoot 'DutySlider.cs') @probe
 if ($LASTEXITCODE -ne 0) { throw 'Sensor helper build failed.' }
 

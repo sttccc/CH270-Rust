@@ -46,6 +46,7 @@ internal sealed class CurveEngine : IDisposable
     private bool manual;
     private volatile int slider = 60;
     internal int Minimum { get; private set; }
+    internal bool MsiBackground { get; private set; }
     internal Action<ControlSample> Running { get; set; }
 
     internal struct ControlSample
@@ -65,7 +66,7 @@ internal sealed class CurveEngine : IDisposable
     internal string Profile { get; private set; }
     internal bool Builtin { get; private set; }
 
-    internal CurveEngine(bool demo) : this(demo, () => demo ? (ProbeChannel)new DemoFan() : new ProbeBoard(1),
+    internal CurveEngine(bool demo) : this(demo, () => demo ? (ProbeChannel)new DemoFan() : new ProbeBoard(1, true),
                                            new CurvePipe().Exchange) {}
 
     internal CurveEngine(bool demo, Func<ProbeChannel> open, Func<string, string> exchange)
@@ -143,10 +144,13 @@ internal sealed class CurveEngine : IDisposable
         manual = useSlider;
         return Step(Stage.Check, cancelled, progress);
     }
-    internal ProbeResult Test(Func<bool> cancelled, Action<string> progress) { return Step(Stage.Test, cancelled, progress); }
+    internal ProbeResult Test(Func<bool> cancelled, Action<string> progress, bool msiConfirmed = false)
+    {
+        return Step(Stage.Test, cancelled, progress, msiConfirmed);
+    }
     internal ProbeResult Control(Func<bool> cancelled, Action<string> progress) { return Step(Stage.Control, cancelled, progress); }
 
-    private ProbeResult Step(Stage stage, Func<bool> cancelled, Action<string> progress)
+    private ProbeResult Step(Stage stage, Func<bool> cancelled, Action<string> progress, bool msiConfirmed = false)
     {
         FanState? prior = stage == Stage.Test ? checkedState : testedState;
         checkedState = testedState = null;
@@ -158,6 +162,8 @@ internal sealed class CurveEngine : IDisposable
             if (cancelled()) throw new OperationCanceledException("操作已停止。");
             if (stage != Stage.Check && (channel == null || !prior.HasValue || channel.Now >= expires))
                 throw new InvalidOperationException("请重新完成只读检查和试转。");
+            if (stage == Stage.Test && MsiBackground && !msiConfirmed)
+                throw new InvalidOperationException("尚未确认 MSI 未调节 SYS_FAN1，请重新检查。");
             if (stage == Stage.Check) channel = open();
             result = ExecuteStep(stage, prior, cancelled, progress, ref attempted);
         }
@@ -180,6 +186,8 @@ internal sealed class CurveEngine : IDisposable
     {
         var fan = channel;
         var state = Probe.Baseline(fan, true, cancelled, progress);
+        if (stage != Stage.Check && fan.MsiBackground != MsiBackground)
+            throw new InvalidOperationException("MSI 后台状态已变化，请重新检查。");
         if (prior.HasValue && !SameState(prior.Value, state))
             throw new InvalidOperationException("模式、指令或转速已变化，请重新检查。");
         int floor = Math.Max(Floor(state), Math.Max(Minimum, prior.HasValue ? Floor(prior.Value) : 40));
@@ -203,10 +211,12 @@ internal sealed class CurveEngine : IDisposable
         if (stage == Stage.Check)
         {
             checkedState = state;
+            MsiBackground = fan.MsiBackground;
             expires = fan.Now + 60000;
             return new ProbeResult(true, "SYS_FAN1  ·  原模式 " + Mode(state) + "  ·  保护下限 " + floor + "%\r\n"
                 + state.Feedback + demand.GpuLabel + (manual ? "\r\n手动设定 " : "\r\n曲线请求 ") + demand.Requested
-                + "%  ·  接管从 100% 开始，逐步降速。");
+                + "%  ·  接管从 100% 开始，逐步降速。"
+                + (MsiBackground ? "\r\nMSI 后台在运行，须确认它未调节 SYS_FAN1。" : ""));
         }
         attempted = true;
         if (stage == Stage.Control) return Follow(fan, state, floor, cancelled, progress);
@@ -280,16 +290,18 @@ internal sealed class CurveEngine : IDisposable
             }
             inspect = true;
         }
-        if (inspect)
-        {
-            var report = ConfirmCommand(fan, target, strict).Feedback;
-            if (Math.Abs(report.Duty - target) > tolerance) throw Mismatch(target, report.Duty);
-            if (!Probe.Settled(r, report) || Math.Abs(report.Cpu - r.Cpu) > 10 ||
-                Math.Abs(report.Board - r.Board) > 5)
-                throw new InvalidOperationException("主板转速或温度与独立回读不一致。");
-            r = report;
-        }
+        if (inspect) r = CrossCheck(fan, r, target, strict);
         return new FanReading(r.Rpm, r.Duty, Math.Max(cpu, r.Cpu), Math.Max(board, r.Board));
+    }
+
+    private static FanReading CrossCheck(ProbeChannel fan, FanReading r, int target, bool strict)
+    {
+        var report = ConfirmCommand(fan, target, strict).Feedback;
+        if (Math.Abs(report.Duty - target) > (strict ? 0 : 3)) throw Mismatch(target, report.Duty);
+        if (!Probe.Settled(r, report) || Math.Abs(report.Cpu - r.Cpu) > 10 ||
+            Math.Abs(report.Board - r.Board) > 5)
+            throw new InvalidOperationException("主板转速或温度与独立回读不一致。");
+        return new FanReading(report.Rpm, report.Duty, Math.Max(r.Cpu, report.Cpu), Math.Max(r.Board, report.Board));
     }
 
     // SetSoftware can return without the board accepting the command. Only
@@ -361,14 +373,26 @@ internal sealed class CurveEngine : IDisposable
                     if (now - previous > 2000) throw new TimeoutException("调速采样间隔过长。");
                     previous = now;
                     fan.LimitAccess(now + ProbeChannel.SampleMs, cancelled);
-                    var r = Feedback(fan, last, prior, tick == 1 || tick % 5 == 0 || (manual && prior != last), cancelled, manual);
+                    bool strict = manual || MsiBackground;
+                    bool inspect = tick == 1 || tick % 5 == 0 || (strict && prior != last);
+                    var r = Feedback(fan, last, prior, inspect, cancelled, strict);
                     awaitingOutput = false;
                     if (cancelled()) break;
                     if (fan.Now >= fan.AccessUntil) throw new TimeoutException("采样已过期，未发送下一档指令。");
-                    verified = r;
-                    verifiedAt = (int)((fan.Now - began) / 1000);
                     long elapsed = now - began;
                     Estimate e = Ask(false, elapsed, r, floor, last);
+                    // A background monitor cannot prove exclusive ownership.
+                    // Check the command again before a change when this tick
+                    // would otherwise have read only the output percentage.
+                    if (MsiBackground && e.Target != last && !inspect)
+                    {
+                        r = CrossCheck(fan, r, last, true);
+                        // A newer hot reading must also reset the Rust slew limiter.
+                        if ((r.Cpu >= 80 || r.Board >= 60) && e.Target < 100)
+                            e = Ask(true, elapsed, r, floor, 100);
+                    }
+                    verified = r;
+                    verifiedAt = (int)((fan.Now - began) / 1000);
                     fan.CheckExclusive();
                     if (cancelled()) break;
                     if (fan.Now >= fan.AccessUntil) throw new TimeoutException("读数或曲线响应过期。");
@@ -439,6 +463,7 @@ internal sealed class CurveEngine : IDisposable
     internal void Reset()
     {
         checkedState = testedState = null;
+        MsiBackground = false;
         Minimum = 40;
         expires = 0;
         var previous = channel;
