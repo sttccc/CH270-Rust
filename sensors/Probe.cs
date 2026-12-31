@@ -73,6 +73,8 @@ internal abstract class ProbeChannel : IDisposable
     internal abstract FanState Inspect();
     internal abstract FanReading Read();
     internal abstract void Pulse100(Func<bool> cancelled);
+    // Only the multi-channel bank supports a cold start at a verified duty.
+    internal virtual void BeginDirect(int duty, Func<bool> cancelled) { throw new NotSupportedException(); }
     internal virtual void Apply(int duty, Func<bool> cancelled) { throw new NotSupportedException(); }
     internal abstract void Release();
     public virtual void Dispose() {}

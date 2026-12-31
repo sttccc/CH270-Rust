@@ -64,7 +64,7 @@ fn curves_have_one_tab_with_a_roundtrip_to_history() {
         for button in BUTTONS {
             match button.id {
                 CURVES_TAB => assert_eq!(button.visible(panel), panel.chassis()),
-                MANUAL_CONTROL | CURVE_PREVIEW | FAN_HISTORY => {
+                MANUAL_CONTROL | CURVE_PREVIEW | FAN_HISTORY | FAN_DIRECT | FAN_LOGIN => {
                     assert_eq!(button.visible(panel), panel == Panel::FanControl)
                 }
                 CURVE_HOME | CURVE_CUSTOM | CURVE_LIVE..=CURVE_HISTORY => {

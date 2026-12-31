@@ -43,12 +43,30 @@ internal sealed partial class ProbeBoard : ProbeChannel
     internal sealed class InitialValue : ISettings
     {
         private readonly string[] keys;
+        private int[] direct;
         internal InitialValue(params int[] headers)
         {
             keys = headers.Select(h => Chip + "/control/" + WritableIndex(h) + "/control/value").ToArray();
         }
         public bool Contains(string name) { return Array.IndexOf(keys, name) >= 0; }
-        public string GetValue(string name, string value) { return Contains(name) ? "100" : value; }
+        internal void PrepareDirect(int[] duties)
+        {
+            // This settings object is private to one LHM Computer. Only
+            // preload the four known headers, in their physical slot order.
+            if (direct != null || duties == null || duties.Length != 4 || keys.Length != 4
+                || duties.Any(d => d < 1 || d > 100))
+                throw new InvalidOperationException("自动接管的初始指令无效。");
+            for (int i = 0; i < 4; i++)
+                if (keys[i] != Chip + "/control/" + WritableIndex(ManualBank.Header(i)) + "/control/value")
+                    throw new InvalidOperationException("自动接管接口与预期不一致。");
+            direct = (int[])duties.Clone();
+        }
+        public string GetValue(string name, string value)
+        {
+            int index = Array.IndexOf(keys, name);
+            if (index < 0) return value;
+            return direct == null ? "100" : direct[index].ToString(CultureInfo.InvariantCulture);
+        }
         public void SetValue(string name, string value) {}
         public void Remove(string name) {}
     }
@@ -88,7 +106,7 @@ internal sealed partial class ProbeBoard : ProbeChannel
         return new Host(new[] {selected}, attended && selected == 1);
     }
 
-    private ProbeBoard(Host shared, int selected, bool owns)
+    private ProbeBoard(Host shared, int selected, bool owns, int initial = 100)
     {
         header = selected;
         host = shared;
@@ -101,7 +119,7 @@ internal sealed partial class ProbeBoard : ProbeChannel
             output = host.Sensor(SensorType.Control, "/control/" + index, label);
             control = output.Control;
             if (control == null || control.Sensor != output || control.ControlMode != ControlMode.Undefined ||
-                control.SoftwareValue != 100 || control.MaxSoftwareValue != 100)
+                control.SoftwareValue != initial || control.MaxSoftwareValue != 100)
                 throw new InvalidOperationException("调速通道初始状态不符合要求。");
         }
         catch { Dispose(); throw; }
@@ -233,6 +251,15 @@ internal sealed partial class ProbeBoard : ProbeChannel
             || control.SoftwareValue != 100)
             throw new InvalidOperationException("控制通道未处于可接管状态。");
         WithBus(bus, cancelled, () => control.SetSoftware(100), channel: this, step: "满速请求");
+    }
+    internal override void BeginDirect(int duty, Func<bool> cancelled)
+    {
+        // The pinned LHM emits the mode event before assigning SoftwareValue.
+        // Never switch mode unless that event will use the exact first duty.
+        if (owner || duty < 1 || duty > 100 || control.ControlMode != ControlMode.Undefined
+            || control.SoftwareValue != duty)
+            throw new InvalidOperationException("控制通道初始值与自动曲线不一致。");
+        WithBus(bus, cancelled, () => control.SetSoftware(duty), channel: this, step: "自动曲线接管");
     }
     internal override void Apply(int duty, Func<bool> cancelled)
     {

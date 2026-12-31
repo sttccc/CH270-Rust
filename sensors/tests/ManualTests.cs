@@ -3,6 +3,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
+using LibreHardwareMonitor.Hardware;
 
 internal static partial class ProbeTests
 {
@@ -12,10 +14,11 @@ internal static partial class ProbeTests
         {
             private readonly ManualRig rig;
             private readonly int id;
+            private readonly long origin;
             internal bool Active;
-            internal int Duty, Starts, Stops;
-            internal Port(ManualRig rig, int i) { this.rig=rig; id=i; Duty=26+i; }
-            internal override long Now { get { return rig.Time; } }
+            internal int Duty, Starts, Stops, DirectStarts;
+            internal Port(ManualRig rig, int i) { this.rig=rig; id=i; Duty=26+i; origin=rig.Time; }
+            internal override long Now { get { return rig.Time-origin; } }
             internal override void Wait(int ms)
             {
                 if(ms<=0) throw new Exception("invalid wait");
@@ -24,6 +27,7 @@ internal static partial class ProbeTests
             internal override void CheckExclusive()
             {
                 if(Active && rig.Fault=="conflict")throw new Exception("busy");
+                if(!Active && rig.Fault=="busy startup")throw new Exception("busy startup");
             }
             internal override FanReading Read()
             {
@@ -34,6 +38,8 @@ internal static partial class ProbeTests
             }
             internal override FanState Inspect()
             {
+                if(Active && rig.Fault=="delayed mode" && id==0 && rig.ModePolls++<2)
+                    return new FanState(false,CurveEngine.ManualCommand(26),Read());
                 var state=Read();
                 int cmd=CurveEngine.ManualCommand(Duty);
                 if(Active && rig.Fault=="changed" && id==3)cmd--;
@@ -46,6 +52,16 @@ internal static partial class ProbeTests
                 Active=true;
                 Duty=100;
                 if(rig.Fault=="partial" && id==2)throw new Exception("partial start");
+            }
+            internal override void BeginDirect(int value,Func<bool> stop)
+            {
+                if(stop() || Active || rig.Seed[id]!=value || value<1 || value>100)
+                    throw new Exception("unexpected direct duty");
+                DirectStarts++;
+                Active=true;
+                Duty=value;
+                if(rig.Fault=="partial" && id==2)throw new Exception("partial start");
+                if(rig.Fault=="slow write" && id==0)rig.Time+=1550;
             }
             internal override void Apply(int value,Func<bool> stop)
             {
@@ -66,7 +82,8 @@ internal static partial class ProbeTests
 
         internal long Time;
         internal string Fault="";
-        internal int Cpu=49, SystemTemp=41, Applies, Ends, Disposes;
+        internal int Cpu=49, SystemTemp=41, Applies, Ends, Disposes, Directs, Prepared, ModePolls, Samples;
+        internal int[] Seed;
         internal readonly List<int> Released=new List<int>();
         private readonly int[] previous=new int[4], down=new int[4];
         private readonly string[] lastPlan=new string[4];
@@ -76,14 +93,30 @@ internal static partial class ProbeTests
         {
             foreach(int i in Slots) Channels[i]=new Port(this,i);
         }
+        internal override void PrepareDirect(int[] duties)
+        {
+            Prepared++;
+            Seed=duties;
+            if(Fault=="prepare")throw new Exception("failed to rebind");
+            if(Fault=="stale startup")
+            {
+                Time+=1550;
+                foreach(int i in Slots) Channels[i]=new Port(this,i);
+            }
+            if(Fault=="changed startup")At(2).Duty+=8;
+            if(Fault=="hot startup")Cpu=76;
+        }
         internal override ManualFrame Sample(bool inspect)
         {
+            Samples++;
             var frame=new ManualFrame();
             foreach(int i in Slots)
             {
                 var c=At(i);
                 if(c.Active && Fault=="slow")Time+=2200;
                 if(!c.Active || Fault!="missing" || i!=1)frame.Readings[i]=c.Read();
+                if(Fault=="settling" && Samples==1 && i==2)
+                    frame.Readings[i]=new FanReading(1500,c.Duty,Cpu,SystemTemp);
                 if(inspect)frame.States[i]=c.Inspect();
             }
             frame.Readings[Pump]=new FanReading(0,0,Cpu,SystemTemp);
@@ -97,6 +130,7 @@ internal static partial class ProbeTests
                 return "idle";
             }
             var p=request.Split(' ');
+            if(p[0]=="direct")Directs++;
             if(p[0]=="apply")Applies++;
             if(Fault=="invalid") return "outputs -1 31:99 32:100 33:100 34:100";
             if(Fault=="extra") return "outputs -1 20:100 32:100 - -";
@@ -172,6 +206,20 @@ internal static partial class ProbeTests
         }
         for(int i=0;i<4;i++)
             Assert(ProbeBoard.WritableIndex(ManualBank.Header(i))==expected[i],"manual slot "+i);
+        var duties = new[]{26,34,37,48};
+        Reject(()=>new ProbeBoard.InitialValue(1,0,2,4).PrepareDirect(duties),"misordered direct preload");
+        Reject(()=>new ProbeBoard.InitialValue(0,1,2,4).PrepareDirect(new[]{26,0,37,48}),"zero preload");
+        init.PrepareDirect(duties);
+        Reject(()=>init.PrepareDirect(duties),"direct preload may only happen once");
+        duties[0]=100;
+        for(int i=0;i<16;i++)
+        {
+            string key=ProbeBoard.Chip+"/control/"+i+"/control/";
+            int slot=Array.IndexOf(expected,i);
+            string value=slot<0?"none":new[]{"26","34","37","48"}[slot];
+            Assert(init.GetValue(key+"mode","none")=="none" && init.GetValue(key+"value","none")==value,
+                "no preload of modes, pump or unselected channel "+i);
+        }
         Reject(()=>ManualBank.Header(ManualBank.Pump),"pump has no control mapping");
         Reject(()=>ProbeBoard.WritableIndex(3),"vacant SYS_FAN3 cannot be enabled");
         Reject(()=>new ProbeBoard.InitialValue(3),"no preload for SYS_FAN3");
@@ -210,6 +258,13 @@ internal static partial class ProbeTests
         profiles.Lines[3].Minimum=92;
         Assert(profiles.Changed && profiles.Lines[2].Minimum==20,"separate floors");
         Reject(()=>new ManualProfiles(false,"manual2 demo ok "+preset),"cannot switch demo to real");
+        var login = new ManualProfiles(false,"manual2 real login "+preset,true);
+        Assert(login.Login && login.Writable && login.Lines.All(line=>line.Automatic) &&
+            login.Encode()==preset,"login profile starts automatic but persists no consent");
+        Assert(!new ManualProfiles(false,"manual2 real ok "+preset,true).Login,"ordinary automatic window is idle");
+        Reject(()=>new ManualProfiles(false,"manual2 real login "+preset),"manual window cannot use login token");
+        Reject(()=>new ManualProfiles(false,"manual2 real login "+preset.Replace("80:100","80:10"),true),
+            "login does not start with a descending curve");
     }
 
     // The controller reported full PWM in the original 3 s window but
@@ -364,11 +419,94 @@ internal static partial class ProbeTests
         }
     }
 
+    private static void DirectTests()
+    {
+        // Use the pinned Control with a fake SYS_FAN1, and record every
+        // mode/value event. Startup may emit only one event at the requested
+        // duty, never a transient zero or 100% before the real command.
+        var type=typeof(Computer).Assembly.GetType("LibreHardwareMonitor.Hardware.Control",true);
+        var settings=new ProbeBoard.InitialValue(0,1,2,4);
+        var sensor=(ISensor)new FakeSensor().GetTransparentProxy();
+        settings.PrepareDirect(new[]{42,27,31,33});
+        var c=(IControl)Activator.CreateInstance(type,sensor,settings,0f,100f);
+        Assert(c.ControlMode==ControlMode.Undefined && c.SoftwareValue==27,"direct preload remains unarmed");
+        var trace=new Events();
+        foreach(var ev in type.GetEvents(BindingFlags.Instance | BindingFlags.NonPublic))
+        {
+            var handler=Delegate.CreateDelegate(ev.EventHandlerType,trace,typeof(Events).GetMethod("Capture"));
+            ev.GetAddMethod(true).Invoke(c,new object[]{handler});
+        }
+        c.SetSoftware(27);
+        c.SetDefault();
+        Assert(String.Join(",",trace.Values)=="Software/27,Default/27","direct first mode event and restoration");
+
+        var plans=new[]{"cpu@20/20:20,100:100","max@7/20:20,100:100",
+            "gpu@20/20:20,100:100","max@60/20:20,100:100"}.Select(t=>AutoLine(t).Target).ToArray();
+        foreach(string fault in new[]{"missing lane","fixed","descending","short","null","busy startup","invalid",
+            "bad demand","bad command","bad input","gpu missing","prepare","stale startup","changed startup",
+            "hot startup","cancel seed","cancel start","slow write","partial","cancel partial","changed",
+            "missing","stall","slow","pipe","conflict","release","wrong recovery","stuck",
+            "normal","settling","delayed mode","hot gpu"})
+        {
+            var r=new ManualRig(15){Fault=fault};
+            var initial=(ManualTarget[])plans.Clone();
+            if(fault=="missing lane")initial[3]=null;
+            if(fault=="fixed")initial[2]=new ManualTarget(60,80);
+            if(fault=="descending")initial[1]=AutoLine("max@20/20:50,70:49").Target;
+            if(fault=="short")initial=initial.Take(3).ToArray();
+            if(fault=="null")initial=null;
+            if(fault=="delayed mode")initial[0]=AutoLine("cpu@20/20:26,100:26").Target;
+            if(fault=="hot gpu")r.Gpu=82;
+            int frames=0;
+            using(var engine=new ManualEngine((mask,package)=>{
+                Assert(mask==15 && package,"exact login headers and CPU package required");
+                return r;
+            },r.Reply,false))
+            {
+                engine.Reading=frame=>{
+                    frames++;
+                    if(frames==1)
+                    {
+                        int[] expected=fault=="hot gpu" ? new[]{49,100,100,100} :
+                            new[]{fault=="delayed mode"?26:49,56,56,60};
+                        Assert(frame.Commands.SequenceEqual(expected) && r.Seed.SequenceEqual(expected)
+                            && frame.Protecting==(fault=="hot gpu"),"login first output matches curve "+fault);
+                        if(fault=="normal")r.Cpu=78;
+                    }
+                    if(frames==2 && fault=="normal")
+                    {
+                        Assert(frame.Protecting && frame.Commands.SequenceEqual(new[]{100,78,56,78}),"login CPU protection");
+                        r.Cpu=49;
+                    }
+                    if(frames==3 && fault=="normal")
+                        Assert(frame.Commands[0]==100 && !frame.Protecting,"login retained falling delay");
+                };
+                var result=engine.RunDirect(initial,()=>frames>=3 || r.Time>60000 ||
+                    fault=="cancel start" || (fault=="cancel seed" && r.Prepared>0)
+                    || (fault=="cancel partial" && r.At(1).Active),delegate{});
+                bool running=new[]{"normal","settling","delayed mode","hot gpu"}.Contains(fault);
+                bool success=running || fault=="cancel partial";
+                int touched=fault=="slow write"?1:fault=="cancel partial"?2:fault=="partial"?3:
+                    running || new[]{"changed","missing","stall","slow","pipe","conflict","release",
+                    "wrong recovery","stuck"}.Contains(fault)?4:0;
+                Assert(result.Ok==success && (!running || frames==3), "direct result "+fault+" "+result.Summary);
+                Assert(r.Slots.All(i=>r.At(i).Starts==0 && r.At(i).DirectStarts==(i<touched?1:0)
+                    && !r.At(i).Active) && r.Released.SequenceEqual(Enumerable.Range(0,touched).Reverse()),
+                    "no pulse, no retry, restore touched outputs "+fault);
+                Assert(r.Prepared<=1 && r.Directs<=1 && r.Directs==r.Ends && engine.NextSlot<0,
+                    "direct link ends without arming any trial "+fault);
+                if(fault=="release" || fault=="wrong recovery")
+                    Assert(result.Summary.Contains("未能核实恢复"),"login restoration failure reported "+fault);
+            }
+        }
+    }
+
     private static void ManualTests()
     {
         DelayedTelemetry();
         ManualMappingAndEditor();
         AutoTests();
+        DirectTests();
         var monitor=new ManualRig(0);
         using(var e=new ManualEngine(m=>monitor,monitor.Reply))
         {

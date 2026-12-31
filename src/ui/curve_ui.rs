@@ -2,7 +2,10 @@
 //! single-output preview and display worker can never change its plans.
 use super::*;
 use ch270::curves::{Curves, History, Input, Mode as Profile, Point as Node};
+pub(super) use ch270::sensors::FanLogin;
 use ch270::sensors::{FanFrame, FanMonitor, FanSession};
+mod login;
+pub(super) use login::{login_command, refresh_login, schedule_login};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
@@ -33,10 +36,13 @@ pub(super) const MANUAL_CONTROL: usize = 236;
 pub(super) const CURVE_PREVIEW: usize = 237;
 pub(super) const CURVE_HOME: usize = 238;
 pub(super) const FAN_HISTORY: usize = 239;
+pub(super) const FAN_LOGIN: usize = 240;
+pub(super) const FAN_DIRECT: usize = 241;
 
 struct Session {
     handle: JoinHandle<io::Result<()>>,
     monitor: FanMonitor,
+    background: bool,
 }
 
 pub(super) fn fan_session(id: usize, preview: bool, admin: bool) -> FanSession {
@@ -67,6 +73,24 @@ pub(super) fn session_profile(mode: FanSession, saved: &Curves, draft: &Curves) 
 
 impl App {
     pub(super) fn fan_session_label(&self, id: usize) -> &'static str {
+        if id == FAN_LOGIN {
+            return match self.curve.login {
+                FanLogin::On => "登录自动接管 · 开",
+                FanLogin::Changed => "重新确认登录接管",
+                FanLogin::Off | FanLogin::Unavailable => "登录自动接管 · 关",
+            };
+        }
+        if id == FAN_DIRECT {
+            return if self.curve.pending.is_some() {
+                "取消本次接管"
+            } else if self.curve.background() && self.curve.all_active() {
+                "停止并恢复 · 4 路"
+            } else if self.curve.background() {
+                "停止并恢复"
+            } else {
+                "按曲线接管"
+            };
+        }
         if id == MANUAL_CONTROL && self.curve.open() {
             return "返回调速窗口";
         }
@@ -103,6 +127,8 @@ pub(super) struct Editor {
     custom: (u8, u8),
     session: Option<Session>,
     pub live: Option<FanFrame>,
+    pub login: FanLogin,
+    pub pending: Option<Instant>,
 }
 
 pub(super) fn position(p: Node) -> (i32, i32) {
@@ -145,7 +171,18 @@ impl Editor {
             custom: (60, 60),
             session: None,
             live: None,
+            login: FanLogin::Unavailable,
+            pending: None,
         }
+    }
+    pub(super) fn all_active(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|v| v.lanes.iter().all(Option::is_some))
+    }
+
+    pub fn background(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.background)
     }
     pub fn open(&self) -> bool {
         self.session.is_some()
@@ -167,7 +204,14 @@ impl Editor {
     }
     pub fn enabled(&self, id: usize, a: &App) -> bool {
         match id {
-            CURVE_SESSION | CURVE_CONTROL => !self.open(),
+            FAN_LOGIN => self.login != FanLogin::Unavailable,
+            FAN_DIRECT => {
+                self.pending.is_some()
+                    || self.background()
+                    || (!self.open() && self.login == FanLogin::On)
+            }
+            CURVE_SESSION | CURVE_CONTROL => !self.open() && self.pending.is_none(),
+            MANUAL_CONTROL => self.pending.is_none(),
             CURVE_PREV => self.page > 0,
             CURVE_NEXT => {
                 (self.page + 1) * paint::curve_monitor::PER_PAGE < a.status.snapshot.controls.len()
@@ -416,7 +460,13 @@ pub(super) fn curve_command(hwnd: HWND, id: usize) {
                 .name("fan-dialog".into())
                 .spawn(move || mode.run_with_profile(profile.as_ref(), &observer))
             {
-                Ok(handle) => change_app(|a| a.curve.session = Some(Session { handle, monitor })),
+                Ok(handle) => change_app(|a| {
+                    a.curve.session = Some(Session {
+                        handle,
+                        monitor,
+                        background: false,
+                    })
+                }),
                 Err(e) => error(hwnd, &format!("无法打开风扇验证窗口。{e}")),
             }
         }
@@ -478,7 +528,7 @@ unsafe extern "system" fn find_dialog(hwnd: HWND, data: LPARAM) -> i32 {
         let (pid, found) = &mut *(data as *mut (u32, HWND));
         let mut owner = 0;
         GetWindowThreadProcessId(hwnd, &mut owner);
-        if *pid != owner || IsWindowVisible(hwnd) == 0 {
+        if *pid != owner {
             return 1;
         }
         let mut title = [0u16; 96];
@@ -501,6 +551,10 @@ unsafe extern "system" fn find_dialog(hwnd: HWND, data: LPARAM) -> i32 {
 /// A pending open or release also occupies the slot. The owner must be
 /// able to finish recovery even if the user clicks Exit twice.
 pub(super) fn return_to_session() -> bool {
+    session_action(false)
+}
+
+fn session_action(stop: bool) -> bool {
     let Some(pid) = with_app(|a| a.curve.session.as_ref().map(|s| s.monitor.pid())) else {
         return false;
     };
@@ -517,6 +571,13 @@ pub(super) fn return_to_session() -> bool {
                         .is_some_and(|s| s.monitor.pid() == pid && !s.handle.is_finished())
                 })
             {
+                if stop && with_app(|a| a.curve.background()) {
+                    return PostMessageW(hwnd, WM_CLOSE, 0, 0) != 0;
+                }
+                if IsWindowVisible(hwnd) == 0 && with_app(|a| a.curve.background()) {
+                    PostMessageW(hwnd, WM_APP + 64, 0, 0);
+                    return true;
+                }
                 if IsIconic(hwnd) != 0 {
                     ShowWindowAsync(hwnd, SW_RESTORE);
                 }
@@ -531,10 +592,12 @@ pub(super) fn return_to_session() -> bool {
             }
         }
     }
-    true
+    !stop
 }
 
 pub(super) fn poll_session(hwnd: HWND) -> bool {
+    login::poll(hwnd);
+    let previous = with_app(|a| a.fan_session_label(FAN_DIRECT));
     let (done, changed) = change_app(|a| {
         let c = &mut a.curve;
         if c.session.as_ref().is_some_and(|s| s.handle.is_finished()) {
@@ -547,6 +610,7 @@ pub(super) fn poll_session(hwnd: HWND) -> bool {
         (None, changed)
     });
     if let Some(session) = done {
+        refresh_login();
         refresh(hwnd);
         if let Err(e) = session
             .handle
@@ -555,6 +619,12 @@ pub(super) fn poll_session(hwnd: HWND) -> bool {
         {
             error(hwnd, &e.to_string());
         }
+    } else if changed {
+        // Keep the accessible status in sync even with the main window in the tray.
+        let label = with_app(|a| a.fan_session_label(FAN_DIRECT));
+        if previous != label {
+            unsafe { SetWindowTextW(GetDlgItem(hwnd, FAN_DIRECT as i32), wide(label).as_ptr()) };
+        }
     }
     changed
 }
@@ -562,7 +632,7 @@ pub(super) fn poll_session(hwnd: HWND) -> bool {
 pub(super) fn refresh_live(hwnd: HWND) {
     let panel = with_app(|a| a.panel);
     let ids: &[usize] = match panel {
-        Panel::FanControl => &[MANUAL_CONTROL],
+        Panel::FanControl => &[MANUAL_CONTROL, FAN_DIRECT, FAN_LOGIN],
         Panel::Curves => &[CURVE_RPM],
         Panel::History => &[CURVE_PREV, CURVE_NEXT, CURVE_SESSION, CURVE_CONTROL],
         _ => return,

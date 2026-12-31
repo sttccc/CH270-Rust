@@ -1,5 +1,6 @@
 //! Resolve each physical group independently, sharing a provider read within a tick.
 mod curve_link;
+mod fan_login;
 mod fan_regulator;
 mod fan_session;
 mod hwinfo;
@@ -9,6 +10,7 @@ mod nvml;
 mod pawnio;
 mod routing;
 pub use crate::runtime::verify_bundle;
+pub use fan_login::FanLogin;
 pub use fan_regulator::{FanDemand, FanFrame, Source as FanInput};
 pub use fan_session::{FanMonitor, FanSession};
 pub use pawnio::installed as pawnio_installed;

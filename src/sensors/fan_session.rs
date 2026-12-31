@@ -175,6 +175,23 @@ impl FanSession {
         cmd
     }
 
+    /// Background control is confined to a verified installation and exact
+    /// approved curves. The separate simulation route can only start a demo.
+    pub fn run_login(self, monitor: &FanMonitor) -> io::Result<()> {
+        let demo = self == Self::AutoDemo;
+        if self != Self::Auto && !demo {
+            return Err(io::Error::other("登录调速只支持自动曲线。"));
+        }
+        self.authorize(crate::win::elevated())?;
+        let plans = if demo {
+            super::manual_link::Profiles::default()
+        } else {
+            super::fan_login::approved()?
+        };
+        let cmd = self.command(&crate::runtime::collector_dir()?);
+        super::manual_link::run(cmd, demo, monitor, Some(plans))
+    }
+
     /// A standalone session never starts a controller, USB worker or tray.
     pub fn run(self) -> io::Result<()> {
         self.authorize(crate::win::elevated())?;
@@ -216,6 +233,7 @@ impl FanSession {
                 cmd,
                 matches!(self, Self::ManualDemo | Self::AutoDemo),
                 monitor,
+                None,
             );
         }
         if let Some(curves) = profile {

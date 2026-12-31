@@ -1584,7 +1584,10 @@ impl Canvas {
             _ => {
                 let label = if b.id == CURVE_SAVE && app.preview {
                     "暂存曲线"
-                } else if matches!(b.id, MANUAL_CONTROL | CURVE_SESSION | CURVE_CONTROL) {
+                } else if matches!(
+                    b.id,
+                    MANUAL_CONTROL | CURVE_SESSION | CURVE_CONTROL | FAN_LOGIN | FAN_DIRECT
+                ) {
                     app.fan_session_label(b.id)
                 } else if b.id == CLOCK_OR_POWER && app.settings.mode == Mode::Psu {
                     "功率  W"

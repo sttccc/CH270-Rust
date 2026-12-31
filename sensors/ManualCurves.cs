@@ -172,16 +172,21 @@ internal sealed class ManualProfiles
 {
     internal readonly ManualCurve[] Lines;
     internal readonly bool Writable;
+    // A one-shot request from the Rust parent. Never part of a saved curve.
+    internal readonly bool Login;
     private string saved;
     internal ManualProfiles(bool demo, string header, bool automatic = false)
     {
         var fields = header.Split(' ');
         if (fields.Length != 7 || fields[0] != "manual2" || fields[1] != (demo ? "demo" : "real")
-            || (fields[2] != "ok" && fields[2] != "invalid"))
+            || (fields[2] != "ok" && fields[2] != "invalid" && !(automatic && fields[2] == "login")))
             throw new InvalidDataException("多路调速会话不匹配。");
-        Writable = fields[2] == "ok";
+        Login = fields[2] == "login";
+        Writable = fields[2] == "ok" || Login;
         Lines = fields.Skip(3).Select(ManualCurve.Decode).ToArray();
         foreach (var line in Lines) line.Automatic=automatic;
+        if (Login && Lines.Any(line=>!line.Target.Valid))
+            throw new InvalidDataException("登录接管需要四条有效的自动曲线。");
         saved = Encode();
     }
     internal string Encode() { return String.Join(" ", Lines.Select(c => c.Encode())); }

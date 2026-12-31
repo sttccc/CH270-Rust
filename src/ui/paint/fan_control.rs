@@ -129,15 +129,19 @@ impl Canvas {
             self.text((801, y, 94, 47), &rpm, 14, true, INK, DT_RIGHT);
         }
         self.text(
-            (500, 514, 408, 25),
-            "SYS_FAN3 已禁用     ·     PUMP_SYS 仅监测",
+            (500, 513, 254, 33),
+            "SYS_FAN3 禁用  ·  PUMP_SYS 仅监测",
             13,
             false,
             SOFT,
             DT_LEFT,
         );
-        let hint = if simulated {
+        let hint = if a.curve.pending.is_some() {
+            "正在等待传感器就绪，即将按已保存的四路曲线接管。"
+        } else if simulated {
             "模拟运行中，实测转速已隐藏。模拟数据不会写入底座。"
+        } else if a.curve.background() {
+            "停止后本次不再接管。关闭登录接管只影响下次登录。"
         } else if open {
             "如需退出程序，请先在调速窗口停止并恢复，然后关闭窗口。"
         } else if a.preview {
@@ -145,7 +149,12 @@ impl Canvas {
         } else if !a.admin {
             "当前仅供模拟。实机调速请在设置中以管理员身份重启。"
         } else {
-            "逐路编辑曲线或固定输出。确认接线、试转通过后才能接管。"
+            match a.curve.login {
+                FanLogin::Unavailable => "登录接管需要从当前版本的 PawnIO 管理员登录任务启动。",
+                FanLogin::On => "登录时按已确认的四路曲线接管。接线变化请先关闭此选项。",
+                FanLogin::Changed => "曲线已更改或失效。确认已保存的四路方案后重新开启。",
+                FanLogin::Off => "先保存四路曲线，再开启登录接管。也可手动管理每路风扇。",
+            }
         };
         self.text((500, 549, 408, 32), hint, 13, false, SOFT, DT_LEFT);
         self.block(500, 671, 408, 1, 0, RULE);

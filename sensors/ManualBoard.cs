@@ -11,8 +11,10 @@ internal sealed partial class ProbeBoard
     private sealed class Host : IDisposable
     {
         private readonly Computer pc;
-        private readonly IHardware io, processor;
-        private readonly ISensor cpu, board;
+        private readonly InitialValue initial;
+        private readonly IHardware processor;
+        private IHardware io;
+        private ISensor cpu, board;
         private float package;
         internal readonly Mutex Bus;
         internal readonly MsiSession Msi;
@@ -25,27 +27,44 @@ internal sealed partial class ProbeBoard
             Msi = new MsiSession(attended);
             CheckProviders(Msi);
             bool cpuFan = headers.Contains(0) || needPackage;
-            pc = new Computer(new InitialValue(headers)) { IsMotherboardEnabled = true, IsCpuEnabled = cpuFan };
+            initial = new InitialValue(headers);
+            pc = new Computer(initial) { IsMotherboardEnabled = true, IsCpuEnabled = cpuFan };
             try
             {
                 pc.Open();
                 Bus = Mutex.OpenExisting(@"Global\Access_ISABUS.HTP.Method");
-                var chips = pc.Hardware.Where(h => h.HardwareType == HardwareType.Motherboard)
-                    .SelectMany(h => h.SubHardware).Where(h => h.HardwareType == HardwareType.SuperIO &&
-                        h.Identifier.ToString() == Chip).ToArray();
-                if (chips.Length != 1) throw new InvalidOperationException("找不到唯一的 NCT6687DR 控制器。");
-                io = chips[0];
                 if (cpuFan)
                 {
                     var cpus = pc.Hardware.Where(h => h.HardwareType == HardwareType.Cpu).ToArray();
                     if (cpus.Length != 1) throw new InvalidOperationException("调速需要可核实的 CPU 温度。");
                     processor = cpus[0];
                 }
-                Update(null);
-                cpu = Sensor(SensorType.Temperature, "/temperature/0", "CPU Core");
-                board = Sensor(SensorType.Temperature, "/temperature/1", "System");
+                BindBoard();
             }
             catch { Dispose(); throw; }
+        }
+
+        private void BindBoard()
+        {
+            var chips = pc.Hardware.Where(h => h.HardwareType == HardwareType.Motherboard)
+                .SelectMany(h => h.SubHardware).Where(h => h.HardwareType == HardwareType.SuperIO &&
+                    h.Identifier.ToString() == Chip).ToArray();
+            if (chips.Length != 1) throw new InvalidOperationException("找不到唯一的 NCT6687DR 控制器。");
+            io = chips[0];
+            Update(null);
+            cpu = Sensor(SensorType.Temperature, "/temperature/0", "CPU Core");
+            board = Sensor(SensorType.Temperature, "/temperature/1", "System");
+        }
+
+        internal void PrepareDirect(int[] duties)
+        {
+            // Recreate only the still-unarmed motherboard group. Each new
+            // control reads its first software value from ISettings, without
+            // supplying a mode. Keep the CPU reader, bus and MSI identity.
+            initial.PrepareDirect(duties);
+            pc.IsMotherboardEnabled = false;
+            pc.IsMotherboardEnabled = true;
+            BindBoard();
         }
 
         internal ISensor Sensor(SensorType type, string suffix, string label)
@@ -135,6 +154,16 @@ internal sealed partial class ProbeBoard
                     Channels[i] = new ProbeBoard(host, Header(i), false);
             }
             catch { host.Dispose(); throw; }
+        }
+
+        internal override void PrepareDirect(int[] duties)
+        {
+            foreach (int i in Slots)
+                if (((ProbeBoard)Channels[i]).control.ControlMode != ControlMode.Undefined)
+                    throw new InvalidOperationException("接口已由本次会话操作过。");
+            host.PrepareDirect(duties);
+            foreach (int i in Slots)
+                Channels[i] = new ProbeBoard(host, Header(i), false, duties[i]);
         }
 
         internal override ManualFrame Sample(bool inspect)

@@ -19,12 +19,18 @@ pub(super) fn update(hwnd: HWND, create: bool) {
     let (tip, add, changed) = with_app(|a| {
         let mode = a.settings.mode.label();
         let badge = if a.preview { " · 只读预览" } else { "" };
-        let fan = if !a.curve.open() {
+        let fan = if a.curve.pending.is_some() {
+            " · 正在准备调速"
+        } else if !a.curve.open() && a.curve.login == FanLogin::Changed {
+            " · 登录曲线需确认"
+        } else if !a.curve.open() {
             ""
         } else if a.preview || !a.admin {
             " · 调速模拟"
+        } else if a.curve.all_active() {
+            " · 4 路调速中"
         } else if a.curve.live.is_some() {
-            " · 曲线或固定调速中"
+            " · 风扇调速中"
         } else {
             " · 调速窗口已打开"
         };
@@ -162,8 +168,21 @@ pub(super) fn context(hwnd: HWND) -> Option<usize> {
     menu.add(OPEN_CHASSIS, "动态监测\tF3", false);
     menu.add(EDIT_LAYOUT, "风扇布局", false);
     menu.add(CURVES_TAB, "风扇调控\tF7", false);
-    with_app(|a| {
-        menu.add(MANUAL_CONTROL, a.fan_session_label(MANUAL_CONTROL), false);
+    let control_state = |a: &App| {
+        (
+            a.curve.pending.is_some(),
+            a.curve.background(),
+            a.curve.open(),
+        )
+    };
+    let before = with_app(|a| {
+        if a.enabled(MANUAL_CONTROL) {
+            menu.add(MANUAL_CONTROL, a.fan_session_label(MANUAL_CONTROL), false);
+        }
+        if a.enabled(FAN_DIRECT) {
+            menu.add(FAN_DIRECT, a.fan_session_label(FAN_DIRECT), false);
+        }
+        control_state(a)
     });
     menu.add(OPEN_GENERAL, "设置\tCtrl+,", false);
     menu.separate();
@@ -209,7 +228,14 @@ pub(super) fn context(hwnd: HWND) -> Option<usize> {
     unsafe {
         GetCursorPos(&mut pos);
     }
-    menu.pick(hwnd, pos.x, pos.y)
+    let id = menu.pick(hwnd, pos.x, pos.y)?;
+    // Timer messages run inside TrackPopupMenu. A stale Stop must never start a session.
+    if matches!(id, FAN_DIRECT | MANUAL_CONTROL)
+        && with_app(|a| control_state(a) != before || !a.enabled(id))
+    {
+        return None;
+    }
+    Some(id)
 }
 
 fn fan_button_rect(hwnd: HWND, button: usize) -> Option<RECT> {

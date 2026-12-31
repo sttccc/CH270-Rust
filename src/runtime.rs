@@ -30,7 +30,7 @@ pub(super) fn directory(sid: &str) -> io::Result<PathBuf> {
         .join(env!("CARGO_PKG_VERSION")))
 }
 
-fn check_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn check_dir(path: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(io::Error::other("运行目录不是普通文件夹"));

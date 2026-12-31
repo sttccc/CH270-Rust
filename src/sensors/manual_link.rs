@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::{self, BufRead, BufReader, Write},
+    os::windows::fs::MetadataExt,
     path::Path,
     process::Command,
 };
@@ -21,7 +22,7 @@ fn default_sources() -> [Source; 4] {
 /// Coordinates, sensors and user-set lower limits only, never consent or active targets.
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Profiles {
+pub(super) struct Profiles {
     source: [Source; 4],
     minimum: [u8; 4],
     cpu_fan: Vec<Point>,
@@ -70,6 +71,20 @@ impl Profiles {
                     .all(|p| (20..=100).contains(&p.temp) && (1..=100).contains(&p.duty))
                 && line.windows(2).all(|w| w[0].temp < w[1].temp)
         })
+    }
+
+    pub(super) fn approved(bytes: &[u8]) -> io::Result<Self> {
+        let p: Self = serde_json::from_slice(bytes)?;
+        if !p.valid()
+            || p.lines()
+                .iter()
+                .any(|line| line.windows(2).any(|w| w[0].duty > w[1].duty))
+        {
+            return Err(io::Error::other(
+                "请先保存四路有效的自动曲线。升温时节点占空比不能下降。",
+            ));
+        }
+        Ok(p)
     }
 
     fn encode(&self) -> String {
@@ -125,7 +140,12 @@ impl Profiles {
     fn read_profile(file: &Path, legacy: bool) -> io::Result<Self> {
         match fs::symlink_metadata(file) {
             Err(e) if legacy && e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Ok(m) if m.is_file() && m.len() <= 16384 => (),
+            Ok(m)
+                if m.is_file()
+                    && m.file_attributes()
+                        & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+                        == 0
+                    && m.len() <= 16384 => {}
             _ => return Err(io::Error::other("风扇曲线文件无法读取")),
         }
         let bytes = fs::read(file)?;
@@ -177,15 +197,24 @@ impl Profiles {
     }
 }
 
-pub(super) fn run(mut cmd: Command, demo: bool, monitor: &super::FanMonitor) -> io::Result<()> {
+pub(super) fn run(
+    mut cmd: Command,
+    demo: bool,
+    monitor: &super::FanMonitor,
+    approved: Option<Profiles>,
+) -> io::Result<()> {
     let path = if demo {
         None
     } else {
         Some(Settings::path()?.with_file_name("fan-control.json"))
     };
-    let loaded = path
-        .as_deref()
-        .map_or_else(|| Ok(Profiles::default()), Profiles::load_or_import);
+    let direct = approved.is_some();
+    let loaded = match approved {
+        Some(plans) => Ok(plans),
+        None => path
+            .as_deref()
+            .map_or_else(|| Ok(Profiles::default()), Profiles::load_or_import),
+    };
     let valid = loaded.is_ok();
     let profiles = loaded.unwrap_or_default();
     let mut child = cmd.spawn()?;
@@ -193,13 +222,23 @@ pub(super) fn run(mut cmd: Command, demo: bool, monitor: &super::FanMonitor) -> 
     let result = (|| -> io::Result<()> {
         let mut tx = child.stdin.take().expect("manual input");
         let reader = BufReader::new(child.stdout.take().expect("manual output"));
-        let mut control = Controller::default();
+        let mut control = if direct {
+            Controller::for_login(profiles.encode())
+        } else {
+            Controller::default()
+        };
         let mut nvml = Nvml::default();
         writeln!(
             tx,
             "manual2 {} {} {}",
             if demo { "demo" } else { "real" },
-            if valid { "ok" } else { "invalid" },
+            if direct {
+                "login"
+            } else if valid {
+                "ok"
+            } else {
+                "invalid"
+            },
             profiles.encode()
         )?;
         for line in reader.lines() {

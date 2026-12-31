@@ -5,6 +5,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Drawing;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -42,6 +43,9 @@ internal sealed class ManualDialog : Form
     private readonly Button[] sensors=new Button[3];
     private static readonly string[] keys={"cpu","gpu","max"};
     private readonly Label annotation;
+    private readonly Label instructions;
+    private const string ManualHelp = "每路可单独编辑温度曲线和下限。勾选接口并逐路试转后，点击「开始接管」。";
+    private const int RevealMessage = 0x8040; // WM_APP + 64, matched by the Rust tray.
     private readonly ManualTarget[] applied = new ManualTarget[4];
     private readonly ManualFrame idle = new ManualFrame();
     private ManualFrame current;
@@ -73,7 +77,11 @@ internal sealed class ManualDialog : Form
         {
             var worker=new Thread(form.Work){Name="CH270 fan control",IsBackground=false};
             worker.Start();
-            try { Application.Run(form); }
+            try
+            {
+                if (profiles.Login) form.RunHidden();
+                else Application.Run(form);
+            }
             finally
             {
                 form.interrupted=true;
@@ -83,6 +91,69 @@ internal sealed class ManualDialog : Form
             }
         }
         return 0;
+    }
+
+    // Keep the message pump, UI heartbeat and power/session notifications
+    // alive without showing a window at logon. The parent can find this HWND
+    // by PID and title even before the first Show().
+    private void RunHidden()
+    {
+        using (var context=new ApplicationContext())
+        {
+            FormClosed+=delegate { context.ExitThread(); };
+            CreateHandle();
+            BeginInvoke((Action)StartLogin);
+            Application.Run(context);
+        }
+    }
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetThreadDesktop(uint thread);
+    [DllImport("user32.dll", ExactSpelling=true)]
+    private static extern bool GetUserObjectInformationW(IntPtr obj,int index,out int value,uint size,out uint needed);
+    private static bool OnInputDesktop()
+    {
+        // The user may have locked the session during the parent’s startup delay,
+        // before the helper could subscribe to SessionSwitch.
+        const int UOI_IO=6;
+        IntPtr desktop=GetThreadDesktop(GetCurrentThreadId());
+        int input;
+        uint needed;
+        return desktop!=IntPtr.Zero &&
+            GetUserObjectInformationW(desktop,UOI_IO,out input,sizeof(int),out needed) && input!=0;
+    }
+    private void StartLogin()
+    {
+        if (IsDisposed || Disposing || closing || step!=Step.Idle) return;
+        StartMonitoring();
+        var initial=SelectedPlans();
+        if (!OnInputDesktop() || interrupted || !profiles.Login || profiles.Changed || Mask!=15 ||
+            initial.Any(t=>t==null || !t.Valid || !t.Automatic))
+        {
+            stage.Text="未自动接管";
+            details.Text="桌面已锁定、会话或曲线已变化，未写入风扇。请核对各接口和曲线。";
+            instructions.Text=ManualHelp;
+            Reveal();
+            return;
+        }
+        Array.Copy(initial,applied,4);
+        StartStep(Step.Starting,"正在按曲线接管",()=>engine.RunDirect(initial,Cancelled,Progress));
+    }
+    private void Reveal()
+    {
+        if (!Visible) Show();
+        if (WindowState==FormWindowState.Minimized) WindowState=FormWindowState.Normal;
+        Activate();
+    }
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg==RevealMessage && profiles!=null && profiles.Login && !Disposing && !IsDisposed)
+        {
+            Reveal();
+            return;
+        }
+        base.WndProc(ref m);
     }
 
     private void Work()
@@ -157,11 +228,13 @@ internal sealed class ManualDialog : Form
         BackColor=Paper;ForeColor=Ink;
         ClientSize=Box(0,0,914,676).Size;
         TextAt(this,"风扇调速",23,12,142,40,Ink,24,true);
-        var badge=TextAt(this,demo?"离线模拟 · 不写硬件":"实机 · 请全程在场",150,18,150,30,demo?Teal:Orange,
+        var badge=TextAt(this,demo?"离线模拟 · 不写硬件":profiles.Login?"实机 · 自动调速":"实机 · 请全程在场",150,18,150,30,demo?Teal:Orange,
             13,true,ContentAlignment.MiddleCenter);
         badge.BackColor=demo?Pale:Color.FromArgb(255,238,217);
         hardware=TextAt(this,"CPU  -- °C      GPU  -- °C      系统  -- °C",320,12,568,38,Ink,15,true,ContentAlignment.MiddleRight);
-        TextAt(this,"每路可单独编辑温度曲线和下限。勾选接口并逐路试转后，点击「开始接管」。",24,51,866,24,Muted,14);
+        instructions=TextAt(this,profiles.Login
+            ?"按已保存的四路曲线调速。最小化后继续运行，关闭窗口会停止并恢复。"
+            :ManualHelp,24,51,866,24,Muted,14);
 
         var left=Surface(this,22,86,270,418,Color.White);
         TextAt(left,"风扇接口",15,8,113,28,Ink,15,true);
@@ -183,6 +256,7 @@ internal sealed class ManualDialog : Form
             row.Click+=delegate { SelectLane(i); };
             var tick=checks[i]=new CheckBox {Bounds=Box(219,1,34,30),CheckAlign=ContentAlignment.MiddleCenter,
                 AccessibleName="接管 "+ManualBank.Names[i],Cursor=Cursors.Hand};
+            tick.Checked=profiles.Login;
             tick.CheckedChanged+=delegate { SelectionChanged(i); };
             row.Controls.Add(tick);
         }
@@ -682,7 +756,12 @@ internal sealed class ManualDialog : Form
         countdown.Text="";
         stage.ForeColor=result.Ok?Mint:Color.FromArgb(255,192,119);
         bool controlling=action==Step.Starting;
-        if(controlling)ClearCommands();
+        bool closeRestored=profiles.Login && controlling && closing && result.Ok && !profiles.Changed;
+        if(controlling)
+        {
+            ClearCommands();
+            instructions.Text=ManualHelp;
+        }
         if(result.Ok && !controlling && !Cancelled() && Mask!=0 &&
             (action!=Step.Loading || engine.NextSlot>=0))
         {
@@ -704,19 +783,17 @@ internal sealed class ManualDialog : Form
                 if(result.Ok && pumpShown)details.Text="PUMP_SYS 仅监测。返回风扇曲线后，需重新检查所选风扇。";
             }
             else stage.Text="试转已中止";
-            if(!result.Ok || controlling)
-            {
-                if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;
-                Activate();
-            }
-            if(!result.Ok && !demo && action!=Step.Loading)
+            if((!result.Ok || controlling) && !closeRestored) Reveal();
+            // The logon panel already displays the failure and per-header
+            // recovery details. Never block it behind a second modal prompt.
+            if(!result.Ok && !demo && action!=Step.Loading && !profiles.Login)
                 MessageBox.Show(this,result.Summary,"请核对接口状态",MessageBoxButtons.OK,MessageBoxIcon.Warning);
         }
         Buttons();
         if(closing)
         {
             closing=false;
-            if(result.Ok && action!=Step.Testing && !controlling)Close();
+            if(closeRestored || (result.Ok && action!=Step.Testing && !controlling))Close();
         }
     }
 
@@ -763,17 +840,28 @@ internal sealed class ManualDialog : Form
     {
         if(e.Mode!=PowerModes.StatusChange)interrupted=true;
     }
-    protected override void OnShown(EventArgs e)
+    private void StartMonitoring()
     {
+        if(timer.Enabled)return;
         SystemEvents.SessionSwitch+=SessionChanged;
         SystemEvents.PowerModeChanged+=PowerChanged;
         Interlocked.Exchange(ref lastBeat,clock.ElapsedMilliseconds);
         timer.Start();
+    }
+    protected override void OnShown(EventArgs e)
+    {
+        StartMonitoring();
         base.OnShown(e);
     }
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        if(step!=Step.Idle)
+        if(profiles.Login && e.CloseReason==CloseReason.WindowsShutDown)
+        {
+            // Start releasing at WM_QUERYENDSESSION. Don't veto logoff for
+            // the slower readback; Run() still joins the hardware worker.
+            interrupted=true;
+        }
+        else if(step!=Step.Idle)
         {
             e.Cancel=true;
             closing=true;

@@ -59,6 +59,12 @@ internal sealed class ManualDemo : ManualBank
             active = running;
         }
         internal override void Pulse100(Func<bool> stop) { if (stop()) throw new OperationCanceledException(); Set(100,true); }
+        internal override void BeginDirect(int duty, Func<bool> stop)
+        {
+            if (active || duty < 1 || duty > 100 || stop()) throw new InvalidOperationException("模拟初始指令无效。");
+            delayedTrial=false;
+            Set(duty,true);
+        }
         internal override void Apply(int target, Func<bool> stop)
         {
             if (!active || target < 1 || target > 100 || stop()) throw new InvalidOperationException("模拟指令无效。");
@@ -78,6 +84,7 @@ internal sealed class ManualDemo : ManualBank
         for (int i=0;i<4;i++) fans[i] = new Fan(i);
         foreach(int i in Slots) Channels[i]=fans[i];
     }
+    internal override void PrepareDirect(int[] duties) { }
     internal override ManualFrame Sample(bool inspect)
     {
         var frame = new ManualFrame();

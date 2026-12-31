@@ -136,12 +136,21 @@ pub struct FanFrame {
 #[derive(Default)]
 pub(super) struct Controller {
     pub(super) frame: Option<FanFrame>,
+    // One single-use, exact four-curve ticket. Normal sessions cannot
+    // request the direct path, even with a well-formed command.
+    direct: Option<String>,
     plans: Option<[Option<Lane>; 4]>,
     last: [u8; 4],
     falling: [u8; 4],
 }
 
 impl Controller {
+    pub(super) fn for_login(approved: String) -> Self {
+        Self {
+            direct: Some(approved),
+            ..Default::default()
+        }
+    }
     #[cfg(test)]
     pub(super) fn outputs(&self) -> [u8; 4] {
         self.last
@@ -163,11 +172,21 @@ impl Controller {
         let mut parts = request.split_ascii_whitespace();
         let op = parts.next().ok_or("protocol")?;
         let preview = op == "check";
-        let begin = op == "start";
-        if !matches!(op, "check" | "start" | "next" | "apply") || (preview || begin) != self.idle()
+        let direct = op == "direct";
+        let begin = op == "start" || direct;
+        if !matches!(op, "check" | "start" | "direct" | "next" | "apply")
+            || (preview || begin) != self.idle()
         {
             return Err("order");
         }
+        let approval = if direct {
+            Some(self.direct.take().ok_or("selection")?)
+        } else {
+            if op == "start" {
+                self.direct = None;
+            }
+            None
+        };
         let mut temp = |max| {
             parts
                 .next()
@@ -181,11 +200,19 @@ impl Controller {
         if !demo && synthetic != "-1" {
             return Err("protocol");
         }
+        if let Some(ref saved) = approval
+            && !parts.clone().eq(saved.split(' '))
+        {
+            return Err("selection");
+        }
         let mut lanes = [None, None, None, None];
         for (i, lane) in lanes.iter_mut().enumerate() {
             let token = parts.next().ok_or("protocol")?;
             if token != "-" {
                 *lane = Some(Lane::parse(token).ok_or("curve")?);
+            }
+            if direct && !matches!(lane, Some(Lane::Curve(..))) {
+                return Err("selection");
             }
             if let Some(old) = &self.plans {
                 // A fresh check and confirmation are required for a new
@@ -233,7 +260,7 @@ impl Controller {
             }
             out[i] = if begin || preview || desired >= self.last[i] {
                 falling[i] = 0;
-                if begin { 100 } else { desired }
+                if begin && !direct { 100 } else { desired }
             } else {
                 falling[i] = falling[i].saturating_add(1);
                 if lane.source().is_some() && falling[i] < 3 {
@@ -276,6 +303,51 @@ mod tests {
             panic!("demo accessed a driver")
         })
         .unwrap()
+    }
+
+    #[test]
+    fn login_begins_at_curve_values_and_has_no_reusable_trial_bypass() {
+        const ALL: &str =
+            "cpu@20/25:25,75:75 max@7/25:25,75:75 max@20/25:25,75:75 max@20/25:25,75:75";
+        let request = format!("direct 440 390 560 {ALL}");
+        let run = |c: &mut Controller, s: &str| c.handle(s, true, || panic!("GPU read in demo"));
+        assert_eq!(run(&mut Controller::default(), &request), Err("selection"));
+        let mut c = Controller::for_login(ALL.into());
+        assert_eq!(
+            run(&mut c, &request).unwrap(),
+            "outputs 560 44:44 56:56 56:56 56:56"
+        );
+        assert!(c.frame.is_none());
+        assert_eq!(run(&mut c, &request), Err("order"));
+        run(&mut c, &format!("next 450 400 560 {ALL}")).unwrap();
+        assert_eq!(c.frame.unwrap().lanes[0].unwrap().command, 45);
+        run(&mut c, "end").unwrap();
+        assert_eq!(run(&mut c, &request), Err("selection"));
+        let mut c = Controller::for_login(ALL.into());
+        assert_eq!(
+            run(&mut c, &request.replace("@7/", "@9/")),
+            Err("selection")
+        );
+        assert_eq!(run(&mut c, &request), Err("selection"));
+        for bad in [FOUR, "cpu@10/20:10,60:20 - - -"] {
+            assert_eq!(
+                run(
+                    &mut Controller::for_login(bad.into()),
+                    &format!("direct 440 390 560 {bad}")
+                ),
+                Err("selection")
+            );
+        }
+        assert!(
+            run(
+                &mut Controller::for_login(ALL.into()),
+                &request.replace("390 560", "390 -1")
+            )
+            .is_err()
+        );
+        let mut c = Controller::for_login(ALL.into());
+        run(&mut c, &request.replace("440", "760")).unwrap();
+        assert_eq!(c.outputs(), [100, 75, 75, 75]);
     }
 
     #[test]

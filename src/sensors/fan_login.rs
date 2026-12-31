@@ -1,0 +1,165 @@
+//! The installation's opt-in is deliberately separate from the user's
+//! editable profiles. Only the exact saved 4-lane profile can run unattended.
+use super::manual_link::Profiles;
+use crate::{model::Settings, runtime, startup, win};
+use std::{
+    env, fs,
+    io::{self, Read, Write},
+    os::windows::fs::MetadataExt,
+    path::{Path, PathBuf},
+};
+use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+const MARKER: &str = "fan-login-v1.sha256";
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
+pub enum FanLogin {
+    #[default]
+    Unavailable,
+    Off,
+    On,
+    Changed,
+}
+
+fn location() -> io::Result<(PathBuf, PathBuf)> {
+    if !win::elevated() || startup::state().login != startup::Login::PawnIo {
+        return Err(io::Error::other("需要当前版本的 PawnIO 管理员登录任务。"));
+    }
+    let dir = runtime::directory(&startup::user_sid()?)?;
+    if env::current_exe()? != dir.join("ch270.exe") {
+        return Err(io::Error::other("请从已安装的 CH270 托盘中设置登录接管。"));
+    }
+    for p in dir.ancestors().take(4) {
+        runtime::check_dir(p)?;
+    }
+    Ok((
+        dir.join(MARKER),
+        Settings::path()?.with_file_name("fan-control.json"),
+    ))
+}
+
+fn read_regular(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file()
+        || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || meta.len() > limit
+    {
+        return Err(io::Error::other("登录调速文件类型或长度不符。"));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != meta.len() {
+        return Err(io::Error::other("配置正在更改，请稍后再试。"));
+    }
+    Ok(bytes)
+}
+
+fn read_plan(path: &Path) -> io::Result<(Profiles, String)> {
+    let bytes = read_regular(path, 16384)
+        .map_err(|_| io::Error::other("请先在调速窗口保存四路自动曲线。"))?;
+    let plans = Profiles::approved(&bytes)?;
+    Ok((plans, runtime::sha256(&bytes)?))
+}
+
+fn verified(marker: &Path, path: &Path) -> io::Result<Profiles> {
+    let pin = read_regular(marker, 64)?;
+    let (plans, digest) = read_plan(path)?;
+    if pin != digest.as_bytes() {
+        return Err(io::Error::other(
+            "已保存的曲线已更改。请在 F7 重新确认登录接管。",
+        ));
+    }
+    Ok(plans)
+}
+
+pub(super) fn approved() -> io::Result<Profiles> {
+    let (marker, path) = location()?;
+    verified(&marker, &path)
+}
+
+fn state(marker: &Path, path: &Path) -> FanLogin {
+    match fs::symlink_metadata(marker) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => FanLogin::Off,
+        Ok(_) if verified(marker, path).is_ok() => FanLogin::On,
+        _ => FanLogin::Changed,
+    }
+}
+
+fn set(marker: &Path, path: &Path, enabled: bool) -> io::Result<()> {
+    if !enabled {
+        return match fs::remove_file(marker) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        };
+    }
+    let (_, digest) = read_plan(path)?;
+    let tmp = marker.with_extension(format!("{}.tmp", std::process::id()));
+    let mut f = fs::File::create_new(&tmp)?;
+    let result = f.write_all(digest.as_bytes()).and_then(|()| f.sync_all());
+    drop(f);
+    if let Err(err) = result.and_then(|()| fs::rename(&tmp, marker)) {
+        let _ = fs::remove_file(tmp);
+        return Err(err);
+    }
+    verified(marker, path).map(|_| ())
+}
+
+impl FanLogin {
+    pub fn current() -> Self {
+        match location() {
+            Ok((marker, path)) => state(&marker, &path),
+            Err(_) => Self::Unavailable,
+        }
+    }
+    pub fn set(enabled: bool) -> io::Result<()> {
+        let (marker, path) = location()?;
+        set(&marker, &path, enabled)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn require_separate_opt_in_and_exact_saved_auto_profile() {
+        let dir = env::temp_dir().join(format!(
+            "ch270-login-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let marker = dir.join(MARKER);
+        let profile = dir.join("fan-control.json");
+        let bytes = serde_json::to_vec(&Profiles::default()).unwrap();
+        fs::write(dir.join("manual-curves.json"), &bytes).unwrap();
+        assert!(set(&marker, &profile, true).is_err());
+        fs::write(&profile, &bytes).unwrap();
+        assert_eq!(state(&marker, &profile), FanLogin::Off);
+        assert!(verified(&marker, &profile).is_err());
+        set(&marker, &profile, true).unwrap();
+        assert_eq!(state(&marker, &profile), FanLogin::On);
+        assert_eq!(verified(&marker, &profile).unwrap(), Profiles::default());
+        let mut data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        data["minimum"][0] = serde_json::json!(90);
+        fs::write(&profile, serde_json::to_vec(&data).unwrap()).unwrap();
+        assert_eq!(state(&marker, &profile), FanLogin::Changed);
+        assert!(verified(&marker, &profile).is_err());
+        set(&marker, &profile, true).unwrap();
+        data["sys_fan4"][1]["duty"] = serde_json::json!(1);
+        fs::write(&profile, serde_json::to_vec(&data).unwrap()).unwrap();
+        assert!(set(&marker, &profile, true).is_err());
+        fs::write(&profile, b"{}").unwrap();
+        assert!(verified(&marker, &profile).is_err());
+        fs::remove_file(&profile).unwrap();
+        assert_eq!(state(&marker, &profile), FanLogin::Changed);
+        set(&marker, &profile, false).unwrap();
+        assert_eq!(state(&marker, &profile), FanLogin::Off);
+        fs::remove_file(dir.join("manual-curves.json")).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+}

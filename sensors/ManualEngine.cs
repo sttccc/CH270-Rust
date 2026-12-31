@@ -44,6 +44,7 @@ internal abstract class ManualBank : IDisposable
         Slots = Enumerable.Range(0, 4).Where(i => (mask & (1 << i)) != 0).ToArray();
     }
     internal abstract ManualFrame Sample(bool inspect);
+    internal virtual void PrepareDirect(int[] duties) { throw new NotSupportedException(); }
     public abstract void Dispose();
 }
 
@@ -117,9 +118,14 @@ internal sealed class ManualEngine : IDisposable
         catch (Exception e) { throw Error(i, e.Message); }
     }
 
+    private sealed class Settling : InvalidOperationException
+    {
+        internal Settling(int slot, string reason) : base(ManualBank.Names[slot]+" · "+reason) {}
+    }
+
     // Check every armed lane against a single fresh report so an older
     // approval cannot carry across a change made while testing another fan.
-    private ManualFrame Baseline(bool repeat, Func<bool> stop)
+    private ManualFrame Baseline(bool repeat, Func<bool> stop, bool direct=false)
     {
         CheckStop(stop);
         Clock.CheckExclusive();
@@ -135,14 +141,15 @@ internal sealed class ManualEngine : IDisposable
             var state = second.States[i];
             var c = state.Feedback;
             c.Check();
-            if (Math.Max(a.Duty,Math.Max(b.Duty,c.Duty)) > 90)
+            if (!direct && Math.Max(a.Duty,Math.Max(b.Duty,c.Duty)) > 90)
                 throw Error(i, "输出已接近满速，无法核实试转。");
             if (Math.Abs(a.Duty-b.Duty)>5 || Math.Abs(a.Rpm-b.Rpm)>Math.Max(100,b.Rpm/8) ||
-                !Probe.Settled(b,c) || Math.Abs(b.Duty-c.Duty)>3 ||
-                (state.Manual && (Math.Abs(b.Duty-state.Command/2.55)>2 || Math.Abs(c.Duty-state.Command/2.55)>2)))
-                throw Error(i, "转速、模式或指令不稳定，请在低负载下重新检查。");
+                !Probe.Settled(b,c) || Math.Abs(b.Duty-c.Duty)>3)
+                throw new Settling(i, "转速或输出不稳定，请在低负载下重新检查。");
+            if (state.Manual && (Math.Abs(b.Duty-state.Command/2.55)>2 || Math.Abs(c.Duty-state.Command/2.55)>2))
+                throw Error(i, "手动指令与实际输出不一致。");
             if (Math.Max(a.Cpu,Math.Max(b.Cpu,c.Cpu)) >= 75 || Math.Max(a.Board,Math.Max(b.Board,c.Board)) >= 60)
-                throw Error(i, "温度偏高，请等负载降低。");
+                throw new Settling(i, "温度偏高，请等负载降低。");
             if (repeat && !Same(original[i],state)) throw Error(i,"原模式、指令或转速已变化。");
             original[i] = state;
         }
@@ -156,6 +163,51 @@ internal sealed class ManualEngine : IDisposable
     {
         return a.Manual == b.Manual && a.Command == b.Command && Probe.Settled(a.Feedback,b.Feedback)
             && Math.Abs(a.Feedback.Duty-b.Feedback.Duty)<=3;
+    }
+
+    private ManualFrame DirectBaseline(ManualTarget[] plan, Func<bool> stop)
+    {
+        Reset();
+        CheckStop(stop);
+        if (plan == null || plan.Length != 4 || plan.Any(t => t == null || !t.Automatic || !t.Valid))
+            throw new InvalidOperationException("自动接管需要四路有效的温度曲线。");
+        bank = open(15, true);
+        if (bank.Slots.Length != 4 || bank.Channels.Any(c => c == null))
+            throw new InvalidOperationException("未找到全部四路风扇接口。");
+        Msi = Clock.MsiBackground;
+        // Only retry naturally settling RPM/temperature, before requesting
+        // any output. Never retry bad wiring, ownership, I/O or write faults.
+        for (int attempt=0; ; attempt++)
+        {
+            try { return Baseline(false, stop, true); }
+            catch (Settling)
+            {
+                if (attempt >= 2) throw;
+                for (int wait=0; wait<10; wait++) { CheckStop(stop); Clock.Wait(100); }
+            }
+        }
+    }
+
+    private void ConfirmDirect(ManualFrame baseline, Func<bool> stop)
+    {
+        // The hardware bank rebound the inactive LHM controls to preseed
+        // them with the computed duties. Reconfirm ownership and feedback.
+        CheckStop(stop);
+        Clock.CheckExclusive();
+        var fresh = bank.Sample(true);
+        foreach (int i in bank.Slots)
+        {
+            var r = Validate(fresh, i, false);
+            var state = fresh.States[i];
+            var f = state.Feedback;
+            f.Check();
+            if (!Same(original[i],state) || !Probe.Settled(r,f) || Math.Abs(r.Duty-f.Duty)>3 ||
+                (state.Manual && (Math.Abs(r.Duty-state.Command/2.55)>2 || Math.Abs(f.Duty-state.Command/2.55)>2)))
+                throw Error(i,"启动期间接口模式、指令或转速发生变化。");
+        }
+        int cpu=Temperature(fresh,true), board=Temperature(fresh,false);
+        if (cpu>=750 || board>=600 || Math.Abs(cpu-baseline.Cpu)>100 || Math.Abs(board-baseline.SystemTemp)>50)
+            throw new InvalidOperationException("启动期间温度偏高或变化过快。");
     }
 
     internal ProbeResult Check(int mask, Func<bool> stop, ManualTarget[] plan=null)
@@ -320,6 +372,7 @@ internal sealed class ManualEngine : IDisposable
         foreach (int i in bank.Slots)
         {
             var c = bank.Channels[i];
+            if (ms == 0 && c == null) continue;
             if (ms == 0) c.ClearLimit();
             else c.LimitAccess(c.Now+ms,stop);
         }
@@ -356,7 +409,7 @@ internal sealed class ManualEngine : IDisposable
                 if (!command || r.Duty != last[i] || a.Duty != last[i])
                 {
                     int tolerance = first ? 3 : 0;
-                    if (prior[i]==last[i] || (r.Duty!=last[i] && Math.Abs(r.Duty-prior[i])>tolerance) ||
+                    if ((prior[i]==last[i] && !same) || (r.Duty!=last[i] && Math.Abs(r.Duty-prior[i])>tolerance) ||
                         (a.Duty!=last[i] && Math.Abs(a.Duty-prior[i])>tolerance))
                         throw Error(i,"实际输出与已确认的指令不符。");
                     pending = true;
@@ -375,39 +428,84 @@ internal sealed class ManualEngine : IDisposable
 
     internal ProbeResult Run(ManualTarget[] initial, Func<bool> stop, Action<string> progress)
     {
+        return RunCore(initial, stop, progress, false);
+    }
+
+    internal ProbeResult RunDirect(ManualTarget[] initial, Func<bool> stop, Action<string> progress)
+    {
+        return RunCore(initial == null ? null : (ManualTarget[])initial.Clone(), stop, progress, true);
+    }
+
+    private ProbeResult RunCore(ManualTarget[] initial, Func<bool> stop, Action<string> progress, bool direct)
+    {
         var touched = new List<int>();
         bool linked = false;
         string issue = null;
         string restored = "";
         try
         {
-            if (bank == null || trials != bank.Slots.Length || initial == null || initial.Length!=4)
-                throw new InvalidOperationException("请先完成所选接口的试转和恢复。");
+            ManualFrame baseline;
+            if (direct)
+            {
+                baseline = DirectBaseline(initial, stop);
+                expires = Now + 1500;
+            }
+            else
+            {
+                if (bank == null || trials != bank.Slots.Length || initial == null || initial.Length!=4)
+                    throw new InvalidOperationException("请先完成所选接口的试转和恢复。");
+                Ready(stop);
+                baseline = Baseline(true,stop);
+            }
             for (int i=0;i<4;i++)
             {
                 if ((initial[i]!=null) != (bank.Channels[i]!=null)) throw Error(i,"选择已经改变。");
-                if(initial[i]!=null && (!initial[i].Valid || initial[i].Source!=approved[i].Source))
+                if(initial[i]!=null && (!initial[i].Valid || (!direct && initial[i].Source!=approved[i].Source)))
                     throw Error(i,"温度来源、模式或曲线已变化，请重新检查。");
                 targets[i] = initial[i];
             }
             Ready(stop);
-            var baseline = Baseline(true,stop);
-            Ready(stop);
-            long ready = Now;
+            // Rebasing a bank may replace the channel clock. Keep the
+            // initial stopwatch alive and bound the entire activation.
+            var initialClock = Clock;
+            long ready = initialClock.Now;
             linked = true;
-            var last = Ask("start",Temperature(baseline,true),Temperature(baseline,false),initial,new int[4],baseline);
+            var last = Ask(direct ? "direct" : "start",Temperature(baseline,true),Temperature(baseline,false),initial,new int[4],baseline);
             var prior = original.Select(s=>s.Feedback.Duty).ToArray();
             Ready(stop);
-            if (Now-ready>=1500) throw new TimeoutException("首次请求已过期。");
-            progress("正在接管，等待主板确认满速指令和实际输出…");
+            if (direct)
+            {
+                bank.PrepareDirect((int[])last.Clone());
+                long remaining=1500-(initialClock.Now-ready);
+                if (remaining<=0) throw new TimeoutException("首次请求已过期。");
+                expires=Now+remaining;
+                Limits(stop,(int)remaining);
+                ConfirmDirect(baseline,stop);
+                Ready(stop);
+            }
+            if (initialClock.Now-ready>=1500) throw new TimeoutException("首次请求已过期。");
+            progress(direct ? "正在按曲线接管，等待主板确认实际输出…" : "正在接管，等待主板确认满速指令和实际输出…");
             long start = Now;
             Limits(stop,2000);
             foreach (int i in bank.Slots)
             {
                 CheckStop(stop);
-                touched.Add(i);
-                bank.Channels[i].Pulse100(stop);
+                if (direct)
+                {
+                    long remaining=1500-(initialClock.Now-ready);
+                    if (remaining<=0) throw new TimeoutException("首次请求已过期。");
+                    var ch=bank.Channels[i];
+                    ch.LimitAccess(ch.Now+remaining,stop);
+                    touched.Add(i);
+                    ch.BeginDirect(last[i],stop);
+                }
+                else
+                {
+                    touched.Add(i);
+                    bank.Channels[i].Pulse100(stop);
+                }
             }
+            if (direct) Limits(stop, (int)Math.Max(1, start+2000-Now));
             bool first = true;
             var applied = initial;
             long previous = start;
@@ -430,11 +528,12 @@ internal sealed class ManualEngine : IDisposable
                 var command = first ? last : Ask(changed ? "apply":"next",cpu,system,current,last,frame);
                 if(first)
                 {
-                    // Match the initial 100% request to the exact input snapshot
+                    // Match the initial request to the exact input snapshot
                     // used to calculate it, not an unrelated later read.
                     frame.Cpu=baseline.Cpu;
                     frame.SystemTemp=baseline.SystemTemp;
                     frame.Gpu=baseline.Gpu;
+                    frame.Protecting=baseline.Protecting;
                     Array.Copy(baseline.Demands,frame.Demands,4);
                     Array.Copy(baseline.Inputs,frame.Inputs,4);
                     Array.Copy(baseline.Plans,frame.Plans,4);
