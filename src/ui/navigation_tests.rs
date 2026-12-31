@@ -63,7 +63,7 @@ fn curves_have_one_tab_with_a_roundtrip_to_history() {
         for button in BUTTONS {
             match button.id {
                 CURVES_TAB => assert_eq!(button.visible(panel), panel.chassis()),
-                CURVE_CUSTOM | CURVE_LIVE..=CURVE_HISTORY => {
+                MANUAL_CONTROL | CURVE_CUSTOM | CURVE_LIVE..=CURVE_HISTORY => {
                     assert_eq!(button.visible(panel), panel == Panel::Curves)
                 }
                 CURVE_SESSION | CURVE_CONTROL | CURVE_BACK..=CURVE_NEXT => {
@@ -94,6 +94,7 @@ fn fan_session_is_demo_only_in_every_preview_and_without_elevation() {
     for (id, demo, real) in [
         (CURVE_SESSION, FanSession::Demo, FanSession::Supervised),
         (CURVE_CONTROL, FanSession::CurveDemo, FanSession::Curve),
+        (MANUAL_CONTROL, FanSession::AutoDemo, FanSession::Auto),
     ] {
         assert_eq!(fan_session(id, true, true), demo);
         assert_eq!(fan_session(id, true, false), demo);
@@ -130,7 +131,14 @@ fn physical_curve_uses_saved_settings_while_demo_captures_the_exact_draft() {
             .unwrap()
             .valid()
     );
-    for mode in [FanSession::Supervised, FanSession::Demo] {
+    for mode in [
+        FanSession::Supervised,
+        FanSession::Demo,
+        FanSession::Manual,
+        FanSession::ManualDemo,
+        FanSession::Auto,
+        FanSession::AutoDemo,
+    ] {
         assert_eq!(session_profile(mode, &saved, &draft), None);
     }
 }

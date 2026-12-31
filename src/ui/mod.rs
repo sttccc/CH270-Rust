@@ -312,7 +312,7 @@ impl Button {
             GROUP_FIRST..=ROUTE_LAST => panel == Panel::Sources,
             FILTER_FIRST..=CLEAR_BINDINGS => panel == Panel::Points,
             MONITOR | EDIT_LAYOUT | CURVES_TAB => panel.chassis(),
-            CURVE_CUSTOM | CURVE_LIVE..=CURVE_HISTORY => panel == Panel::Curves,
+            MANUAL_CONTROL | CURVE_CUSTOM | CURVE_LIVE..=CURVE_HISTORY => panel == Panel::Curves,
             CURVE_SESSION | CURVE_CONTROL | CURVE_BACK..=CURVE_NEXT => panel == Panel::History,
             SPIN | THERMAL | HEADER_FIRST..=HEADER_LAST => panel == Panel::Dynamics,
             SIDE_120..=MOUNT_FLIPPED => panel == Panel::Fans,
@@ -418,7 +418,8 @@ const BUTTONS: &[Button] = &[
     button(CURVE_LINE_GPU, "GPU 曲线", 604, 326, 96, 29),
     button(CURVE_EDIT, "精确输入", 714, 554, 100, 32),
     button(CURVE_DELETE, "删点", 822, 554, 86, 32),
-    button(CURVE_RPM, "实测转速对照", 500, 600, 408, 39),
+    button(CURVE_RPM, "实测转速对照", 500, 600, 277, 39),
+    button(MANUAL_CONTROL, "自动调速", 785, 600, 123, 39),
     button(CURVE_HISTORY, "趋势与通道", 500, 683, 112, 38),
     button(CURVE_RESET, "恢复默认", 620, 683, 96, 38),
     button(CURVE_SAVE, "保存曲线", 724, 683, 98, 38),
@@ -517,7 +518,9 @@ impl App {
             NAME_FIRST..=RESET_NAMES => self.names.enabled(id, &self.settings),
             RENAME_FAN => d.fans.installed(self.fan_slot),
             OPEN_DETAIL => self.panel != Panel::Fans || d.fans.installed(self.fan_slot),
-            CURVE_SESSION | CURVE_CONTROL | CURVE_LIVE..=CURVE_NEXT => self.curve.enabled(id, self),
+            MANUAL_CONTROL | CURVE_SESSION | CURVE_CONTROL | CURVE_LIVE..=CURVE_NEXT => {
+                self.curve.enabled(id, self)
+            }
             AUTO => !self.preview,
             ADMIN => !self.preview && !self.admin,
             _ => true,
@@ -889,7 +892,7 @@ fn refresh(hwnd: HWND) {
             if b.id == CURVE_SAVE && with_app(|a| a.preview) {
                 SetWindowTextW(btn, w!("暂存曲线"));
             }
-            if matches!(b.id, CURVE_SESSION | CURVE_CONTROL) {
+            if matches!(b.id, MANUAL_CONTROL | CURVE_SESSION | CURVE_CONTROL) {
                 SetWindowTextW(btn, wide(with_app(|a| a.fan_session_label(b.id))).as_ptr());
             }
             if b.id == INSTALL {
@@ -1134,7 +1137,7 @@ fn command(hwnd: HWND, id: usize) {
         return;
     }
     match id {
-        CURVE_LIVE..=CURVE_CONTROL => curve_ui::curve_command(hwnd, id),
+        CURVE_LIVE..=MANUAL_CONTROL => curve_ui::curve_command(hwnd, id),
         ALL_FLOWS => {
             change_app(|a| {
                 if a.panel == Panel::Fans {

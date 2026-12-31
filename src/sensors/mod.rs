@@ -1,7 +1,9 @@
 //! Resolve each physical group independently, sharing a provider read within a tick.
 mod curve_link;
+mod fan_regulator;
 mod fan_session;
 mod hwinfo;
+mod manual_link;
 pub(crate) mod metrics;
 mod nvml;
 mod pawnio;

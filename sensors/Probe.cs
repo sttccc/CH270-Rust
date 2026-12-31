@@ -87,7 +87,7 @@ internal static class Probe
 
     internal static ProbeResult Run(bool demo, int header, bool pulse, Func<bool> cancelled, Action<string> progress)
     {
-        if (header < 1 || header > 4) return new ProbeResult(false, "请先选择机箱风扇接口。");
+        if (header < 1 || header == 3 || header > 4) return new ProbeResult(false, "请先选择已连接的机箱风扇接口。");
         try
         {
             if (cancelled()) return new ProbeResult(false, "已取消。");
@@ -156,14 +156,49 @@ internal static class Probe
         return Pulse(channel, state, cancelled, progress);
     }
 
-    internal static ProbeResult Pulse(ProbeChannel channel, FanState state, Func<bool> cancelled, Action<string> progress)
+    // Some boards update the tachometer several seconds after PWM feedback.
+    // Only the supervised manual panel opts in. No signal can qualify without
+    // sustained full duty during the original pulse and verified restoration.
+    private sealed class DelayedTach
+    {
+        private readonly FanReading baseline;
+        private int first;
+        private bool returned, invalid, changed;
+        internal const int WindowMs = 3000;
+        internal int Peak {get;private set;}
+        internal long PeakMs {get;private set;}
+        internal bool Verified {get{return returned && !invalid && changed;}}
+        internal DelayedTach(FanReading baseline) { this.baseline=baseline; }
+
+        internal void Observe(FanReading value, long elapsed)
+        {
+            // One falling edge only. Never attribute another controller's
+            // intermediate output or a subsequent full pulse to this trial.
+            if(Math.Abs(value.Duty-baseline.Duty)<=3) returned=true;
+            else if(returned || value.Duty<98 || elapsed>1500) invalid=true;
+            if(invalid || elapsed>WindowMs)return;
+            if(value.Rpm < baseline.Rpm+Math.Max(150,baseline.Rpm/5))
+            {
+                first=0;
+                return;
+            }
+            if(first==0)first=value.Rpm;
+            else if(Math.Abs(value.Rpm-first)>=Math.Max(50,baseline.Rpm/20))changed=true;
+            if(value.Rpm>Peak){Peak=value.Rpm;PeakMs=elapsed;}
+        }
+    }
+
+    internal static ProbeResult Pulse(ProbeChannel channel, FanState state, Func<bool> cancelled,
+        Action<string> progress, bool observeLag=false)
     {
         if (cancelled()) return new ProbeResult(false, "已取消，未调速。");
         var baseline = state.Feedback;
         string issue = null;
         bool released = false;
-        int peak = 0, highestDuty = 0;
-        long lastSampleMs = 0;
+        int peak = 0, highestDuty = 0, fullCount = 0;
+        long lastSampleMs = 0, firstFullMs = 0;
+        int rise = baseline.Rpm + Math.Max(100, baseline.Rpm / 10);
+        bool quietStart = true;
         long began = channel.Now;
         try
         {
@@ -195,7 +230,12 @@ internal static class Probe
                             (lastSampleMs >= 1200 && Math.Abs(current.Duty - baseline.Duty) > 3)))
                             throw new InvalidOperationException(String.Format(
                                 "试转输出异常，目标 100%，实测 {0}%。已中止。", current.Duty));
-                        if (current.Duty >= 98) peak = Math.Max(peak, current.Rpm);
+                        if (current.Duty >= 98)
+                        {
+                            if (fullCount++ == 0) firstFullMs = lastSampleMs;
+                            peak = Math.Max(peak, current.Rpm);
+                        }
+                        else if (current.Rpm >= rise || Math.Abs(current.Duty-baseline.Duty)>3) quietStart=false;
                         progress(String.Format("试转中  ·  {0:0.0} / 3 秒  ·  {1}\r\n{2}", lastSampleMs / 1000.0,
                             peak > 0 ? "已收到满速反馈" : "等待满速反馈", current));
                     }
@@ -213,10 +253,13 @@ internal static class Probe
 
         // Do not infer firmware ownership from the library's local ControlMode.
         bool restored = false, consistent = false, stable = false;
+        bool response = peak >= rise;
+        var lag = observeLag && !response && quietStart && released && issue==null && !cancelled() &&
+            fullCount>=3 && lastSampleMs-firstFullMs>=800 ? new DelayedTach(baseline) : null;
         FanReading? end = null;
         try
         {
-            stable = ObserveRecovery(channel, state, false, progress, out end);
+            stable = ObserveRecovery(channel, state, false, progress, out end, lag);
         }
         catch (Exception e) { issue = issue ?? e.Message; }
 
@@ -233,17 +276,22 @@ internal static class Probe
         }
         catch (Exception e) { issue = issue ?? e.Message; }
 
-        bool response = peak >= baseline.Rpm + Math.Max(100, baseline.Rpm / 10);
         bool settled = stable && consistent && end.HasValue && Settled(baseline, end.Value);
         bool verified = released && restored && settled;
+        if(lag!=null && cancelled())issue=issue??"验证已停止。";
+        bool delayed = lag!=null && lag.Verified && verified && issue==null;
+        response |= delayed;
         string mode = state.Manual ? "手动" : "自动";
         string evidence = lastSampleMs == 0 ? "没有有效样本" : String.Format("末次采样 {0:0.0} 秒  ·  最高 {1}%  ·  {2}",
             lastSampleMs / 1000.0, highestDuty, peak == 0 ? "未观察到满速反馈" : peak + " RPM 峰值");
-        string summary = String.Format("试转前   {0} RPM   ·   {1}%\r\n试转中   {2}\r\n释放后   {3}\r\n{4}",
+        if(delayed)
+            evidence=String.Format("输出 {0}%  ·  释放后 {1:0.0} 秒读到 {2} RPM 延迟峰值",
+                highestDuty,lag.PeakMs/1000.0,lag.Peak);
+        string summary = String.Format("试转前   {0} RPM   ·   {1}%\r\n{5}   {2}\r\n释放后   {3}\r\n{4}",
             baseline.Rpm, baseline.Duty, evidence,
             end.HasValue ? end.Value.Rpm + " RPM   ·   " + end.Value.Duty + "%" : "未取得反馈",
             !released || !restored ? Warning.Replace("自动", mode) : settled ? mode + "模式与原指令已回读，转速已回落到基线附近。"
-                : mode + "模式与原指令已回读，转速或输出未确认稳定，请核实。");
+                : mode + "模式与原指令已回读，转速或输出未确认稳定，请核实。", delayed?"试转反馈":"试转中");
         if (issue != null) summary += "\r\n" + issue;
         else if (peak == 0) summary += "\r\n未确认满速指令生效，不能接管。请勿连续试转。";
         else if (!response) summary += "\r\n未观察到明确的转速上升，请核对接口。";
@@ -255,6 +303,12 @@ internal static class Probe
     internal static bool ObserveRecovery(ProbeChannel channel, FanState original, bool monitoring,
         Action<string> progress, out FanReading? last)
     {
+        return ObserveRecovery(channel, original, monitoring, progress, out last, null);
+    }
+
+    private static bool ObserveRecovery(ProbeChannel channel, FanState original, bool monitoring,
+        Action<string> progress, out FanReading? last, DelayedTach lag)
+    {
         last = null;
         long start = channel.Now;
         int consecutive = 0;
@@ -265,10 +319,11 @@ internal static class Probe
             last = sample;
             long elapsed = channel.Now - start;
             if (elapsed > RecoveryMs) break;
+            if(lag!=null)lag.Observe(sample,elapsed);
             bool matches = Settled(original.Feedback, sample) &&
                 (!original.Manual || Math.Abs(original.Command / 2.55 - sample.Duty) <= 2);
             consecutive = matches ? consecutive + 1 : 0;
-            if (consecutive >= 2) return true;
+            if (consecutive >= 2 && (lag==null || elapsed>=DelayedTach.WindowMs)) return true;
             progress(String.Format("{0}  ·  {1:0.0} / 15 秒  ·  只读\r\n原转速 {2} RPM  ·  原输出 {3}%\r\n当前 {4}",
                 RecoveryLabel, elapsed / 1000.0, original.Feedback.Rpm, original.Feedback.Duty, sample));
             if (channel.Now - start + 500 > RecoveryMs) break;

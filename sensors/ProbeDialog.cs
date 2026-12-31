@@ -12,7 +12,7 @@ internal static class ProbeWindow
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool SetProcessDPIAware();
 
-    internal static int Open(bool demo, bool curve)
+    internal static int Open(bool demo, bool curve, bool manual = false, bool automatic = false)
     {
         if (!Environment.UserInteractive || (!demo && !ProbeBoard.Admin())) return 2;
         SetProcessDPIAware();
@@ -32,7 +32,7 @@ internal static class ProbeWindow
                         result = 0;
                         return;
                     }
-                    try { result = curve ? CurveDialog.Run(demo) : ProbeDialog.Run(demo); }
+                    try { result = manual ? ManualDialog.Run(demo, automatic) : curve ? CurveDialog.Run(demo) : ProbeDialog.Run(demo); }
                     finally { gate.ReleaseMutex(); }
                 }
             }
@@ -102,7 +102,7 @@ internal sealed class ProbeDialog : Form
         Caption(picker, "主板接口", 16, 9, 200, 24, Muted);
         header.AccessibleName = "主板接口";
         header.DropDownStyle = ComboBoxStyle.DropDownList;
-        header.Items.AddRange(new object[] { "SYS_FAN1", "SYS_FAN2", "SYS_FAN3", "SYS_FAN4" });
+        header.Items.AddRange(new object[] { "SYS_FAN1", "SYS_FAN2", "SYS_FAN4" });
         header.SelectedIndex = -1;
         header.Bounds = Box(18, 41, 175, 30);
         picker.Controls.Add(header);
@@ -192,9 +192,11 @@ internal sealed class ProbeDialog : Form
 
     private bool Ready()
     {
-        return !busy && !Cancelled() && checkedHeader > 0 && checkedHeader == header.SelectedIndex + 1
+        return !busy && !Cancelled() && checkedHeader > 0 && checkedHeader == SelectedHeader
             && clock.ElapsedMilliseconds < validUntil && consent.Checked;
     }
+
+    private int SelectedHeader { get { return header.SelectedIndex == 2 ? 4 : header.SelectedIndex + 1; } }
 
     private void Confirm()
     {
@@ -211,7 +213,7 @@ internal sealed class ProbeDialog : Form
 
     private void BeginProbe(bool pulse)
     {
-        int channel = header.SelectedIndex + 1;
+        int channel = SelectedHeader;
         if (busy || channel < 1 || channel > 4 || (!demo && ActiveForm != this)) return;
         if (pulse && !Ready()) return;
         if (!pulse) interrupted = false;
@@ -260,7 +262,7 @@ internal sealed class ProbeDialog : Form
         stop.Enabled = false;
         header.Enabled = check.Enabled = close.Enabled = true;
         details.Text = summary;
-        if (ok && !pulse && !Cancelled() && channel == header.SelectedIndex + 1)
+        if (ok && !pulse && !Cancelled() && channel == SelectedHeader)
         {
             checkedHeader = channel;
             validUntil = clock.ElapsedMilliseconds + LifetimeMs;

@@ -28,9 +28,12 @@ pub(super) const CURVE_NEXT: usize = 232;
 pub(super) const CURVE_CUSTOM: usize = 233;
 pub(super) const CURVE_SESSION: usize = 234;
 pub(super) const CURVE_CONTROL: usize = 235;
+pub(super) const MANUAL_CONTROL: usize = 236;
 
 pub(super) fn fan_session(id: usize, preview: bool, admin: bool) -> FanSession {
     match (id, admin && !preview) {
+        (MANUAL_CONTROL, true) => FanSession::Auto,
+        (MANUAL_CONTROL, false) => FanSession::AutoDemo,
         (CURVE_CONTROL, true) => FanSession::Curve,
         (CURVE_CONTROL, false) => FanSession::CurveDemo,
         (CURVE_SESSION, true) => FanSession::Supervised,
@@ -44,7 +47,12 @@ pub(super) fn session_profile(mode: FanSession, saved: &Curves, draft: &Curves) 
     match mode {
         FanSession::Curve => Some(saved.clone()),
         FanSession::CurveDemo => Some(draft.clone()),
-        FanSession::Supervised | FanSession::Demo => None,
+        FanSession::Supervised
+        | FanSession::Demo
+        | FanSession::Manual
+        | FanSession::ManualDemo
+        | FanSession::Auto
+        | FanSession::AutoDemo => None,
     }
 }
 
@@ -55,6 +63,10 @@ impl App {
             FanSession::Supervised => "单路验证",
             FanSession::CurveDemo => "模拟接管",
             FanSession::Curve => "风扇接管",
+            FanSession::ManualDemo => "模拟手动调速",
+            FanSession::Manual => "手动调速",
+            FanSession::AutoDemo => "模拟自动调速",
+            FanSession::Auto => "自动调速",
         }
     }
 }
@@ -138,7 +150,7 @@ impl Editor {
     }
     pub fn enabled(&self, id: usize, a: &App) -> bool {
         match id {
-            CURVE_SESSION | CURVE_CONTROL => self.session.is_none(),
+            CURVE_SESSION | CURVE_CONTROL | MANUAL_CONTROL => self.session.is_none(),
             CURVE_PREV => self.page > 0,
             CURVE_NEXT => {
                 (self.page + 1) * paint::curve_monitor::PER_PAGE < a.status.snapshot.controls.len()
@@ -355,14 +367,16 @@ fn precise(hwnd: HWND) {
 }
 pub(super) fn curve_command(hwnd: HWND, id: usize) {
     if !with_app(|a| {
-        matches!(a.panel, Panel::Curves | Panel::History)
+        // The manual panel can also be opened from the tray. Permissions
+        // always come from this instance, even for a tray command.
+        (id == MANUAL_CONTROL || matches!(a.panel, Panel::Curves | Panel::History))
             && a.enabled(id)
-            && BUTTONS.iter().any(|b| b.id == id && b.visible(a.panel))
+            && (id == MANUAL_CONTROL || BUTTONS.iter().any(|b| b.id == id && b.visible(a.panel)))
     }) {
         return;
     }
     match id {
-        CURVE_SESSION | CURVE_CONTROL => {
+        CURVE_SESSION | CURVE_CONTROL | MANUAL_CONTROL => {
             let (mode, profile) = with_app(|a| {
                 let mode = fan_session(id, a.preview, a.admin);
                 (
@@ -450,7 +464,7 @@ pub(super) fn poll_session(hwnd: HWND) {
 pub(super) fn refresh_live(hwnd: HWND) {
     let panel = with_app(|a| a.panel);
     let ids: &[usize] = match panel {
-        Panel::Curves => &[CURVE_RPM],
+        Panel::Curves => &[CURVE_RPM, MANUAL_CONTROL],
         Panel::History => &[CURVE_PREV, CURVE_NEXT, CURVE_SESSION, CURVE_CONTROL],
         _ => return,
     };

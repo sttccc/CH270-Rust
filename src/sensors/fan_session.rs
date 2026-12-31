@@ -15,6 +15,10 @@ pub enum FanSession {
     Supervised,
     CurveDemo,
     Curve,
+    ManualDemo,
+    Manual,
+    AutoDemo,
+    Auto,
 }
 
 // Only an absent profile is eligible for the explicitly labelled, one-off
@@ -43,7 +47,16 @@ fn saved_profile() -> io::Result<Option<Curves>> {
 }
 
 impl FanSession {
-    pub const ALL: [Self; 4] = [Self::Demo, Self::Supervised, Self::CurveDemo, Self::Curve];
+    pub const ALL: [Self; 8] = [
+        Self::Demo,
+        Self::Supervised,
+        Self::CurveDemo,
+        Self::Curve,
+        Self::ManualDemo,
+        Self::Manual,
+        Self::AutoDemo,
+        Self::Auto,
+    ];
 
     pub fn argument(self) -> &'static str {
         match self {
@@ -51,6 +64,10 @@ impl FanSession {
             Self::Supervised => "--fan-test",
             Self::CurveDemo => "--fan-curve-demo",
             Self::Curve => "--fan-curve",
+            Self::ManualDemo => "--fan-manual-demo",
+            Self::Manual => "--fan-manual",
+            Self::AutoDemo => "--fan-auto-demo",
+            Self::Auto => "--fan-auto",
         }
     }
 
@@ -58,11 +75,26 @@ impl FanSession {
         matches!(self, Self::CurveDemo | Self::Curve)
     }
 
+    fn multi(self) -> bool {
+        matches!(
+            self,
+            Self::ManualDemo | Self::Manual | Self::AutoDemo | Self::Auto
+        )
+    }
+
     fn authorize(self, elevated: bool) -> io::Result<()> {
-        if matches!(self, Self::Supervised | Self::Curve) && !elevated {
+        if matches!(
+            self,
+            Self::Supervised | Self::Curve | Self::Manual | Self::Auto
+        ) && !elevated
+        {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                if self.uses_curve() {
+                if self == Self::Auto {
+                    "自动调速需要管理员权限。可用 ch270.exe --fan-auto-demo 离线演练。"
+                } else if self.multi() {
+                    "手动调速需要管理员权限。可用 ch270.exe --fan-manual-demo 离线演练。"
+                } else if self.uses_curve() {
                     "风扇接管需要管理员权限。可用 ch270.exe --fan-curve-demo 模拟接管。"
                 } else {
                     "单路验证需要管理员权限。可用 ch270.exe --fan-demo 模拟试转。"
@@ -88,7 +120,7 @@ impl FanSession {
             .arg(self.argument())
             .creation_flags(CREATE_NO_WINDOW)
             .stderr(Stdio::null());
-        if self.uses_curve() {
+        if self.uses_curve() || self.multi() {
             cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
         } else {
             cmd.stdin(Stdio::null()).stdout(Stdio::null());
@@ -122,6 +154,9 @@ impl FanSession {
     fn launch(self, profile: Option<&Curves>, builtin: bool) -> io::Result<()> {
         self.validate(profile)?;
         let mut cmd = self.command(&crate::runtime::collector_dir()?);
+        if self.multi() {
+            return super::manual_link::run(cmd, matches!(self, Self::ManualDemo | Self::AutoDemo));
+        }
         if let Some(curves) = profile {
             return super::curve_link::run(cmd, self == Self::CurveDemo, curves, builtin);
         }
@@ -144,7 +179,12 @@ mod tests {
     #[test]
     fn fan_dialog_requires_elevation_for_real_mode_and_has_one_fixed_argument() {
         let dir = Path::new(r"C:\Example Path\sensors");
-        for mode in [FanSession::Supervised, FanSession::Curve] {
+        for mode in [
+            FanSession::Supervised,
+            FanSession::Curve,
+            FanSession::Manual,
+            FanSession::Auto,
+        ] {
             assert_eq!(
                 mode.authorize(false).unwrap_err().kind(),
                 io::ErrorKind::PermissionDenied
@@ -157,6 +197,12 @@ mod tests {
             (FanSession::CurveDemo, false, "--fan-curve-demo"),
             (FanSession::CurveDemo, true, "--fan-curve-demo"),
             (FanSession::Curve, true, "--fan-curve"),
+            (FanSession::ManualDemo, false, "--fan-manual-demo"),
+            (FanSession::ManualDemo, true, "--fan-manual-demo"),
+            (FanSession::Manual, true, "--fan-manual"),
+            (FanSession::AutoDemo, false, "--fan-auto-demo"),
+            (FanSession::AutoDemo, true, "--fan-auto-demo"),
+            (FanSession::Auto, true, "--fan-auto"),
         ] {
             mode.authorize(admin).unwrap();
             let cmd = mode.command(dir);
@@ -194,7 +240,14 @@ mod tests {
             assert!(mode.validate(Some(&invalid)).is_err());
             mode.validate(Some(&valid)).unwrap();
         }
-        for mode in [FanSession::Demo, FanSession::Supervised] {
+        for mode in [
+            FanSession::Demo,
+            FanSession::Supervised,
+            FanSession::ManualDemo,
+            FanSession::AutoDemo,
+            FanSession::Manual,
+            FanSession::Auto,
+        ] {
             mode.validate(None).unwrap();
             assert!(mode.validate(Some(&valid)).is_err());
         }

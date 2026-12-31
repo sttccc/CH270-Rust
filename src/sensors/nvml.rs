@@ -117,6 +117,17 @@ impl Session {
         }
     }
 
+    // Fan control uses just this sensor, with no fallback to old readings.
+    fn temperature(&self) -> io::Result<u32> {
+        unsafe {
+            let read = symbol!(self.module, nvmlDeviceGetTemperature(Gpu, u32, *mut u32))
+                .ok_or_else(|| io::Error::other("NVIDIA 驱动缺少 NVML 温度接口"))?;
+            let mut value = 0;
+            check(read(self.gpu, 0, &mut value), "读取核心温度")?;
+            Ok(value)
+        }
+    }
+
     fn sample(&self) -> io::Result<Snapshot> {
         let (m, gpu) = (self.module, self.gpu);
         let mut device = Device {
@@ -131,16 +142,14 @@ impl Session {
         // Optional measurements are omitted whenever their individual call fails.
         unsafe {
             let missing = || io::Error::other("NVIDIA 驱动缺少 NVML 采集接口");
-            let temperature =
-                symbol!(m, nvmlDeviceGetTemperature(Gpu, u32, *mut u32)).ok_or_else(missing)?;
             let power = symbol!(m, nvmlDeviceGetPowerUsage(Gpu, *mut u32)).ok_or_else(missing)?;
             let utilization = symbol!(m, nvmlDeviceGetUtilizationRates(Gpu, *mut Utilization))
                 .ok_or_else(missing)?;
             let clock =
                 symbol!(m, nvmlDeviceGetClockInfo(Gpu, u32, *mut u32)).ok_or_else(missing)?;
-            let (mut temp, mut mw, mut mhz) = (0, 0, 0);
+            let (mut mw, mut mhz) = (0, 0);
             let mut load = Utilization::default();
-            check(temperature(gpu, 0, &mut temp), "读取核心温度")?;
+            let temp = self.temperature()?;
             check(power(gpu, &mut mw), "读取整卡功耗")?;
             check(utilization(gpu, &mut load), "读取占用率")?;
             check(clock(gpu, 0, &mut mhz), "读取核心频率")?;
@@ -205,6 +214,15 @@ pub(super) struct Nvml {
 
 impl Nvml {
     pub(super) fn read(&mut self) -> io::Result<Snapshot> {
+        self.with_session(Session::sample)
+    }
+
+    pub(super) fn temperature_tenths(&mut self) -> Option<u16> {
+        let t = self.with_session(Session::temperature).ok()?;
+        (5..=110).contains(&t).then(|| (t * 10) as u16)
+    }
+
+    fn with_session<T>(&mut self, sample: impl FnOnce(&Session) -> io::Result<T>) -> io::Result<T> {
         if let Some((when, reason)) = &self.retry
             && Instant::now() < *when
         {
@@ -215,7 +233,7 @@ impl Nvml {
             if self.session.is_none() {
                 self.session = Some(Session::open()?);
             }
-            self.session.as_ref().unwrap().sample()
+            sample(self.session.as_ref().unwrap())
         })();
         if let Err(e) = &result {
             self.session = None;
@@ -241,6 +259,11 @@ mod tests {
     fn read_nvidia_driver_without_admin() {
         let mut reader = Nvml::default();
         for _ in 0..2 {
+            let temp = reader
+                .temperature_tenths()
+                .expect("direct NVML temperature");
+            assert!((50..=1100).contains(&temp));
+            println!("Direct GPU sensor {} tenths C", temp);
             let data = reader.read().unwrap();
             assert!(data.cpu.is_none() && data.fans.is_empty());
             println!("NVML {:?} {:?}", data.gpu.unwrap(), data.gpu_detail);

@@ -323,17 +323,17 @@ impl Canvas {
         let header = a.curve.rpm.as_deref();
         let speed = header.and_then(|n| a.status.snapshot.fans.get(n));
         let rpm = speed.map_or_else(|| "-- RPM".into(), |n| format!("{n} RPM"));
-        self.block(0, 0, 408, 39, 7, if pressed { TINT } else { FILL });
-        self.text((12, 0, 110, 39), "实测转速对照", 13, true, SOFT, DT_LEFT);
-        self.text(
-            (120, 0, 149, 39),
+        self.block(0, 0, 277, 39, 7, if pressed { TINT } else { FILL });
+        self.text((10, 0, 36, 39), "实测", 13, true, SOFT, DT_LEFT);
+        self.name_text(
+            (49, 0, 106, 39),
             header.unwrap_or("选择接口"),
             14,
             true,
             INK,
             DT_LEFT,
         );
-        self.text((270, 0, 104, 39), &rpm, 14, true, TEAL, DT_RIGHT);
-        self.poly(&[(383, 17), (389, 23), (395, 17)], SOFT);
+        self.text((155, 0, 92, 39), &rpm, 14, true, TEAL, DT_RIGHT);
+        self.poly(&[(254, 17), (260, 23), (266, 17)], SOFT);
     }
 }

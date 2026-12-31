@@ -8,7 +8,7 @@ using System.Text;
 using System.Threading;
 using LibreHardwareMonitor.Hardware;
 
-internal static class ProbeTests
+internal static partial class ProbeTests
 {
     private static int passed;
     private static void Assert(bool ok, string name)
@@ -78,7 +78,7 @@ internal static class ProbeTests
         // using only an in-memory control. No SuperIO instance is created.
         var asByte = type.Assembly.GetType("LibreHardwareMonitor.Hardware.Motherboard.SuperIOHardware", true)
             .GetMethod("GetSoftwareValueAsByte", BindingFlags.Static | BindingFlags.NonPublic);
-        for (int duty = 40; duty <= 100; duty++)
+        for (int duty = 1; duty <= 100; duty++)
         {
             c.SetSoftware(duty);
             byte expected = (byte)asByte.Invoke(null, new object[] { c });
@@ -1019,6 +1019,7 @@ internal static class ProbeTests
         MsiControl();
         SessionLifetime();
         ManualControl();
+        ManualTests();
         Mapping();
         Curves();
         PulseFeedback();

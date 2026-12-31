@@ -153,6 +153,13 @@ pub(super) fn context(hwnd: HWND) -> Option<usize> {
     menu.add(OPEN_CHASSIS, "动态监测\tF3", false);
     menu.add(EDIT_LAYOUT, "风扇布局", false);
     menu.add(CURVES_TAB, "风扇调控\tF7", false);
+    with_app(|a| {
+        if a.enabled(MANUAL_CONTROL) {
+            menu.add(MANUAL_CONTROL, a.fan_session_label(MANUAL_CONTROL), false);
+        } else {
+            menu.add(0, "调速窗口已打开", false);
+        }
+    });
     menu.add(OPEN_GENERAL, "设置\tCtrl+,", false);
     menu.separate();
     with_app(|a| {

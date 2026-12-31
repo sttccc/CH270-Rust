@@ -1,0 +1,528 @@
+// Automatic curves and fixed outputs. All board calls, including restoration, are serialized on
+// the same worker. Never open a second Computer to drive an additional fan.
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Threading;
+
+internal sealed class ManualFrame
+{
+    internal readonly FanReading?[] Readings = new FanReading?[5];
+    internal readonly FanState[] States = new FanState[4];
+    internal readonly int[] Commands = new int[4];
+    internal readonly int[] Demands = new int[4];
+    internal readonly int[] Inputs = new int[4];
+    internal readonly string[] Plans = new string[4];
+    internal int Cpu, SystemTemp, Gpu=-1;
+    internal int Seconds;
+    internal bool Protecting;
+}
+
+internal abstract class ManualBank : IDisposable
+{
+    internal const int Pump = 4;
+    internal static readonly string[] Names = { "CPU_FAN", "SYS_FAN1", "SYS_FAN2", "SYS_FAN4", "PUMP_SYS" };
+    internal static int Header(int slot)
+    {
+        switch (slot)
+        {
+            case 0: return 0;
+            case 1: return 1;
+            case 2: return 2;
+            case 3: return 4;
+            default: throw new ArgumentOutOfRangeException("slot");
+        }
+    }
+    internal readonly int[] Slots;
+    internal readonly ProbeChannel[] Channels = new ProbeChannel[4];
+    internal ProbeChannel Clock { get { return Channels[Slots[0]]; } }
+    internal ManualBank(int mask)
+    {
+        if (mask < 0 || mask > 15) throw new ArgumentOutOfRangeException("mask");
+        Slots = Enumerable.Range(0, 4).Where(i => (mask & (1 << i)) != 0).ToArray();
+    }
+    internal abstract ManualFrame Sample(bool inspect);
+    public abstract void Dispose();
+}
+
+internal sealed class ManualEngine : IDisposable
+{
+    private readonly Func<int,bool,ManualBank> open;
+    private readonly bool demo;
+    private readonly int[] falling=new int[4];
+    private readonly string[] tokens=new string[4];
+    private ManualTarget[] approved;
+    private readonly Func<string, string> exchange;
+    private readonly ManualTarget[] targets = new ManualTarget[4];
+    private readonly FanState[] original = new FanState[4];
+    private ManualBank bank;
+    private int trials;
+    private long expires;
+    internal Action<ManualFrame> Reading { get; set; }
+    internal bool Msi { get; private set; }
+    internal int NextSlot { get { return bank == null || trials >= bank.Slots.Length ? -1 : bank.Slots[trials]; } }
+    private ProbeChannel Clock { get { return bank.Clock; } }
+    private long Now { get { return Clock.Now; } }
+
+    internal ManualEngine(Func<int, ManualBank> create, Func<string,string> pipe)
+        : this((mask,package)=>create(mask),pipe,false) {}
+    internal ManualEngine(Func<int,bool,ManualBank> create, Func<string,string> pipe,bool simulation)
+    {
+        demo=simulation;
+        open = create;
+        exchange = pipe;
+    }
+    internal void Reset()
+    {
+        var old = bank;
+        bank = null;
+        trials = 0;
+        Msi = false;
+        expires = 0;
+        approved=null;
+        Array.Clear(targets, 0, targets.Length);
+        Array.Clear(falling,0,4);
+        Array.Clear(tokens,0,4);
+        if (old != null) old.Dispose();
+    }
+    public void Dispose() { Reset(); }
+
+    private static void CheckStop(Func<bool> stop)
+    {
+        if (stop()) throw new OperationCanceledException("本次操作已取消。");
+    }
+    private static Exception Error(int i, string message)
+    {
+        return new InvalidOperationException(ManualBank.Names[i] + " · " + message);
+    }
+    private void Ready(Func<bool> stop)
+    {
+        CheckStop(stop);
+        if (bank == null || Now >= expires) throw new InvalidOperationException("检查已过期，请重新检查。");
+        Clock.CheckExclusive();
+        if (Msi != Clock.MsiBackground) throw new InvalidOperationException("MSI 状态已变化，请重新检查。");
+    }
+    private void Publish(ManualFrame frame) { if (Reading != null) Reading(frame); }
+    private static FanReading Validate(ManualFrame frame, int i, bool active)
+    {
+        try
+        {
+            if (!frame.Readings[i].HasValue) throw new InvalidOperationException("缺少反馈。");
+            var f = frame.Readings[i].Value;
+            f.Check(active);
+            return f;
+        }
+        catch (Exception e) { throw Error(i, e.Message); }
+    }
+
+    // Check every armed lane against a single fresh report so an older
+    // approval cannot carry across a change made while testing another fan.
+    private ManualFrame Baseline(bool repeat, Func<bool> stop)
+    {
+        CheckStop(stop);
+        Clock.CheckExclusive();
+        long start = Now;
+        var first = bank.Sample(false);
+        Clock.Wait(400);
+        CheckStop(stop);
+        var second = bank.Sample(true);
+        foreach (int i in bank.Slots)
+        {
+            var a = Validate(first,i,false);
+            var b = Validate(second,i,false);
+            var state = second.States[i];
+            var c = state.Feedback;
+            c.Check();
+            if (Math.Max(a.Duty,Math.Max(b.Duty,c.Duty)) > 90)
+                throw Error(i, "输出已接近满速，无法核实试转。");
+            if (Math.Abs(a.Duty-b.Duty)>5 || Math.Abs(a.Rpm-b.Rpm)>Math.Max(100,b.Rpm/8) ||
+                !Probe.Settled(b,c) || Math.Abs(b.Duty-c.Duty)>3 ||
+                (state.Manual && (Math.Abs(b.Duty-state.Command/2.55)>2 || Math.Abs(c.Duty-state.Command/2.55)>2)))
+                throw Error(i, "转速、模式或指令不稳定，请在低负载下重新检查。");
+            if (Math.Max(a.Cpu,Math.Max(b.Cpu,c.Cpu)) >= 75 || Math.Max(a.Board,Math.Max(b.Board,c.Board)) >= 60)
+                throw Error(i, "温度偏高，请等负载降低。");
+            if (repeat && !Same(original[i],state)) throw Error(i,"原模式、指令或转速已变化。");
+            original[i] = state;
+        }
+        Clock.CheckExclusive();
+        CheckStop(stop);
+        if (Now-start > 2000) throw new TimeoutException("基线采样过期。");
+        return second;
+    }
+
+    private static bool Same(FanState a, FanState b)
+    {
+        return a.Manual == b.Manual && a.Command == b.Command && Probe.Settled(a.Feedback,b.Feedback)
+            && Math.Abs(a.Feedback.Duty-b.Feedback.Duty)<=3;
+    }
+
+    internal ProbeResult Check(int mask, Func<bool> stop, ManualTarget[] plan=null)
+    {
+        Reset();
+        try
+        {
+            CheckStop(stop);
+            if (mask < 0 || mask > 15) throw new InvalidOperationException("接口选择无效。");
+            if(mask!=0)
+            {
+                if(plan==null || plan.Length!=4) throw new InvalidOperationException("缺少调速方案。");
+                for(int i=0;i<4;i++)
+                {
+                    if((plan[i]!=null)!=((mask & (1<<i))!=0)) throw Error(i,"接口选择有变化。");
+                    if(plan[i]!=null && !plan[i].Valid) throw Error(i,"升温时曲线不能下降。");
+                }
+                approved=(ManualTarget[])plan.Clone();
+            }
+            bank = open(mask,mask!=0 && approved.Any(t=>t!=null && t.NeedsCpu));
+            if (mask == 0)
+            {
+                Publish(bank.Sample(false));
+                Reset();
+                return new ProbeResult(true,"读数已更新。勾选要接管的风扇，再点「只读检查」。");
+            }
+            var baseline=Baseline(false,stop);
+            Ask("check",Temperature(baseline,true),Temperature(baseline,false),approved,null,baseline);
+            CheckStop(stop);
+            Publish(baseline);
+            Msi = Clock.MsiBackground;
+            expires = Now + 60000;
+            return new ProbeResult(true,(Msi ? "MSI 后台运行中。请确认它没有调速。" : "请确认没有其他软件调速。")
+                + "\r\n逐路试转并核对恢复，每次只试一把风扇。");
+        }
+        catch (Exception e) { Reset(); return new ProbeResult(false,"未调速。"+e.Message); }
+    }
+
+    internal ProbeResult Test(int slot, bool consent, Func<bool> stop, Action<string> progress)
+    {
+        try
+        {
+            if (!consent || slot < 0 || slot != NextSlot)
+                throw new InvalidOperationException("请先检查并确认当前接口。");
+            Ready(stop);
+            var channel = bank.Channels[slot];
+            // Recheck any required external sensor before the pulse. This
+            // exchange cannot arm the Rust session or request an output.
+            if(approved.Any(t=>t!=null && t.NeedsGpu))
+            {
+                var frame=bank.Sample(true);
+                foreach(int i in bank.Slots) Validate(frame,i,false);
+                Ask("check",Temperature(frame,true),Temperature(frame,false),approved,null,frame);
+                CheckStop(stop);
+            }
+            var before = Probe.Baseline(channel,true,stop,progress);
+            if (!Same(before,original[slot]) || before.Feedback.Cpu >= 75 || before.Feedback.Board >= 60)
+                throw Error(slot,"试转前状态已变化或温度偏高。");
+            Ready(stop);
+            var report = Probe.Pulse(channel,before,stop,progress,observeLag:true);
+            if (!report.Ok || stop())
+            {
+                Reset();
+                return new ProbeResult(false,report.Summary);
+            }
+            channel.CheckExclusive();
+            CheckStop(stop);
+            original[slot] = before;
+            trials++;
+            expires = Now + 60000;
+            return report;
+        }
+        catch (Exception e) { Reset(); return new ProbeResult(false,e.Message); }
+    }
+
+    // UI applies an immutable plan only on an explicit click. Dragging or
+    // saving a graph cannot change this array.
+    internal void Apply(int slot, ManualTarget value)
+    {
+        if (slot < 0 || slot >= 4 || value == null) throw new ArgumentOutOfRangeException("slot");
+        var previous=Volatile.Read(ref targets[slot]);
+        if (previous==null || previous.Source!=value.Source || !value.Valid) return;
+        Interlocked.CompareExchange(ref targets[slot],value,previous);
+    }
+
+    // Recompute and check the Rust response independently. A damaged message,
+    // missing sensor or unsolicited change of mode cannot reach the board.
+    private int[] Ask(string op, int cpu, int system, ManualTarget[] current, int[] last, ManualFrame frame)
+    {
+        bool preview=op=="check", begin=op=="start";
+        bool needsGpu=current.Any(t=>t!=null && t.NeedsGpu);
+        int synthetic=demo && needsGpu ? ManualDemo.Gpu : -1;
+        var pieces=current.Select(t=>t==null ? "-" : t.Token);
+        string request=String.Format(CultureInfo.InvariantCulture,"{0} {1} {2} {3} {4}",
+            op,cpu,system,synthetic,String.Join(" ",pieces));
+        string message=exchange(request);
+        if(message=="error gpu")
+            throw new InvalidDataException("GPU 温度不可用。请检查 NVIDIA 驱动，或在停止后改选 CPU 温度。");
+        if(message=="error curve") throw new InvalidDataException("请检查节点，升温时输出不能下降。");
+        string[] reply=message.Split(' ');
+        int gpu;
+        if(reply.Length!=6 || reply[0]!="outputs" || !Int32.TryParse(reply[1],out gpu) ||
+            (needsGpu ? (gpu<50 || gpu>1100 || (demo && gpu!=synthetic)) : gpu!=-1) ||
+            cpu<50 || cpu>1100 || system<50 || system>900)
+            throw new InvalidDataException("调速计算中断或温度数据无效。");
+        if((begin || preview) && gpu>=800)
+            throw new InvalidDataException("GPU 温度偏高，请等负载降低。");
+        frame.Cpu=cpu;
+        frame.SystemTemp=system;
+        frame.Gpu=gpu;
+        var output=new int[4];
+        for(int i=0;i<4;i++)
+        {
+            var t=current[i];
+            string field=reply[i+2];
+            if(t==null)
+            {
+                if(field!="-") throw Error(i,"未选中接口收到了指令。");
+                continue;
+            }
+            int demand=t.Demand(cpu,gpu);
+            bool hot=cpu>=(i==0 ? 750 : 800) || system>=600 || (t.NeedsGpu && gpu>=800);
+            int desired=hot ? 100 : demand;
+            int expected=begin ? 100 : desired;
+            if(!preview)
+            {
+                if(begin || tokens[i]!=t.Token) falling[i]=0;
+                tokens[i]=t.Token;
+                if(!begin && desired<last[i])
+                {
+                    falling[i]=Math.Min(3,falling[i]+1);
+                    expected=t.Automatic && falling[i]<3 ? last[i] : Math.Max(desired,last[i]-5);
+                }
+                else falling[i]=0;
+            }
+            if(!t.Valid || demand<t.Floor || expected<t.Floor || expected>100 ||
+                field!=String.Format(CultureInfo.InvariantCulture,"{0}:{1}",demand,expected))
+                throw Error(i,"计算结果与已确认的方案不符。");
+            output[i]=expected;
+            frame.Demands[i]=demand;
+            frame.Inputs[i]=t.Input(cpu,gpu);
+            frame.Plans[i]=t.Token;
+            frame.Protecting|=hot;
+        }
+        return output;
+    }
+
+    private int Temperature(ManualFrame frame, bool cpu)
+    {
+        float high = 0;
+        foreach (int i in bank.Slots)
+        {
+            var a = frame.Readings[i].Value;
+            var b = frame.States[i].Feedback;
+            high = Math.Max(high, cpu ? Math.Max(a.Cpu,b.Cpu) : Math.Max(a.Board,b.Board));
+        }
+        return (int)Math.Ceiling(high*10);
+    }
+
+    private void Limits(Func<bool> stop, int ms)
+    {
+        foreach (int i in bank.Slots)
+        {
+            var c = bank.Channels[i];
+            if (ms == 0) c.ClearLimit();
+            else c.LimitAccess(c.Now+ms,stop);
+        }
+    }
+
+    // A single late output may still be the prior duty. Never issue a
+    // second write to make a missing acknowledgement appear to succeed.
+    private ManualFrame Feedback(int[] last, int[] prior, bool first, long deadline,
+        Func<bool> stop, out int cpu, out int system)
+    {
+        int limit = first ? 1750 : 750;
+        long began = Now;
+        cpu = system = 0;
+        var confirmed = new bool[4];
+        while (true)
+        {
+            CheckStop(stop);
+            Clock.CheckExclusive();
+            var frame = bank.Sample(true);
+            bool pending = false;
+            foreach (int i in bank.Slots)
+            {
+                var r = Validate(frame,i,true);
+                var s = frame.States[i];
+                var a = s.Feedback;
+                a.Check(true);
+                bool command = s.Manual && s.Command == CurveEngine.ManualCommand(last[i]);
+                bool same = first && !confirmed[i] && s.Manual == original[i].Manual &&
+                    s.Command == original[i].Command && Math.Abs(a.Duty-prior[i])<=3;
+                if (!command && !same) throw Error(i,"手动模式或指令已变化。");
+                confirmed[i] |= command;
+                if (Math.Abs(a.Cpu-r.Cpu)>10 || Math.Abs(a.Board-r.Board)>5)
+                    throw Error(i,"温度回读不一致。");
+                if (!command || r.Duty != last[i] || a.Duty != last[i])
+                {
+                    int tolerance = first ? 3 : 0;
+                    if (prior[i]==last[i] || (r.Duty!=last[i] && Math.Abs(r.Duty-prior[i])>tolerance) ||
+                        (a.Duty!=last[i] && Math.Abs(a.Duty-prior[i])>tolerance))
+                        throw Error(i,"实际输出与已确认的指令不符。");
+                    pending = true;
+                }
+                else if (!Probe.Settled(r,a)) throw Error(i,"转速回读不一致。");
+            }
+            cpu = Math.Max(cpu,Temperature(frame,true));
+            system = Math.Max(system,Temperature(frame,false));
+            if (Now>=deadline) throw new TimeoutException("采样超过时限，已停止更新。");
+            if (!pending) return frame;
+            long remaining = Math.Min(began+limit,deadline)-Now;
+            if (remaining<=0) throw new TimeoutException("主板输出未跟随指令。");
+            Clock.Wait((int)Math.Min(150,remaining));
+        }
+    }
+
+    internal ProbeResult Run(ManualTarget[] initial, Func<bool> stop, Action<string> progress)
+    {
+        var touched = new List<int>();
+        bool linked = false;
+        string issue = null;
+        string restored = "";
+        try
+        {
+            if (bank == null || trials != bank.Slots.Length || initial == null || initial.Length!=4)
+                throw new InvalidOperationException("请先完成所选接口的试转和恢复。");
+            for (int i=0;i<4;i++)
+            {
+                if ((initial[i]!=null) != (bank.Channels[i]!=null)) throw Error(i,"选择已经改变。");
+                if(initial[i]!=null && (!initial[i].Valid || initial[i].Source!=approved[i].Source))
+                    throw Error(i,"温度来源、模式或曲线已变化，请重新检查。");
+                targets[i] = initial[i];
+            }
+            Ready(stop);
+            var baseline = Baseline(true,stop);
+            Ready(stop);
+            long ready = Now;
+            linked = true;
+            var last = Ask("start",Temperature(baseline,true),Temperature(baseline,false),initial,new int[4],baseline);
+            var prior = original.Select(s=>s.Feedback.Duty).ToArray();
+            Ready(stop);
+            if (Now-ready>=1500) throw new TimeoutException("首次请求已过期。");
+            progress("正在接管，等待主板确认满速指令和实际输出…");
+            long start = Now;
+            Limits(stop,2000);
+            foreach (int i in bank.Slots)
+            {
+                CheckStop(stop);
+                touched.Add(i);
+                bank.Channels[i].Pulse100(stop);
+            }
+            bool first = true;
+            var applied = initial;
+            long previous = start;
+            while (!stop())
+            {
+                if (!first)
+                {
+                    while (!stop() && Now-previous < 1000) Clock.Wait(40);
+                    CheckStop(stop);
+                    if (Now-previous>2000) throw new TimeoutException("调速采样间隔过长。");
+                    Limits(stop,ProbeChannel.SampleMs);
+                }
+                long began = Now;
+                long deadline = first ? start+2000 : began+ProbeChannel.SampleMs;
+                int cpu,system;
+                var frame = Feedback(last,prior,first,deadline,stop,out cpu,out system);
+                var current = new ManualTarget[4];
+                foreach(int i in bank.Slots) current[i] = Volatile.Read(ref targets[i]);
+                bool changed = !current.SequenceEqual(applied);
+                var command = first ? last : Ask(changed ? "apply":"next",cpu,system,current,last,frame);
+                if(first)
+                {
+                    // Match the initial 100% request to the exact input snapshot
+                    // used to calculate it, not an unrelated later read.
+                    frame.Cpu=baseline.Cpu;
+                    frame.SystemTemp=baseline.SystemTemp;
+                    frame.Gpu=baseline.Gpu;
+                    Array.Copy(baseline.Demands,frame.Demands,4);
+                    Array.Copy(baseline.Inputs,frame.Inputs,4);
+                    Array.Copy(baseline.Plans,frame.Plans,4);
+                }
+                Clock.CheckExclusive();
+                CheckStop(stop);
+                if (Now >= deadline) throw new TimeoutException("读数过期，未发送下一档指令。");
+                foreach (int i in bank.Slots)
+                {
+                    if (command[i] != last[i])
+                    {
+                        CheckStop(stop);
+                        if (Now >= deadline) throw new TimeoutException("本轮调速已过期。");
+                        bank.Channels[i].Apply(command[i],stop);
+                    }
+                    frame.Commands[i] = command[i];
+                }
+                if (Now-began>2000) throw new TimeoutException("控制指令响应超时。");
+                frame.Seconds = (int)((Now-start)/1000);
+                Publish(frame);
+                previous = command.SequenceEqual(last) ? began : Now;
+                prior = last;
+                last = command;
+                applied = current;
+                first = false;
+            }
+        }
+        catch (OperationCanceledException e) { if (!stop()) issue = e.Message; }
+        catch (Exception e) { issue = e.Message; }
+        finally
+        {
+            try
+            {
+                if (bank != null) Limits(null,0);
+                if (touched.Count != 0) restored = Release(touched,progress,ref issue);
+            }
+            finally
+            {
+                // Release precedes all pipe operations, including notification
+                // of cancellation. A disconnected parent must not delay it.
+                try { Reset(); } catch (Exception e) { issue = issue ?? e.Message; }
+                if (linked)
+                {
+                    try { if (exchange("end")!="idle") issue = issue ?? "调速会话已中断。"; }
+                    catch (Exception e) { issue = issue ?? e.Message; }
+                }
+            }
+        }
+        if (touched.Count==0) return new ProbeResult(false,"未接管。"+issue);
+        return new ProbeResult(issue==null, issue==null ? restored : issue+"\r\n"+restored);
+    }
+
+    private string Release(List<int> touched, Action<string> progress, ref string issue)
+    {
+        var failures = new HashSet<int>();
+        // No UI, prompt, IPC or telemetry between independent release attempts.
+        for (int n=touched.Count-1;n>=0;n--)
+        {
+            int i = touched[n];
+            try { bank.Channels[i].Release(); }
+            catch (Exception) { failures.Add(i); }
+        }
+        var lines = new List<string>();
+        foreach (int i in touched)
+        {
+            var ch = bank.Channels[i];
+            string name = ManualBank.Names[i];
+            try
+            {
+                var before = original[i];
+                FanReading? end;
+                bool stable = Probe.ObserveRecovery(ch,before,true,
+                    message => progress(name+"  ·  "+message),out end);
+                var after = ch.Inspect();
+                after.Feedback.Check(true);
+                if (stable && !failures.Contains(i) && Same(before,after) && end.HasValue &&
+                    Probe.Settled(end.Value,after.Feedback) &&
+                    (!before.Manual || Math.Abs(after.Feedback.Duty-before.Command/2.55)<=2))
+                {
+                    lines.Add(name+"  ·  已恢复原"+(before.Manual?"手动":"自动")+"模式  ·  "+
+                        after.Feedback.Rpm+" RPM  ·  "+after.Feedback.Duty+"%");
+                    continue;
+                }
+            }
+            catch (Exception) { }
+            issue = issue ?? "部分接口未确认恢复。请立即核对转速和模式。";
+            lines.Add(name+"  ·  未能核实恢复，请检查接口。");
+        }
+        return String.Join("\r\n",lines);
+    }
+}

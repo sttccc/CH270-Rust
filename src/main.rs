@@ -92,6 +92,10 @@ mod tests {
             ("--fan-test", FanSession::Supervised),
             ("--fan-curve-demo", FanSession::CurveDemo),
             ("--fan-curve", FanSession::Curve),
+            ("--fan-manual-demo", FanSession::ManualDemo),
+            ("--fan-manual", FanSession::Manual),
+            ("--fan-auto-demo", FanSession::AutoDemo),
+            ("--fan-auto", FanSession::Auto),
         ] {
             assert_eq!(fan_route(&[flag.into()]).unwrap(), Some(session));
             for other in FanSession::ALL {

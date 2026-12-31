@@ -13,18 +13,17 @@ using LibreHardwareMonitor.Hardware;
 using LibreHardwareMonitor.PawnIo;
 using Microsoft.Win32;
 
-internal sealed class ProbeBoard : ProbeChannel
+internal sealed partial class ProbeBoard : ProbeChannel
 {
     internal const string Chip = "/lpc/nct6687dr/0";
     private const string Revision = "0.9.7-pre746+3aa9c6c5bfc45fd15f4166bd35d73609b2bb126c";
-    private readonly Computer pc;
-    private readonly IHardware io;
+    private readonly Host host;
+    private readonly bool owner;
     private readonly int header;
-    private readonly ISensor rpm, output, cpu, board;
+    private readonly ISensor rpm, output;
     private readonly IControl control;
-    private readonly Mutex bus;
-    private readonly MsiSession msi;
-    internal override bool MsiBackground { get { return msi.Present; } }
+    private Mutex bus { get { return host.Bus; } }
+    internal override bool MsiBackground { get { return host.Msi.Present; } }
 
     internal static int Index(int header)
     {
@@ -43,9 +42,12 @@ internal sealed class ProbeBoard : ProbeChannel
     // Supply the target in memory, never supply a mode or persist anything.
     internal sealed class InitialValue : ISettings
     {
-        private readonly string key;
-        internal InitialValue(int header) { key = Chip + "/control/" + Index(header) + "/control/value"; }
-        public bool Contains(string name) { return name == key; }
+        private readonly string[] keys;
+        internal InitialValue(params int[] headers)
+        {
+            keys = headers.Select(h => Chip + "/control/" + WritableIndex(h) + "/control/value").ToArray();
+        }
+        public bool Contains(string name) { return Array.IndexOf(keys, name) >= 0; }
         public string GetValue(string name, string value) { return Contains(name) ? "100" : value; }
         public void SetValue(string name, string value) {}
         public void Remove(string name) {}
@@ -57,11 +59,15 @@ internal sealed class ProbeBoard : ProbeChannel
             return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
     }
 
-    internal ProbeBoard(int selected, bool attendedControl = false)
+    internal static int WritableIndex(int selected)
     {
-        header = selected;
-        int index = Index(header);
-        msi = new MsiSession(attendedControl && header == 1);
+        if (selected == 0) return 0; // CPU_FAN. Never the combo pump header (LHM index 1).
+        if (selected == 3) throw new ArgumentOutOfRangeException("selected", "SYS_FAN3 未接风扇。");
+        return Index(selected);
+    }
+
+    private static void RequireBoard()
+    {
         if (!Admin() || !Environment.UserInteractive || !PawnIo.IsInstalled)
             throw new InvalidOperationException("实机验证需要交互式管理员会话和 PawnIO。");
         var version = typeof(Computer).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>();
@@ -70,39 +76,35 @@ internal sealed class ProbeBoard : ProbeChannel
                        Registry.GetValue(bios, "BaseBoardProduct", null) as string,
                        version == null ? null : version.InformationalVersion))
             throw new InvalidOperationException("当前仅支持 MS-7E92 和配套采集库。");
-        CheckExclusive();
-        pc = new Computer(new InitialValue(header)) { IsMotherboardEnabled = true };
+    }
+
+    // Legacy sessions remain restricted to case headers only.
+    internal ProbeBoard(int selected, bool attendedControl = false)
+        : this(LegacyHost(selected, attendedControl), selected, true) {}
+
+    private static Host LegacyHost(int selected, bool attended)
+    {
+        Index(selected);
+        return new Host(new[] {selected}, attended && selected == 1);
+    }
+
+    private ProbeBoard(Host shared, int selected, bool owns)
+    {
+        header = selected;
+        host = shared;
+        owner = owns;
         try
         {
-            pc.Open();
-            // Open the existing LHM mutex, never create a competing lock. All
-            // operations below and LHM's nested WaitIsaBus run on one thread.
-            bus = Mutex.OpenExisting(@"Global\Access_ISABUS.HTP.Method");
-            var chips = pc.Hardware.Where(h => h.HardwareType == HardwareType.Motherboard)
-                .SelectMany(h => h.SubHardware).Where(h => h.HardwareType == HardwareType.SuperIO &&
-                    h.Identifier.ToString() == Chip).ToArray();
-            if (chips.Length != 1) throw new InvalidOperationException("找不到唯一的 NCT6687DR 控制器。");
-            io = chips[0];
-            WithBus(bus, null, io.Update, step: "初始采样");
-            string label = "System Fan #" + header;
-            rpm = Sensor(SensorType.Fan, "/fan/" + index, label);
-            output = Sensor(SensorType.Control, "/control/" + index, label);
-            cpu = Sensor(SensorType.Temperature, "/temperature/0", "CPU Core");
-            board = Sensor(SensorType.Temperature, "/temperature/1", "System");
+            int index = WritableIndex(header);
+            string label = header == 0 ? "CPU Fan" : "System Fan #" + header;
+            rpm = host.Sensor(SensorType.Fan, "/fan/" + index, label);
+            output = host.Sensor(SensorType.Control, "/control/" + index, label);
             control = output.Control;
             if (control == null || control.Sensor != output || control.ControlMode != ControlMode.Undefined ||
                 control.SoftwareValue != 100 || control.MaxSoftwareValue != 100)
                 throw new InvalidOperationException("调速通道初始状态不符合要求。");
         }
         catch { Dispose(); throw; }
-    }
-
-    private ISensor Sensor(SensorType type, string suffix, string label)
-    {
-        var sensors = io.Sensors.Where(s => s.Identifier.ToString() == Chip + suffix).ToArray();
-        if (sensors.Length != 1 || sensors[0].SensorType != type || sensors[0].Name != label)
-            throw new InvalidOperationException("缺少唯一且匹配的读数  ·  " + label);
-        return sensors[0];
     }
 
     private static readonly System.Collections.Generic.HashSet<string> Writers =
@@ -118,7 +120,7 @@ internal sealed class ProbeBoard : ProbeChannel
             && MsiSession.Cooling(process));
     }
 
-    internal override void CheckExclusive() { CheckProviders(msi); }
+    internal override void CheckExclusive() { CheckProviders(host.Msi); }
 
     internal static void CheckProviders(MsiSession msi)
     {
@@ -214,8 +216,13 @@ internal sealed class ProbeBoard : ProbeChannel
 
     internal override FanReading Read()
     {
-        WithBus(bus, null, io.Update, channel: this, step: "转速与温度采样");
-        return new FanReading((int)Value(rpm), (int)Value(output), Value(cpu), Value(board));
+        host.Update(this);
+        return Current();
+    }
+
+    private FanReading Current()
+    {
+        return new FanReading((int)Value(rpm), (int)Value(output), host.Cpu, host.SystemTemp);
     }
 
     internal override void Pulse100(Func<bool> cancelled)
@@ -225,11 +232,11 @@ internal sealed class ProbeBoard : ProbeChannel
         if ((control.ControlMode != ControlMode.Undefined && control.ControlMode != ControlMode.Default)
             || control.SoftwareValue != 100)
             throw new InvalidOperationException("控制通道未处于可接管状态。");
-        WithBus(bus, cancelled, () => control.SetSoftware(100), step: "满速请求");
+        WithBus(bus, cancelled, () => control.SetSoftware(100), channel: this, step: "满速请求");
     }
     internal override void Apply(int duty, Func<bool> cancelled)
     {
-        if (header != 1 || duty < 40 || duty > 100 || control.ControlMode != ControlMode.Software)
+        if ((owner && header != 1) || duty < (owner ? 40 : 1) || duty > 100 || control.ControlMode != ControlMode.Software)
             throw new InvalidOperationException("通道或目标超出本次调速范围。");
         if (control.SoftwareValue != duty)
             WithBus(bus, cancelled, () => control.SetSoftware(duty), channel: this, step: "调速至 " + duty + "%");
@@ -240,21 +247,22 @@ internal sealed class ProbeBoard : ProbeChannel
     }
     public override void Dispose()
     {
-        try { pc.Close(); }
-        finally { if (bus != null) bus.Dispose(); }
+        if (owner) host.Dispose();
     }
     internal override FanState Inspect()
     {
-        string report = null;
-        WithBus(bus, null, () => report = io.GetReport(), channel: this, step: "模式与指令核对");
-        return Parse(report, header);
+        return host.State(host.Report(this), header);
     }
 
     // Nct677X.GetReport in the pinned build. Reject incomplete/empty bus reads.
     // Never inspect during the timed pulse. Never store or export the report.
     internal static FanState Parse(string report, int selected)
     {
-        int index = Index(selected);
+        Index(selected);
+        return Decode(ReportBytes(report), selected);
+    }
+    internal static byte[] ReportBytes(string report)
+    {
         const string error = "无法从控制器报告核实原始模式和指令。";
         var data = new byte[4096];
         using (var reader = new StringReader(report ?? ""))
@@ -274,14 +282,25 @@ internal sealed class ProbeBoard : ProbeChannel
                         throw new InvalidDataException(error);
             }
         }
+        return data;
+    }
+
+    internal static FanState Decode(byte[] data, int selected)
+    {
         // Cross-check the same channel in the read-only snapshot. LHM maps
         // SYS_FAN1..4 to indices 10..13 and manual bits 7..4, respectively.
-        int tach = 0x15e - (selected - 1) * 2;
+        bool cpu = selected == 0;
+        int index = cpu ? 0 : Index(selected);
+        int tach = cpu ? 0x140 : 0x15e - (selected - 1) * 2;
+        int output = cpu ? 0x160 : 0xe0f - index;
+        int mode = cpu ? 0xa00 : 0x80f;
+        int bit = cpu ? 0 : 17 - index;
+        int command = cpu ? 0xa28 : 0x26f - index;
         var raw = new FanReading((data[tach] << 8) | data[tach+1],
-            (int)Math.Round(data[0xe0f - index] / 2.55), data[0x100], data[0x102]);
-        if (data[0x80f] == 255 || !data.Skip(0x800).Take(16).Any(v => v != 0))
-            throw new InvalidDataException(error);
+            (int)Math.Round(data[output] / 2.55), data[0x100], data[0x102]);
+        if (data[mode] == 255 || !data.Skip(mode & 0xf00).Take(cpu ? 48 : 16).Any(v => v != 0))
+            throw new InvalidDataException("无法从控制器报告核实原始模式和指令。");
         raw.Check(true);
-        return new FanState((data[0x80f] & (1 << (17 - index))) != 0, data[0x26f - index], raw);
+        return new FanState((data[mode] & (1 << bit)) != 0, data[command], raw);
     }
 }

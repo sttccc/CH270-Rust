@@ -1,6 +1,6 @@
 // Best-effort check of the locally verified MSI Center installation layout.
 // A running central service alone doesn't tell us who drives a fan header.
-// This path is limited to attended SYS_FAN1 sessions, never the generic probe.
+// Only attended, verified controls may admit a passive background.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -97,7 +97,7 @@ internal sealed class MsiSession
         if (key.Length != 0)
         {
             if (!allowBackground)
-                throw new InvalidOperationException("单路验证要求退出 MSI 后台。独立 SYS_FAN1 可在「风扇接管」中检查。");
+                throw new InvalidOperationException("单路验证要求退出 MSI 后台。也可在「手动调速」中核对调速模块和独立接线。");
             string blocker = moduleBlocker();
             if (blocker != null) throw new InvalidOperationException(blocker);
         }

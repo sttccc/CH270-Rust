@@ -32,14 +32,16 @@ foreach ($pkg in $packages) {
 $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $lib = Join-Path $Destination 'LibreHardwareMonitorLib.dll'
 $exe = Join-Path $Destination 'ch270-sensors.exe'
-$probe = @('Probe.cs','ProbeBoard.cs','MsiSession.cs','CurveEngine.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
-& $csc /nologo /codepage:65001 /platform:x64 /target:exe /optimize+ "/out:$exe" "/reference:$lib" /reference:System.ServiceProcess.dll "/reference:$Destination\DiskInfoToolkit.dll" /reference:System.Web.Extensions.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:Accessibility.dll (Join-Path $PSScriptRoot 'Collector.cs') (Join-Path $PSScriptRoot 'ProbeDialog.cs') (Join-Path $PSScriptRoot 'CurveDialog.cs') (Join-Path $PSScriptRoot 'DutySlider.cs') @probe
+$probe = @('Probe.cs','ProbeBoard.cs','MsiSession.cs','CurveEngine.cs','ManualBoard.cs','ManualEngine.cs','ManualCurves.cs','ManualDemo.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+$manual = @('ManualDialog.cs','ManualChart.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+& $csc /nologo /codepage:65001 /platform:x64 /target:exe /optimize+ "/out:$exe" "/reference:$lib" /reference:System.ServiceProcess.dll "/reference:$Destination\DiskInfoToolkit.dll" /reference:System.Web.Extensions.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:Accessibility.dll (Join-Path $PSScriptRoot 'Collector.cs') (Join-Path $PSScriptRoot 'ProbeDialog.cs') (Join-Path $PSScriptRoot 'CurveDialog.cs') (Join-Path $PSScriptRoot 'DutySlider.cs') @probe @manual
 if ($LASTEXITCODE -ne 0) { throw 'Sensor helper build failed.' }
 
 # Offline instrumented controls only. build.ps1 embeds an explicit allowlist,
 # so the test harness is never staged, installed or included in the executable.
 $tests = Join-Path $Destination 'probe-offline-tests.exe'
-& $csc /nologo /codepage:65001 /platform:x64 /target:exe /optimize+ "/out:$tests" "/reference:$lib" /reference:System.ServiceProcess.dll (Join-Path $PSScriptRoot 'tests\ProbeTests.cs') @probe
+$testFiles = @('ProbeTests.cs', 'ManualTests.cs') | ForEach-Object { Join-Path $PSScriptRoot "tests\$_" }
+& $csc /nologo /codepage:65001 /platform:x64 /target:exe /optimize+ "/out:$tests" "/reference:$lib" /reference:System.ServiceProcess.dll @testFiles @probe
 if ($LASTEXITCODE -ne 0) { throw 'Fan probe test build failed.' }
 & $tests
 if ($LASTEXITCODE -ne 0) { throw 'Offline fan probe tests failed.' }

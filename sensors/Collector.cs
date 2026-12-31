@@ -114,6 +114,10 @@ internal static class Collector
                 case "--fan-test": return ProbeWindow.Open(false, false);
                 case "--fan-curve-demo": return ProbeWindow.Open(true, true);
                 case "--fan-curve": return ProbeWindow.Open(false, true);
+                case "--fan-manual-demo": return ProbeWindow.Open(true, false, true);
+                case "--fan-manual": return ProbeWindow.Open(false, false, true);
+                case "--fan-auto-demo": return ProbeWindow.Open(true, false, true, true);
+                case "--fan-auto": return ProbeWindow.Open(false, false, true, true);
                 default: return 2;
             }
         }

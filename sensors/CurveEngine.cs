@@ -11,6 +11,8 @@ internal sealed class CurvePipe
     private readonly StreamReader input = new StreamReader(Console.OpenStandardInput(), Encoding.ASCII);
     private readonly StreamWriter output = new StreamWriter(Console.OpenStandardOutput(), Encoding.ASCII) { AutoFlush = true };
     private bool broken;
+    private readonly int maxReply;
+    internal CurvePipe(int maxReply = 64) { this.maxReply = maxReply; }
 
     internal string Exchange(string request)
     {
@@ -25,7 +27,7 @@ internal sealed class CurvePipe
         });
         try
         {
-            if (read.Wait(1500) && read.Result != null && read.Result.Length <= 64)
+            if (read.Wait(1500) && read.Result != null && read.Result.Length <= maxReply)
             {
                 broken = false;
                 return read.Result;
