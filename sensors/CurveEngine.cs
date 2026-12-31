@@ -1,7 +1,6 @@
-// One foreground worker at a time. The Rust parent only estimates duty.
+// One attended session on a single worker. Rust governs the requested duty.
 // The dialog owns confirmation, the helper owns every change and release.
 using System;
-using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -39,12 +38,29 @@ internal sealed class CurvePipe
 
 internal sealed class CurveEngine : IDisposable
 {
-    internal const string RunningLabel = "持续调速  ·  ";
     private readonly bool demo, needsGpu;
     private readonly Func<ProbeChannel> open;
     private readonly Func<string, string> exchange;
-    private readonly Stopwatch clock = Stopwatch.StartNew();
+    private ProbeChannel channel;
     private FanState? checkedState, testedState;
+    private bool manual;
+    private volatile int slider = 60;
+    internal int Minimum { get; private set; }
+    internal Action<ControlSample> Running { get; set; }
+
+    internal struct ControlSample
+    {
+        internal int Seconds, Rpm, Duty, Target;
+        internal string Detail;
+    }
+
+    // UI events only replace a pending value. No writes, queue or profile edits.
+    internal void SetSlider(int value)
+    {
+        if (value < 40 || value > 100) throw new ArgumentOutOfRangeException("value");
+        slider = value;
+    }
+
     private long expires;
     internal string Profile { get; private set; }
     internal bool Builtin { get; private set; }
@@ -59,7 +75,7 @@ internal sealed class CurveEngine : IDisposable
         this.exchange = exchange;
         var header = exchange(null).Split(' ');
         int value;
-        if (header.Length != 4 || header[0] != "curve1" || header[1] != (demo ? "demo" : "real") ||
+        if (header.Length != 4 || header[0] != "curve2" || header[1] != (demo ? "demo" : "real") ||
             !Int32.TryParse(header[3], out value) || value < 0 || value > 100)
             throw new InvalidDataException("曲线窗口与调速会话不匹配。");
         switch (header[2])
@@ -85,9 +101,11 @@ internal sealed class CurveEngine : IDisposable
 
     private Estimate Ask(bool begin, long elapsed, FanReading r, int floor, int last)
     {
-        int simulated = demo ? 550 + (int)(150 * Math.Sin(elapsed / 5500.0)) : -1;
+        int wanted = Math.Max(slider, floor);
+        int simulated = demo && !manual ? 550 + (int)(150 * Math.Sin(elapsed / 5500.0)) : -1;
         string request = String.Format(CultureInfo.InvariantCulture, "{0} {1} {2} {3} {4}", begin ? "begin" : "tick",
             Math.Round(r.Cpu * 10), Math.Round(r.Board * 10), simulated, floor);
+        if (manual) request = "manual-" + request + " " + wanted.ToString(CultureInfo.InvariantCulture);
         string line = exchange(request);
         if (line == "error gpu")
             throw new InvalidOperationException("无法取得 NVIDIA 显卡 0 的 NVML 温度，请检查驱动或在 F7 选择 CPU 曲线。");
@@ -97,9 +115,12 @@ internal sealed class CurveEngine : IDisposable
             !Int32.TryParse(a[2], out e.Requested) || !Int32.TryParse(a[3], out e.Gpu) ||
             e.Requested < 0 || e.Requested > 100 || e.Target < Math.Max(floor, e.Requested) ||
             e.Target < last - 5 || e.Target > 100 || (begin && e.Target != 100) ||
-            (needsGpu ? (e.Gpu < 50 || e.Gpu > 1100) : e.Gpu != -1))
+            (manual && e.Requested != wanted) ||
+            (!manual && needsGpu ? (e.Gpu < 50 || e.Gpu > 1100) : e.Gpu != -1))
             throw new InvalidDataException("曲线计算或温度反馈无效。");
         if (r.Cpu >= 80 || r.Board >= 60 || e.Gpu >= 800) e.Target = 100;
+        else if (manual && !begin && e.Target != Math.Max(Math.Max(floor, wanted), last - 5))
+            throw new InvalidDataException("手动目标与保护范围不一致。");
         return e;
     }
 
@@ -117,7 +138,11 @@ internal sealed class CurveEngine : IDisposable
     }
 
     private enum Stage { Check, Test, Control }
-    internal ProbeResult Check(Func<bool> cancelled, Action<string> progress) { return Step(Stage.Check, cancelled, progress); }
+    internal ProbeResult Check(Func<bool> cancelled, Action<string> progress, bool useSlider = false)
+    {
+        manual = useSlider;
+        return Step(Stage.Check, cancelled, progress);
+    }
     internal ProbeResult Test(Func<bool> cancelled, Action<string> progress) { return Step(Stage.Test, cancelled, progress); }
     internal ProbeResult Control(Func<bool> cancelled, Action<string> progress) { return Step(Stage.Control, cancelled, progress); }
 
@@ -126,65 +151,92 @@ internal sealed class CurveEngine : IDisposable
         FanState? prior = stage == Stage.Test ? checkedState : testedState;
         checkedState = testedState = null;
         bool attempted = false;
+        ProbeResult result;
         try
         {
+            if (stage == Stage.Check) Reset();
             if (cancelled()) throw new OperationCanceledException("操作已停止。");
-            if (stage != Stage.Check && (!prior.HasValue || clock.ElapsedMilliseconds > expires))
+            if (stage != Stage.Check && (channel == null || !prior.HasValue || channel.Now >= expires))
                 throw new InvalidOperationException("请重新完成只读检查和试转。");
-            using (var fan = open())
-            {
-                var state = Probe.Baseline(fan, true, cancelled, progress);
-                if (prior.HasValue && !SameState(prior.Value, state))
-                    throw new InvalidOperationException("模式、指令或转速已变化，请重新检查。");
-                int floor = Math.Max(Floor(state), prior.HasValue ? Floor(prior.Value) : 40);
-                long before = fan.Now;
-                var demand = Ask(true, 0, state.Feedback, floor, 100);
-                if (stage != Stage.Check)
-                {
-                    var fresh = fan.Inspect();
-                    fresh.Feedback.Check();
-                    if (!SameState(fresh, state) || (state.Manual && Math.Abs(fresh.Feedback.Duty - state.Command / 2.55) > 2))
-                        throw new InvalidOperationException("即将接管时读数已变化，请重新检查。");
-                    floor = Math.Max(floor, Floor(fresh));
-                }
-                fan.CheckExclusive();
-                if (cancelled() || fan.Now - before > 1800 || (stage != Stage.Check && clock.ElapsedMilliseconds > expires))
-                    throw new OperationCanceledException("确认已中止或超时，请重新检查。");
-
-                if (stage == Stage.Check)
-                {
-                    checkedState = state;
-                    expires = clock.ElapsedMilliseconds + 60000;
-                    return new ProbeResult(true, "SYS_FAN1  ·  原模式 " + Mode(state) + "  ·  保护下限 " + floor + "%\r\n"
-                        + state.Feedback + demand.GpuLabel + "\r\n曲线请求 " + demand.Requested
-                        + "%  ·  接管从 100% 开始，逐步降速。");
-                }
-                attempted = true;
-                if (stage == Stage.Control) return Follow(fan, state, floor, cancelled, progress);
-                var pulse = Probe.Pulse(fan, state, cancelled, progress);
-                if (pulse.Ok && !cancelled())
-                {
-                    testedState = state;
-                    expires = clock.ElapsedMilliseconds + 60000;
-                }
-                return pulse;
-            }
+            if (stage == Stage.Check) channel = open();
+            result = ExecuteStep(stage, prior, cancelled, progress, ref attempted);
         }
         catch (Exception ex)
         {
-            return new ProbeResult(false, (attempted ? "请核实接口模式和转速。 " : "未调速。 ") + ex.Message);
+            result = new ProbeResult(false, (attempted ? "请核实接口模式和转速。 " : "未调速。 ") + ex.Message);
         }
+        // Keep the same hardware instance only across successful, attended
+        // transitions. Never re-use it after a control run or any failure.
+        if (!result.Ok || stage == Stage.Control || cancelled())
+        {
+            try { Reset(); }
+            catch (Exception ex) { return new ProbeResult(false, result.Summary + "\r\n关闭通道失败。 " + ex.Message); }
+        }
+        return result;
     }
 
-    private static FanState ConfirmCommand(ProbeChannel fan, int target)
+    private ProbeResult ExecuteStep(Stage stage, FanState? prior, Func<bool> cancelled,
+        Action<string> progress, ref bool attempted)
+    {
+        var fan = channel;
+        var state = Probe.Baseline(fan, true, cancelled, progress);
+        if (prior.HasValue && !SameState(prior.Value, state))
+            throw new InvalidOperationException("模式、指令或转速已变化，请重新检查。");
+        int floor = Math.Max(Floor(state), Math.Max(Minimum, prior.HasValue ? Floor(prior.Value) : 40));
+        long before = fan.Now;
+        var latest = state.Feedback;
+        if (stage != Stage.Check)
+        {
+            var fresh = fan.Inspect();
+            fresh.Feedback.Check();
+            if (!SameState(fresh, state) || (state.Manual && Math.Abs(fresh.Feedback.Duty - state.Command / 2.55) > 2))
+                throw new InvalidOperationException("即将接管时读数已变化，请重新检查。");
+            floor = Math.Max(floor, Floor(fresh));
+            latest = fresh.Feedback;
+        }
+        var demand = Ask(true, 0, latest, floor, 100);
+        fan.CheckExclusive();
+        if (cancelled() || fan.Now - before > 1800 || (stage != Stage.Check && fan.Now >= expires))
+            throw new OperationCanceledException("确认已中止或超时，请重新检查。");
+
+        Minimum = floor;
+        if (stage == Stage.Check)
+        {
+            checkedState = state;
+            expires = fan.Now + 60000;
+            return new ProbeResult(true, "SYS_FAN1  ·  原模式 " + Mode(state) + "  ·  保护下限 " + floor + "%\r\n"
+                + state.Feedback + demand.GpuLabel + (manual ? "\r\n手动设定 " : "\r\n曲线请求 ") + demand.Requested
+                + "%  ·  接管从 100% 开始，逐步降速。");
+        }
+        attempted = true;
+        if (stage == Stage.Control) return Follow(fan, state, floor, cancelled, progress);
+        var pulse = Probe.Pulse(fan, state, cancelled, progress);
+        if (pulse.Ok && !cancelled())
+        {
+            testedState = state;
+            expires = fan.Now + 60000;
+        }
+        return pulse;
+    }
+
+    private static FanState ConfirmCommand(ProbeChannel fan, int target, bool strict)
     {
         var state = fan.Inspect();
         state.Feedback.Check(true);
-        if (!state.Manual || Math.Abs(state.Command / 2.55 - target) > 2)
+        // At one-percent slider increments, a previous command is not a
+        // successful acknowledgement. The pinned library truncates 2.55 * duty.
+        if (!state.Manual || (strict ? state.Command != ManualCommand(target)
+                                     : Math.Abs(state.Command / 2.55 - target) > 2))
             throw new InvalidOperationException(String.Format(
                 "模式或指令已变化。目标 {0}%  ·  回读 {1} {2:0}%  ·  实测 {3}%",
                 target, Mode(state), state.Command / 2.55, state.Feedback.Duty));
         return state;
+    }
+
+    internal static byte ManualCommand(int duty)
+    {
+        float value = duty * 2.55f;
+        return (byte)value;
     }
 
     private static Exception Mismatch(int target, int actual)
@@ -195,25 +247,26 @@ internal sealed class CurveEngine : IDisposable
 
     // Only a single transition from the last known output can be pending.
     // Read-only retries never repeat a write or advance the Rust regulator.
-    private static FanReading Feedback(ProbeChannel fan, int target, int prior, bool inspect, Func<bool> cancelled)
+    private static FanReading Feedback(ProbeChannel fan, int target, int prior, bool inspect, Func<bool> cancelled, bool strict)
     {
+        int tolerance = strict ? 0 : 3;
         var r = fan.Read();
         r.Check(true);
         float cpu = r.Cpu, board = r.Board;
-        if (Math.Abs(r.Duty - target) > 3)
+        if (Math.Abs(r.Duty - target) > tolerance)
         {
-            if (prior == target || Math.Abs(r.Duty - prior) > 3) throw Mismatch(target, r.Duty);
+            if (prior == target || Math.Abs(r.Duty - prior) > tolerance) throw Mismatch(target, r.Duty);
             fan.CheckExclusive();
-            var pending = ConfirmCommand(fan, target).Feedback;
-            if (Math.Abs(pending.Duty - target) > 3 && Math.Abs(pending.Duty - prior) > 3)
+            var pending = ConfirmCommand(fan, target, strict).Feedback;
+            if (Math.Abs(pending.Duty - target) > tolerance && Math.Abs(pending.Duty - prior) > tolerance)
                 throw Mismatch(target, pending.Duty);
             cpu = Math.Max(cpu, pending.Cpu);
             board = Math.Max(board, pending.Board);
             long deadline = fan.Now + 750;
-            while (Math.Abs(r.Duty - target) > 3)
+            while (Math.Abs(r.Duty - target) > tolerance)
             {
                 if (cancelled()) return r;
-                if (Math.Abs(r.Duty - prior) > 3 || fan.Now >= deadline) throw Mismatch(target, r.Duty);
+                if (Math.Abs(r.Duty - prior) > tolerance || fan.Now >= deadline) throw Mismatch(target, r.Duty);
                 int remaining = (int)(deadline - fan.Now);
                 if (remaining <= 0) throw Mismatch(target, r.Duty);
                 fan.Wait(Math.Min(150, remaining));
@@ -228,8 +281,8 @@ internal sealed class CurveEngine : IDisposable
         }
         if (inspect)
         {
-            var report = ConfirmCommand(fan, target).Feedback;
-            if (Math.Abs(report.Duty - target) > 3) throw Mismatch(target, report.Duty);
+            var report = ConfirmCommand(fan, target, strict).Feedback;
+            if (Math.Abs(report.Duty - target) > tolerance) throw Mismatch(target, report.Duty);
             if (!Probe.Settled(r, report) || Math.Abs(report.Cpu - r.Cpu) > 10 ||
                 Math.Abs(report.Board - r.Board) > 5)
                 throw new InvalidOperationException("主板转速或温度与独立回读不一致。");
@@ -290,7 +343,7 @@ internal sealed class CurveEngine : IDisposable
             try
             {
                 int last = 100, prior = original.Feedback.Duty;
-                fan.Pulse100();
+                fan.Pulse100(cancelled);
                 ConfirmStart(fan, original, began, cancelled, progress);
                 long previous = fan.Now;
                 for (int tick = 1; !cancelled(); tick++)
@@ -302,7 +355,7 @@ internal sealed class CurveEngine : IDisposable
                     long now = fan.Now;
                     if (now - previous > 2000) throw new TimeoutException("调速采样间隔过长。");
                     previous = now;
-                    var r = Feedback(fan, last, prior, tick == 1 || tick % 5 == 0, cancelled);
+                    var r = Feedback(fan, last, prior, tick == 1 || tick % 5 == 0 || (manual && prior != last), cancelled, manual);
                     awaitingOutput = false;
                     if (cancelled()) break;
                     long elapsed = now - began;
@@ -313,15 +366,23 @@ internal sealed class CurveEngine : IDisposable
                     prior = last;
                     if (e.Target != last)
                     {
-                        fan.Apply(e.Target);
+                        fan.Apply(e.Target, cancelled);
                         if (fan.Now - now > 2000) throw new TimeoutException("调速指令响应超时。");
                         // Give the board a full sample interval after the write.
                         previous = fan.Now;
                     }
                     last = e.Target;
-                    progress(String.Format(RunningLabel + "{0} 秒  ·  {1} RPM  ·  实测 {2}%\r\n"
-                        + "CPU {3:0.#} °C  /  系统 {4:0.#} °C{5}\r\n曲线请求 {6}%  ·  保护下限 {7}%  ·  本次目标 {8}%",
-                        elapsed / 1000, r.Rpm, r.Duty, r.Cpu, r.Board, e.GpuLabel, e.Requested, floor, last));
+                    var running = Running;
+                    if (running != null)
+                    {
+                        bool hot = r.Cpu >= 80 || r.Board >= 60 || e.Gpu >= 800;
+                        running(new ControlSample {
+                            Seconds = (int)(elapsed / 1000), Rpm = r.Rpm, Duty = r.Duty, Target = last,
+                            Detail = String.Format("CPU {0:0.#} °C  /  系统 {1:0.#} °C{2}  ·  {3}",
+                                r.Cpu, r.Board, e.GpuLabel, hot ? "高温保护，满速" :
+                                (manual ? "手动 " : "曲线 ") + e.Requested + "%  ·  下限 " + floor + "%")
+                        });
+                    }
                 }
             }
             finally
@@ -361,7 +422,17 @@ internal sealed class CurveEngine : IDisposable
         return new ProbeResult(false, Probe.Warning.Replace("自动", Mode(original)) + "\r\n" + issue);
     }
 
-    public void Dispose() { checkedState = testedState = null; }
+    internal void Reset()
+    {
+        checkedState = testedState = null;
+        Minimum = 40;
+        expires = 0;
+        var previous = channel;
+        channel = null;
+        if (previous != null) previous.Dispose();
+    }
+
+    public void Dispose() { Reset(); }
 
     // A deterministic manual baseline, with visible changing load and rotor inertia.
     private sealed class DemoFan : ProbeChannel
@@ -370,7 +441,7 @@ internal sealed class CurveEngine : IDisposable
         private int previousDuty;
         private bool active;
         private long delay;
-        private long changed;
+        private long changed, started;
         private double initial = 967;
         private double Rpm()
         {
@@ -389,18 +460,24 @@ internal sealed class CurveEngine : IDisposable
                 previousDuty == 90 && value == 85 ? 1250 : 0;
             duty = value;
         }
-        internal override void Pulse100() { Set(true, 100); }
-        internal override void Apply(int value) { Set(true, value); }
+        internal override void Pulse100(Func<bool> cancelled)
+        {
+            // An operator may pause between steps. Anchor simulated load to
+            // this activation, not the time they first opened the channel.
+            started = Now;
+            Set(true, 100);
+        }
+        internal override void Apply(int value, Func<bool> cancelled) { Set(true, value); }
         internal override void Release() { Set(false, 26); }
         internal override FanState Inspect()
         {
             int command = active && previousDuty == 26 && duty == 100 && Now - changed < 450 ? previousDuty : duty;
-            return new FanState(true, (int)Math.Round(command * 2.55), Read());
+            return new FanState(true, (byte)(command * 2.55f), Read());
         }
         internal override FanReading Read()
         {
             int output = Now - changed < delay ? previousDuty : duty;
-            return new FanReading((int)Rpm(), output, active ? 53 + (int)(16 * Math.Sin(Now / 3900.0)) : 52, 42);
+            return new FanReading((int)Rpm(), output, active ? 53 + (int)(16 * Math.Sin((Now - started) / 3900.0)) : 52, 42);
         }
     }
 }

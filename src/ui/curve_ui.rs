@@ -54,7 +54,7 @@ impl App {
             FanSession::Demo => "模拟试转",
             FanSession::Supervised => "单路验证",
             FanSession::CurveDemo => "模拟接管",
-            FanSession::Curve => "曲线接管",
+            FanSession::Curve => "风扇接管",
         }
     }
 }

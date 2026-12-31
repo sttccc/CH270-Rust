@@ -1,4 +1,5 @@
-//! One immutable profile per attended window. Only the helper can own a fan.
+//! One immutable curve and a session-only manual target per attended window.
+//! Only the helper can own a fan. No request carries a device or channel ID.
 //! The helper requests a fresh estimate and releases on EOF or a missed deadline.
 use super::nvml::Nvml;
 use crate::curves::{Curves, Mode};
@@ -27,7 +28,7 @@ fn profile(curves: &Curves, demo: bool, builtin: bool) -> io::Result<String> {
         ));
     }
     Ok(format!(
-        "curve1 {} {name} {}",
+        "curve2 {} {name} {}",
         if demo { "demo" } else { "real" },
         curves.fixed
     ))
@@ -37,23 +38,37 @@ fn profile(curves: &Curves, demo: bool, builtin: bool) -> io::Result<String> {
 struct Regulator {
     output: u8,
     falling: u8,
+    active: Option<(ControlMode, u8)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ControlMode {
+    Curve,
+    Manual,
 }
 
 impl Regulator {
-    // Exactly one request per second while controlling. Start at the helper's
-    // verified pulse value. Three consecutive lower samples unlock a slow fall.
-    fn update(&mut self, begin: bool, target: u8) -> Result<u8, &'static str> {
+    // One tick per verified sample. Dragging the slider cannot bypass the
+    // output slew limit. Only the automatic curve needs the cooling debounce.
+    fn update(
+        &mut self,
+        begin: bool,
+        mode: ControlMode,
+        floor: u8,
+        target: u8,
+    ) -> Result<u8, &'static str> {
         if begin {
+            self.active = Some((mode, floor));
             self.output = 100;
             self.falling = 0;
-        } else if self.output == 0 {
+        } else if self.active != Some((mode, floor)) {
             return Err("order");
         } else if target >= self.output {
             self.output = target;
             self.falling = 0;
         } else {
             self.falling = self.falling.saturating_add(1);
-            if self.falling >= 3 {
+            if mode == ControlMode::Manual || self.falling >= 3 {
                 self.output = target.max(self.output - 5);
             }
         }
@@ -67,9 +82,13 @@ impl Regulator {
         curves: &Curves,
         gpu_temperature: impl FnOnce() -> Option<f32>,
     ) -> Result<String, &'static str> {
-        let fields: Vec<_> = line.split_ascii_whitespace().collect();
-        let [action @ ("begin" | "tick"), cpu, board, simulated, floor] = fields[..] else {
-            return Err("protocol");
+        let mut fields = line.split_ascii_whitespace();
+        let (begin, mode) = match fields.next() {
+            Some("begin") => (true, ControlMode::Curve),
+            Some("tick") => (false, ControlMode::Curve),
+            Some("manual-begin") => (true, ControlMode::Manual),
+            Some("manual-tick") => (false, ControlMode::Manual),
+            _ => return Err("protocol"),
         };
         let sensor = |value: &str, max: i32| {
             value
@@ -79,17 +98,31 @@ impl Regulator {
                 .map(|v| v as f32 / 10.)
                 .ok_or("sensor")
         };
-        let cpu = sensor(cpu, 1100)?;
-        let board = sensor(board, 900)?;
-        let floor = floor
+        let cpu = sensor(fields.next().ok_or("protocol")?, 1100)?;
+        let board = sensor(fields.next().ok_or("protocol")?, 900)?;
+        let simulated = fields.next().ok_or("protocol")?;
+        let floor = fields
+            .next()
+            .ok_or("protocol")?
             .parse::<u8>()
             .ok()
             .filter(|v| (40..=100).contains(v))
             .ok_or("floor")?;
-        if !demo && simulated != "-1" {
+        let manual = if mode == ControlMode::Manual {
+            let raw = fields.next().ok_or("protocol")?;
+            Some(
+                raw.parse::<u8>()
+                    .ok()
+                    .filter(|v| (40..=100).contains(v) && raw.bytes().all(|b| b.is_ascii_digit()))
+                    .ok_or("duty")?,
+            )
+        } else {
+            None
+        };
+        if fields.next().is_some() || ((!demo || manual.is_some()) && simulated != "-1") {
             return Err("protocol");
         }
-        let gpu = if matches!(curves.mode, Mode::Mix | Mode::Gpu) {
+        let gpu = if manual.is_none() && matches!(curves.mode, Mode::Mix | Mode::Gpu) {
             Some(if demo {
                 sensor(simulated, 1100)?
             } else {
@@ -100,13 +133,16 @@ impl Regulator {
         } else {
             None
         };
-        let demand = curves.evaluate(Some(cpu), gpu).target.ok_or("sensor")?;
+        let demand = match manual {
+            Some(duty) => duty,
+            None => curves.evaluate(Some(cpu), gpu).target.ok_or("sensor")?,
+        };
         let target = if cpu >= 80. || board >= 60. || gpu.is_some_and(|t| t >= 80.) {
             100
         } else {
             floor.max(demand)
         };
-        let applied = self.update(action == "begin", target)?;
+        let applied = self.update(begin, mode, floor, target)?;
         let gpu10 = gpu.map_or(-1, |v| (v * 10.).round() as i32);
         Ok(format!("target {applied} {demand} {gpu10}"))
     }
@@ -149,13 +185,13 @@ mod tests {
     #[test]
     fn active_profiles_reject_inverted_segments_and_zero_fixed() {
         let mut c = Curves::default();
-        assert_eq!(profile(&c, true, false).unwrap(), "curve1 demo mix 50");
-        assert_eq!(profile(&c, true, true).unwrap(), "curve1 demo builtin 50");
+        assert_eq!(profile(&c, true, false).unwrap(), "curve2 demo mix 50");
+        assert_eq!(profile(&c, true, true).unwrap(), "curve2 demo builtin 50");
         c.gpu[0].duty = 100;
         assert!(profile(&c, false, false).is_err());
         assert!(profile(&c, false, true).is_err());
         c.mode = Mode::Cpu;
-        assert_eq!(profile(&c, false, false).unwrap(), "curve1 real cpu 50");
+        assert_eq!(profile(&c, false, false).unwrap(), "curve2 real cpu 50");
         c.mode = Mode::Fixed;
         c.fixed = 0;
         assert!(profile(&c, true, false).is_err());
@@ -164,14 +200,91 @@ mod tests {
     #[test]
     fn raises_immediately_and_only_falls_after_sustained_cooling() {
         let mut r = Regulator::default();
-        assert!(r.update(false, 40).is_err());
-        assert_eq!(r.update(true, 40), Ok(100));
+        let mut update = |begin, target| r.update(begin, ControlMode::Curve, 40, target);
+        assert!(update(false, 40).is_err());
+        assert_eq!(update(true, 40), Ok(100));
         for expected in [100, 100, 95, 90] {
-            assert_eq!(r.update(false, 40), Ok(expected));
+            assert_eq!(update(false, 40), Ok(expected));
         }
-        assert_eq!(r.update(false, 98), Ok(98));
-        assert_eq!(r.update(false, 40), Ok(98));
-        assert_eq!(r.update(true, 40), Ok(100));
+        assert_eq!(update(false, 98), Ok(98));
+        assert_eq!(update(false, 40), Ok(98));
+        assert_eq!(update(true, 40), Ok(100));
+    }
+
+    #[test]
+    fn manual_ticks_require_an_armed_mode_and_immutable_floor() {
+        let mut r = Regulator::default();
+        let c = Curves::default();
+        let mut reply = |s| r.reply(s, false, &c, || panic!("manual mode needs no GPU"));
+        assert_eq!(reply("manual-tick 440 310 -1 50 65"), Err("order"));
+        assert_eq!(
+            reply("manual-begin 440 310 -1 50 65"),
+            Ok("target 100 65 -1".into())
+        );
+        for line in [
+            "manual-tick 440 310 -1 50",
+            "manual-tick 440 310 -1 50 39",
+            "manual-tick 440 310 -1 50 101",
+            "manual-tick 440 310 -1 50 0",
+            "manual-tick 440 310 -1 50 +70",
+            "manual-tick 440 310 -1 50 66.5",
+            "manual-tick 440 310 -1 50 65 70",
+            "manual-tick 440 310 -1 40 65",
+            "manual-tick 440 310 500 50 65",
+            "manual-tick 0 310 -1 50 65",
+        ] {
+            assert!(reply(line).is_err(), "{line}");
+        }
+        assert_eq!(
+            reply("manual-tick 440 310 -1 50 60"),
+            Ok("target 95 60 -1".into())
+        );
+        assert!(
+            r.reply("tick 440 310 -1 50", false, &c, || Some(45.))
+                .is_err()
+        );
+        r.reply("begin 440 310 -1 50", false, &c, || Some(45.))
+            .unwrap();
+        assert_eq!(
+            r.reply("manual-tick 440 310 -1 50 60", false, &c, || panic!()),
+            Err("order")
+        );
+    }
+
+    #[test]
+    fn slider_obeys_floor_upward_response_and_heat_override_without_editing_profile() {
+        let c = Curves::default();
+        let mut r = Regulator::default();
+        let mut reply = |s| r.reply(s, true, &c, || panic!()).unwrap();
+        assert_eq!(reply("manual-begin 500 420 -1 62 40"), "target 100 40 -1");
+        for duty in [95, 90, 85, 80, 75, 70, 65, 62, 62] {
+            assert_eq!(
+                reply("manual-tick 500 420 -1 62 40"),
+                format!("target {duty} 40 -1")
+            );
+        }
+        assert_eq!(reply("manual-tick 510 420 -1 62 84"), "target 84 84 -1");
+        assert_eq!(reply("manual-tick 800 420 -1 62 70"), "target 100 70 -1");
+        assert_eq!(reply("manual-tick 560 590 -1 62 65"), "target 95 65 -1");
+        assert_eq!(reply("manual-tick 500 600 -1 62 65"), "target 100 65 -1");
+        assert_eq!(c, Curves::default());
+    }
+
+    #[test]
+    fn every_slider_transition_respects_the_session_limits() {
+        for floor in 40..=100 {
+            let mut r = Regulator::default();
+            r.update(true, ControlMode::Manual, floor, 100).unwrap();
+            for i in 0..256 {
+                let request = 40 + ((i * 19 + 27) % 61) as u8;
+                let before = r.output;
+                let applied = r
+                    .update(false, ControlMode::Manual, floor, request.max(floor))
+                    .unwrap();
+                assert!((floor..=100).contains(&applied));
+                assert_eq!(applied, request.max(floor).max(before - 5));
+            }
+        }
     }
 
     #[test]

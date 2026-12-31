@@ -55,8 +55,8 @@ internal abstract class ProbeChannel : IDisposable
     internal virtual void CheckExclusive() {}
     internal abstract FanState Inspect();
     internal abstract FanReading Read();
-    internal abstract void Pulse100();
-    internal virtual void Apply(int duty) { throw new NotSupportedException(); }
+    internal abstract void Pulse100(Func<bool> cancelled);
+    internal virtual void Apply(int duty, Func<bool> cancelled) { throw new NotSupportedException(); }
     internal abstract void Release();
     public virtual void Dispose() {}
 }
@@ -153,7 +153,7 @@ internal static class Probe
             try
             {
                 // Even an exception from the initial request may follow a partial write.
-                channel.Pulse100();
+                channel.Pulse100(cancelled);
                 long last = began;
                 while (true)
                 {
@@ -276,7 +276,7 @@ internal sealed class SimulatedChannel : ProbeChannel
     private double releaseSpeed;
     internal SimulatedChannel(int header) { idle = 800 + header * 70; }
     internal override FanState Inspect() { return new FanState(manual, manual ? 255 : 0, Read()); }
-    internal override void Pulse100() { changed = Now; manual = true; }
+    internal override void Pulse100(Func<bool> cancelled) { changed = Now; manual = true; }
     internal override void Release()
     {
         long now = Now;

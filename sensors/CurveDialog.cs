@@ -1,6 +1,7 @@
 // One attended session. Only button clicks advance from inspection to a
 // pulse, then from a verified restoration to continuous control.
 using System;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Drawing;
 using System.Threading;
@@ -21,16 +22,18 @@ internal sealed class CurveDialog : Form
     private readonly CurveEngine engine;
     private readonly int dpi;
     private readonly CheckBox consent = new CheckBox();
-    private readonly Button check, test, start, stop;
-    private readonly Label stage, expiry;
+    private readonly Button check, test, start, stop, manual, curve, minus, plus;
+    private readonly Label stage, expiry, sliderValue, limit, rpm, duty, target, temperatures;
+    private readonly Panel manualPanel, curvePanel, telemetry;
+    private readonly DutySlider slider = new DutySlider();
     private readonly TextBox details = new TextBox();
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
     private Step running, next = Step.Check;
-    private bool controlConfirmed;
+    private bool controlConfirmed, useSlider = true, recovering;
     private long lastBeat, validUntil;
     private volatile bool interrupted;
-    private Thread worker;
+    private readonly BlockingCollection<Action> operations = new BlockingCollection<Action>();
 
     internal static int Run(bool demo)
     {
@@ -39,22 +42,38 @@ internal sealed class CurveDialog : Form
         using (var engine = new CurveEngine(demo))
         using (var dialog = new CurveDialog(demo, engine))
         {
+            var worker = new Thread(dialog.Work) { Name = "SYS_FAN1", IsBackground = false };
+            worker.Start();
             try { dialog.ShowDialog(); }
             finally
             {
                 // Keep the engine and process mutex alive through release even
                 // if the modal message loop ends unexpectedly.
                 dialog.interrupted = true;
-                if (dialog.worker != null && dialog.worker.IsAlive) dialog.worker.Join();
+                dialog.operations.CompleteAdding();
+                worker.Join();
+                dialog.operations.Dispose();
             }
         }
         return 0;
+    }
+
+    private void Work()
+    {
+        // Sleep between user actions. All board access, including teardown,
+        // stays on this worker and no mutex is held while awaiting consent.
+        try
+        {
+            foreach (var operation in operations.GetConsumingEnumerable()) operation();
+        }
+        finally { engine.Dispose(); }
     }
 
     private CurveDialog(bool simulate, CurveEngine controller)
     {
         demo = simulate;
         engine = controller;
+        engine.Running = ShowSample;
         SuspendLayout();
         AutoScaleMode = AutoScaleMode.None;
         using (var screen = Graphics.FromHwnd(IntPtr.Zero)) dpi = (int)screen.DpiX;
@@ -66,24 +85,40 @@ internal sealed class CurveDialog : Form
         ShowIcon = false;
         BackColor = Color.FromArgb(242, 247, 247);
         ForeColor = Ink;
-        ClientSize = Box(0, 0, 648, 508).Size;
+        ClientSize = Box(0, 0, 648, 572).Size;
 
-        Caption(this, "风扇持续调速", 24, 14, 292, 36, Ink).Font = new Font(Font.FontFamily, 16, FontStyle.Bold);
+        Caption(this, "SYS_FAN1   机箱风扇", 24, 14, 356, 36, Ink).Font = new Font(Font.FontFamily, 16, FontStyle.Bold);
         var badge = Caption(this, demo ? "离线模拟  ·  不写硬件" : "实机调速  ·  需全程在场", 434, 17, 190, 31, Color.White);
         badge.TextAlign = ContentAlignment.MiddleCenter;
         badge.BackColor = demo ? Teal : Alert;
         Caption(this, demo ? "温度、转速和恢复结果均为模拟，可按实机步骤演练。"
             : "仅限 MS-7E92。请勿连接 CPU 风扇、水泵、分线器或集线器。", 24, 50, 600, 26, Muted);
 
-        var profile = new Panel { Bounds = Box(24, 86, 600, 80), BackColor = Color.White };
+        var profile = new Panel { Bounds = Box(24, 86, 600, 144), BackColor = Color.White };
         Controls.Add(profile);
-        Caption(profile, "主板接口", 16, 9, 130, 24, Muted);
-        Caption(profile, "SYS_FAN1", 16, 34, 130, 33, Ink).Font = new Font(Font.FontFamily, 12, FontStyle.Bold);
-        Caption(profile, "调速方案", 152, 9, 285, 24, Muted);
-        Caption(profile, engine.Profile, 152, 34, 285, 33, Ink).Font = new Font(Font.FontFamily, 11, FontStyle.Bold);
-        check = ActionButton(profile, "只读检查", 450, 21, 132, Teal, Color.White);
+        manual = ActionButton(profile, "手动调速", 16, 12, 115, Teal, Color.White);
+        curve = ActionButton(profile, "曲线调速", 135, 12, 115, Teal, Color.White);
+        check = ActionButton(profile, "只读检查", 452, 12, 132, Teal, Color.White);
+        profile.Controls.Add(new Panel { Bounds = Box(16, 62, 568, 1), BackColor = BackColor });
+        manualPanel = new Panel { Bounds = Box(16, 67, 568, 72) };
+        curvePanel = new Panel { Bounds = manualPanel.Bounds };
+        profile.Controls.Add(manualPanel);
+        profile.Controls.Add(curvePanel);
+        Caption(manualPanel, "手动目标", 0, 3, 102, 26, Muted);
+        sliderValue = Caption(manualPanel, "", 0, 24, 105, 43, Teal);
+        sliderValue.Font = new Font(Font.FontFamily, 18, FontStyle.Bold);
+        minus = ActionButton(manualPanel, "−", 110, 5, 36, BackColor, Ink);
+        plus = ActionButton(manualPanel, "+", 532, 5, 36, BackColor, Ink);
+        minus.AccessibleName = "降低一个百分点";
+        plus.AccessibleName = "提高一个百分点";
+        slider.Bounds = Box(153, 5, 372, 38);
+        manualPanel.Controls.Add(slider);
+        limit = Caption(manualPanel, "", 109, 43, 459, 25, Muted);
+        limit.TextAlign = ContentAlignment.MiddleCenter;
+        Caption(curvePanel, engine.Profile, 0, 5, 564, 32, Ink).Font = new Font(Font.FontFamily, 12, FontStyle.Bold);
+        Caption(curvePanel, "接管期间使用打开窗口时的方案。回到 F7 可编辑曲线。", 0, 37, 564, 28, Muted);
 
-        var card = new Panel { Bounds = Box(24, 178, 600, 162), BackColor = Ink };
+        var card = new Panel { Bounds = Box(24, 242, 600, 162), BackColor = Ink };
         Controls.Add(card);
         stage = Caption(card, "待检查", 16, 9, 282, 24, Mint);
         expiry = Caption(card, "每步确认限时 60 秒", 300, 9, 284, 24, Color.FromArgb(191, 214, 215));
@@ -101,25 +136,30 @@ internal sealed class CurveDialog : Form
         details.BackColor = Ink;
         details.ForeColor = Color.White;
         details.Bounds = Box(18, 41, 564, 111);
-        details.Text = "1    点击「只读检查」，核对接口模式、温度和转速。\r\n"
-            + "2    勾选下方确认项，点击「全速试转」，以 100% 试转 3 秒。\r\n"
-            + "3    试转通过并恢复原模式后，点击「开始持续调速」。";
         card.Controls.Add(details);
+        telemetry = new Panel { Bounds = details.Bounds, BackColor = Ink, Visible = false };
+        card.Controls.Add(telemetry);
+        rpm = Metric("实测转速", 0, Color.White);
+        duty = Metric("实测输出", 212, Color.White);
+        target = Metric("本次指令", 410, Mint);
+        temperatures = Caption(telemetry, "", 0, 78, 564, 27, Color.FromArgb(191, 214, 215));
 
         Caption(this, "最小化后继续调速。锁屏、休眠或关闭窗口时，程序会尝试恢复原模式和原指令。\r\n"
             + (demo ? "点击「停止并恢复」可随时结束演练。再次启动前需重新检查和试转。"
                 : "强制退出可能留下最后的输出。若恢复失败，请检查转速，必要时重启并核对 BIOS。"),
-            24, 349, 600, 48, demo ? Muted : Alert);
-        consent.Text = demo ? "我已了解这是离线模拟，准备演练试转和持续调速。"
-            : engine.Builtin ? "我选用本次内置曲线，已确认独立机箱风扇、退出其他调速软件并全程在场。"
-            : "我已确认接口单独连接一把机箱风扇，已退出其他调速软件，并会全程在场。";
-        consent.Bounds = Box(26, 401, 596, 32);
+            24, 413, 600, 48, demo ? Muted : Alert);
+        consent.Bounds = Box(26, 465, 596, 32);
         Controls.Add(consent);
-        test = ActionButton(this, "全速试转", 24, 446, 142, Teal, Color.White);
-        start = ActionButton(this, "开始持续调速", 178, 446, 164, Teal, Color.White);
-        stop = ActionButton(this, "停止并恢复", 354, 446, 150, Alert, Color.White);
-        var close = ActionButton(this, "关闭", 528, 446, 96, Color.White, Ink);
+        test = ActionButton(this, "全速试转", 24, 510, 142, Teal, Color.White);
+        start = ActionButton(this, "开始持续调速", 178, 510, 164, Teal, Color.White);
+        stop = ActionButton(this, "停止并恢复", 354, 510, 150, Alert, Color.White);
+        var close = ActionButton(this, "关闭", 528, 510, 96, Color.White, Ink);
 
+        manual.Click += delegate { SelectMode(true); };
+        curve.Click += delegate { SelectMode(false); };
+        slider.Changed += UpdateTarget;
+        minus.Click += delegate { slider.Value--; };
+        plus.Click += delegate { slider.Value++; };
         consent.CheckedChanged += delegate { UpdateButtons(); };
         check.Click += delegate { BeginStep(Step.Check); };
         test.Click += delegate { ConfirmTest(); };
@@ -128,7 +168,7 @@ internal sealed class CurveDialog : Form
         close.Click += delegate { Close(); };
         timer.Interval = 200;
         timer.Tick += delegate { Tick(); };
-        UpdateButtons();
+        SelectMode(true);
         ResumeLayout(false);
     }
 
@@ -136,6 +176,58 @@ internal sealed class CurveDialog : Form
     private Rectangle Box(int x, int y, int w, int h)
     {
         return Rectangle.FromLTRB(Px(x), Px(y), Px(x + w), Px(y + h));
+    }
+
+    private Label Metric(string name, int x, Color color)
+    {
+        Caption(telemetry, name, x, 0, 154, 25, Color.FromArgb(191, 214, 215));
+        var value = Caption(telemetry, "—", x, 23, x == 0 ? 203 : 154, 49, color);
+        value.AccessibleName = name;
+        value.Font = new Font(Font.FontFamily, 19, FontStyle.Bold);
+        return value;
+    }
+
+    private void SelectMode(bool selected)
+    {
+        if (running != Step.None || (useSlider == selected && consent.Text.Length != 0)) return;
+        if (next != Step.Check) ResetIdleSession();
+        useSlider = selected;
+        manualPanel.Visible = useSlider;
+        curvePanel.Visible = !useSlider;
+        next = Step.Check;
+        consent.Checked = false;
+        consent.Text = demo ? "我已了解这是离线模拟，准备演练试转和持续调速。"
+            : (!useSlider && engine.Builtin) ? "我选用本次内置曲线，已确认独立机箱风扇、退出其他调速软件并全程在场。"
+            : "我已确认接口单独连接一把机箱风扇，已退出其他调速软件，并会全程在场。";
+        stage.Text = "待检查";
+        stage.ForeColor = Mint;
+        expiry.Text = "每步确认限时 60 秒";
+        details.Text = "1    点击「只读检查」，核对接口模式、温度和转速。\r\n"
+            + "2    勾选下方确认项，点击「全速试转」，以 100% 试转 3 秒。\r\n"
+            + "3    试转并恢复后点击「开始持续调速」。从满速起步，逐步降速。";
+        slider.Minimum = 40;
+        UpdateTarget();
+    }
+
+    private void ResetIdleSession()
+    {
+        operations.Add(delegate
+        {
+            try { engine.Reset(); }
+            catch (Exception ex)
+            {
+                interrupted = true;
+                Post(delegate { details.Text = "关闭通道失败，请退出窗口。 " + ex.Message; });
+            }
+        });
+    }
+
+    private void UpdateTarget()
+    {
+        engine.SetSlider(slider.Value);
+        sliderValue.Text = slider.Value + "%";
+        limit.Text = "下限 " + slider.Minimum + "%   ·   CPU / 系统高温保护   ·   仅本次有效";
+        UpdateButtons();
     }
 
     private Label Caption(Control parent, string text, int x, int y, int w, int h, Color color)
@@ -168,10 +260,20 @@ internal sealed class CurveDialog : Form
     private void UpdateButtons()
     {
         check.Enabled = running == Step.None;
+        manual.Enabled = curve.Enabled = running == Step.None;
+        Color selected = manual.Enabled ? Teal : Color.FromArgb(193, 234, 227);
+        manual.BackColor = useSlider ? selected : BackColor;
+        curve.BackColor = useSlider ? BackColor : selected;
+        manual.ForeColor = useSlider ? Color.White : Ink;
+        curve.ForeColor = useSlider ? Ink : Color.White;
+        slider.Enabled = useSlider && ((running == Step.None && next != Step.Test) ||
+            (running == Step.Control && controlConfirmed && !interrupted && !recovering));
+        minus.Enabled = slider.Enabled && slider.Value > slider.Minimum;
+        plus.Enabled = slider.Enabled && slider.Value < 100;
         consent.Enabled = running == Step.None && next == Step.Test;
         test.Enabled = Ready(Step.Test);
         start.Enabled = Ready(Step.Control);
-        stop.Enabled = running != Step.None && !interrupted;
+        stop.Enabled = running != Step.None && !interrupted && !recovering;
     }
 
     private void ConfirmTest()
@@ -183,7 +285,9 @@ internal sealed class CurveDialog : Form
             : "风扇噪声会增大，设备响应慢时试转可能延长。\r\n"
                 + "试转结束后将尝试恢复原模式和原指令。若原为手动模式，恢复后仍为手动。\r\n"
                 + "强制结束进程时无法保证恢复。";
-        if (engine.Builtin)
+        if (useSlider)
+            notice = "本次手动调速。只使用 CPU 和系统温度保护，不修改已保存的曲线。\r\n" + notice;
+        else if (engine.Builtin)
             notice = "没有已保存的曲线。本次使用内置 CPU 与 GPU 取高方案，不修改设置。\r\n" + notice;
         if (MessageBox.Show(this, question + "\r\n\r\n" + details.Text + "\r\n\r\n"
                 + notice + "\r\n持续调速需另行启动。", demo ? "确认模拟试转" : "确认实机试转",
@@ -199,11 +303,14 @@ internal sealed class CurveDialog : Form
         if (step != Step.Check && !Ready(step)) return;
         running = step;
         controlConfirmed = false;
+        recovering = false;
         next = Step.Check;
         if (step == Step.Check)
         {
             interrupted = false;
             consent.Checked = false;
+            slider.Minimum = 40;
+            UpdateTarget();
         }
         stage.ForeColor = Mint;
         stage.Text = step == Step.Check ? "正在检查" : step == Step.Test ? "正在试转" : "正在确认接管";
@@ -211,12 +318,13 @@ internal sealed class CurveDialog : Form
         details.Text = "正在核对 SYS_FAN1 和传感器读数…";
         Interlocked.Exchange(ref lastBeat, clock.ElapsedMilliseconds);
         UpdateButtons();
-        worker = new Thread(delegate()
+        bool selected = useSlider;
+        operations.Add(delegate
         {
             ProbeResult result;
             try
             {
-                if (step == Step.Check) result = engine.Check(Cancelled, Progress);
+                if (step == Step.Check) result = engine.Check(Cancelled, Progress, selected);
                 else if (step == Step.Test) result = engine.Test(Cancelled, Progress);
                 else result = engine.Control(Cancelled, Progress);
             }
@@ -229,8 +337,6 @@ internal sealed class CurveDialog : Form
             }
             Post(delegate { Finish(step, result); });
         });
-        worker.IsBackground = false;
-        worker.Start();
     }
 
     private void Post(Action action)
@@ -245,32 +351,62 @@ internal sealed class CurveDialog : Form
         {
             if (message.StartsWith(Probe.RecoveryLabel, StringComparison.Ordinal))
             {
+                recovering = true;
+                telemetry.Visible = false;
+                details.Visible = true;
                 stage.Text = Probe.RecoveryLabel;
                 expiry.Text = "已请求释放  ·  等待转速稳定";
-            }
-            else if (running == Step.Control && message.StartsWith(CurveEngine.RunningLabel, StringComparison.Ordinal))
-            {
-                controlConfirmed = true;
-                if (!interrupted) stage.Text = "持续调速中";
+                UpdateButtons();
             }
             details.Text = message;
+        });
+    }
+
+    private void ShowSample(CurveEngine.ControlSample sample)
+    {
+        Post(delegate
+        {
+            if (interrupted || recovering || running != Step.Control) return;
+            if (!controlConfirmed)
+            {
+                controlConfirmed = true;
+                stage.Text = useSlider ? "手动调速中" : "曲线调速中";
+                details.Visible = false;
+                details.Clear();
+                telemetry.Visible = true;
+                slider.Minimum = engine.Minimum;
+                UpdateTarget();
+            }
+            rpm.Text = sample.Rpm + " RPM";
+            duty.Text = sample.Duty + "%";
+            target.Text = sample.Target + "%";
+            temperatures.Text = sample.Detail;
+            expiry.Text = sample.Seconds + " 秒  ·  " + (sample.Duty == sample.Target ? "输出已跟随" : "等待输出跟随");
         });
     }
 
     private void Finish(Step step, ProbeResult result)
     {
         running = Step.None;
+        recovering = false;
+        telemetry.Visible = false;
+        details.Visible = true;
         details.Text = result.Summary;
         if (result.Ok && step != Step.Control && !Cancelled())
         {
             next = step == Step.Check ? Step.Test : Step.Control;
+            slider.Minimum = engine.Minimum;
+            UpdateTarget();
             validUntil = clock.ElapsedMilliseconds + LifetimeMs;
             stage.Text = step == Step.Check ? "检查通过" : "试转通过，已恢复";
             Tick();
         }
         else
         {
+            if (result.Ok && step != Step.Control) ResetIdleSession();
             consent.Checked = false;
+            slider.Minimum = 40;
+            UpdateTarget();
             expiry.Text = step == Step.Control && result.Ok ? "核对结果后可关闭窗口" : "需重新检查";
             if (step == Step.Control)
                 stage.Text = result.Ok ? "已停止，需重新检查" :
@@ -310,7 +446,10 @@ internal sealed class CurveDialog : Form
         }
         else
         {
+            if (next != Step.Check) ResetIdleSession();
             next = Step.Check;
+            slider.Minimum = 40;
+            UpdateTarget();
             consent.Checked = false;
             stage.Text = "检查已失效";
             expiry.Text = "需重新检查";
@@ -321,7 +460,7 @@ internal sealed class CurveDialog : Form
 
     private void Tick()
     {
-        if ((running != Step.None || next != Step.Check) && Cancelled()) Interrupt();
+        if (!recovering && (running != Step.None || next != Step.Check) && Cancelled()) Interrupt();
         Interlocked.Exchange(ref lastBeat, clock.ElapsedMilliseconds);
         if (next == Step.Check) return;
         long remaining = validUntil - clock.ElapsedMilliseconds;

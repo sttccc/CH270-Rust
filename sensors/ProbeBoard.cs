@@ -8,6 +8,7 @@ using System.Linq;
 using System.Reflection;
 using System.Security.Principal;
 using System.ServiceProcess;
+using System.Threading;
 using LibreHardwareMonitor.Hardware;
 using LibreHardwareMonitor.PawnIo;
 using Microsoft.Win32;
@@ -21,6 +22,7 @@ internal sealed class ProbeBoard : ProbeChannel
     private readonly int header;
     private readonly ISensor rpm, output, cpu, board;
     private readonly IControl control;
+    private readonly Mutex bus;
 
     internal static int Index(int header)
     {
@@ -70,6 +72,9 @@ internal sealed class ProbeBoard : ProbeChannel
         try
         {
             pc.Open();
+            // Open the existing LHM mutex, never create a competing lock. All
+            // operations below and LHM's nested WaitIsaBus run on one thread.
+            bus = Mutex.OpenExisting(@"Global\Access_ISABUS.HTP.Method");
             var chips = pc.Hardware.Where(h => h.HardwareType == HardwareType.Motherboard)
                 .SelectMany(h => h.SubHardware).Where(h => h.HardwareType == HardwareType.SuperIO &&
                     h.Identifier.ToString() == Chip).ToArray();
@@ -86,7 +91,7 @@ internal sealed class ProbeBoard : ProbeChannel
                 control.SoftwareValue != 100 || control.MaxSoftwareValue != 100)
                 throw new InvalidOperationException("调速通道初始状态不符合要求。");
         }
-        catch { pc.Close(); throw; }
+        catch { Dispose(); throw; }
     }
 
     private ISensor Sensor(SensorType type, string suffix, string label)
@@ -144,22 +149,65 @@ internal sealed class ProbeBoard : ProbeChannel
         return v;
     }
 
+    // The pinned library may silently skip a change or return old readings
+    // after 10 ms of bus contention. Wait *before* calling it, not after a
+    // possible partial write. Never sleep or exchange UI messages under lock.
+    internal static void WithBus(Mutex gate, Func<bool> cancelled, Action operation, bool release = false)
+    {
+        bool held = false;
+        try
+        {
+            try { held = gate.WaitOne(release ? 500 : 200); }
+            catch (AbandonedMutexException)
+            {
+                held = true;
+                if (!release) throw new InvalidOperationException("主板总线占用异常，已停止本次操作。");
+            }
+            // Restoration must still be attempted using LHM's own bus guard
+            // even when our longer pre-wait expires.
+            if (!held && !release) throw new System.TimeoutException("主板总线正忙，未执行本次读写。");
+            if (cancelled != null && cancelled()) throw new OperationCanceledException("操作已停止。");
+            operation();
+        }
+        finally { if (held) gate.ReleaseMutex(); }
+    }
+
     internal override FanReading Read()
     {
-        io.Update();
+        WithBus(bus, null, io.Update);
         return new FanReading((int)Value(rpm), (int)Value(output), Value(cpu), Value(board));
     }
 
-    internal override void Pulse100() { control.SetSoftware(100); }
-    internal override void Apply(int duty)
+    internal override void Pulse100(Func<bool> cancelled)
+    {
+        // Only the successful 100% pulse can precede a second activation on
+        // this instance. Never re-arm a stale, reduced SoftwareValue.
+        if ((control.ControlMode != ControlMode.Undefined && control.ControlMode != ControlMode.Default)
+            || control.SoftwareValue != 100)
+            throw new InvalidOperationException("控制通道未处于可接管状态。");
+        WithBus(bus, cancelled, () => control.SetSoftware(100));
+    }
+    internal override void Apply(int duty, Func<bool> cancelled)
     {
         if (header != 1 || duty < 40 || duty > 100 || control.ControlMode != ControlMode.Software)
             throw new InvalidOperationException("通道或目标超出本次调速范围。");
-        if (control.SoftwareValue != duty) control.SetSoftware(duty);
+        if (control.SoftwareValue != duty) WithBus(bus, cancelled, () => control.SetSoftware(duty));
     }
-    internal override void Release() { control.SetDefault(); }
-    public override void Dispose() { pc.Close(); }
-    internal override FanState Inspect() { return Parse(io.GetReport(), header); }
+    internal override void Release()
+    {
+        if (control.ControlMode == ControlMode.Software) WithBus(bus, null, control.SetDefault, true);
+    }
+    public override void Dispose()
+    {
+        try { pc.Close(); }
+        finally { if (bus != null) bus.Dispose(); }
+    }
+    internal override FanState Inspect()
+    {
+        string report = null;
+        WithBus(bus, null, () => report = io.GetReport());
+        return Parse(report, header);
+    }
 
     // Nct677X.GetReport in the pinned build. Reject incomplete/empty bus reads.
     // Never inspect during the timed pulse. Never store or export the report.

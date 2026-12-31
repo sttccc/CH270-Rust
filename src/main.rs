@@ -14,7 +14,7 @@ fn fan_route(args: &[String]) -> io::Result<Option<FanSession>> {
     for session in FanSession::ALL {
         if args.iter().any(|arg| arg == session.argument()) {
             if args.len() != 1 {
-                return Err(io::Error::other("风扇验证和曲线接管参数只能单独使用"));
+                return Err(io::Error::other("风扇验证和风扇接管参数只能单独使用"));
             }
             return Ok(Some(session));
         }

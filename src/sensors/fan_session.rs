@@ -63,7 +63,7 @@ impl FanSession {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 if self.uses_curve() {
-                    "曲线接管需要管理员权限。可用 ch270.exe --fan-curve-demo 模拟接管。"
+                    "风扇接管需要管理员权限。可用 ch270.exe --fan-curve-demo 模拟接管。"
                 } else {
                     "单路验证需要管理员权限。可用 ch270.exe --fan-demo 模拟试转。"
                 },

@@ -426,7 +426,7 @@ const BUTTONS: &[Button] = &[
     button(CURVE_PREV, "上页", 558, 683, 43, 38),
     button(CURVE_NEXT, "下页", 607, 683, 43, 38),
     button(CURVE_SESSION, "单路验证", 656, 683, 80, 38),
-    button(CURVE_CONTROL, "曲线接管", 742, 683, 80, 38),
+    button(CURVE_CONTROL, "风扇接管", 742, 683, 80, 38),
     button(THERMAL, "温度着色", 856, 147, 52, 34),
     button(SPIN, "风扇动画", 856, 288, 52, 34),
     button(HEADER_FIRST, "顶部左侧风扇接口", 616, 394, 292, 35),
