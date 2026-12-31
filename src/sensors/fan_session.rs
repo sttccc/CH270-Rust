@@ -1,5 +1,6 @@
 //! Manually opened dialogs. No commands go through the polling
 //! collector, whose shutdown timeout can force it to exit during a device read.
+use super::FanFrame;
 use crate::{curves::Curves, model::Settings};
 use std::{
     io,
@@ -7,7 +8,53 @@ use std::{
     path::Path,
     process::{Command, Stdio},
 };
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
+    time::{Duration, Instant},
+};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+/// One-way, best-effort observation of a single dialog. Dropping a frame
+/// must always be preferable to delaying a control response for the UI.
+#[derive(Default)]
+struct Observed {
+    pid: AtomicU32,
+    frame: Mutex<Option<(Instant, FanFrame)>>,
+}
+
+#[derive(Clone, Default)]
+pub struct FanMonitor(Arc<Observed>);
+
+pub(super) struct Attached<'a>(&'a FanMonitor);
+
+impl Drop for Attached<'_> {
+    fn drop(&mut self) {
+        self.0.0.pid.store(0, Ordering::Release);
+        self.0.update(None);
+    }
+}
+
+impl FanMonitor {
+    pub(super) fn attach(&self, pid: u32) -> Attached<'_> {
+        self.0.pid.store(pid, Ordering::Release);
+        Attached(self)
+    }
+    pub fn pid(&self) -> u32 {
+        self.0.pid.load(Ordering::Acquire)
+    }
+    pub(super) fn update(&self, frame: Option<FanFrame>) {
+        if let Ok(mut current) = self.0.frame.try_lock() {
+            *current = frame.map(|v| (Instant::now(), v));
+        }
+    }
+    pub fn frame(&self) -> Option<FanFrame> {
+        let (at, frame) = (*self.0.frame.try_lock().ok()?)?;
+        (self.pid() != 0 && at.elapsed() < Duration::from_secs(3)).then_some(frame)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FanSession {
@@ -131,36 +178,52 @@ impl FanSession {
     /// A standalone session never starts a controller, USB worker or tray.
     pub fn run(self) -> io::Result<()> {
         self.authorize(crate::win::elevated())?;
+        let monitor = FanMonitor::default();
         if !self.uses_curve() {
-            return self.launch(None, false);
+            return self.launch(None, false, &monitor);
         }
         match saved_profile().map_err(|e| io::Error::other(format!("读取曲线失败。{e}")))? {
-            Some(profile) => self.launch(Some(&profile), false),
-            None => self.launch(Some(&Curves::default()), true),
+            Some(profile) => self.launch(Some(&profile), false, &monitor),
+            None => self.launch(Some(&Curves::default()), true, &monitor),
         }
     }
 
     /// F7 real sessions only accept a complete, saved editor snapshot.
-    pub fn run_with_profile(self, profile: Option<&Curves>) -> io::Result<()> {
+    pub fn run_with_profile(
+        self,
+        profile: Option<&Curves>,
+        monitor: &FanMonitor,
+    ) -> io::Result<()> {
         self.authorize(crate::win::elevated())?;
         if self == Self::Curve && saved_profile()?.as_ref() != profile {
             return Err(io::Error::other(
                 "曲线未保存或已变更，请在 F7 核对并保存后再接管。",
             ));
         }
-        self.launch(profile, false)
+        self.launch(profile, false, monitor)
     }
 
-    fn launch(self, profile: Option<&Curves>, builtin: bool) -> io::Result<()> {
+    fn launch(
+        self,
+        profile: Option<&Curves>,
+        builtin: bool,
+        monitor: &FanMonitor,
+    ) -> io::Result<()> {
         self.validate(profile)?;
         let mut cmd = self.command(&crate::runtime::collector_dir()?);
         if self.multi() {
-            return super::manual_link::run(cmd, matches!(self, Self::ManualDemo | Self::AutoDemo));
+            return super::manual_link::run(
+                cmd,
+                matches!(self, Self::ManualDemo | Self::AutoDemo),
+                monitor,
+            );
         }
         if let Some(curves) = profile {
-            return super::curve_link::run(cmd, self == Self::CurveDemo, curves, builtin);
+            return super::curve_link::run(cmd, self == Self::CurveDemo, curves, builtin, monitor);
         }
-        let status = cmd.status()?;
+        let mut child = cmd.spawn()?;
+        let _attached = monitor.attach(child.id());
+        let status = child.wait()?;
         if !status.success() {
             return Err(io::Error::other(if self == Self::Demo {
                 "模拟试转窗口异常退出"
@@ -175,6 +238,31 @@ impl FanSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn observer_expires_and_never_delays_the_session() {
+        let m = FanMonitor::default();
+        let frame = FanFrame {
+            cpu: 450,
+            gpu: None,
+            lanes: [None; 4],
+        };
+        {
+            let _attached = m.attach(37);
+            assert_eq!(m.pid(), 37);
+            let held = m.0.frame.lock().unwrap();
+            m.update(Some(frame)); // GUI holds a lock, skip this notification
+            drop(held);
+            assert_eq!(m.frame(), None);
+            m.update(Some(frame));
+            assert_eq!(m.frame(), Some(frame));
+            *m.0.frame.lock().unwrap() = Some((Instant::now() - Duration::from_secs(4), frame));
+            assert_eq!(m.frame(), None);
+            m.update(Some(frame));
+        }
+        assert_eq!(m.pid(), 0);
+        assert_eq!(m.frame(), None);
+    }
 
     #[test]
     fn fan_dialog_requires_elevation_for_real_mode_and_has_one_fixed_argument() {

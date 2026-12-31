@@ -9,7 +9,8 @@ mod nvml;
 mod pawnio;
 mod routing;
 pub use crate::runtime::verify_bundle;
-pub use fan_session::FanSession;
+pub use fan_regulator::{FanDemand, FanFrame, Source as FanInput};
+pub use fan_session::{FanMonitor, FanSession};
 pub use pawnio::installed as pawnio_installed;
 
 pub fn hwinfo_available() -> bool {

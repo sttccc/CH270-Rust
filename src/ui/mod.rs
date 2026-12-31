@@ -138,6 +138,7 @@ enum Panel {
     Base,
     Dynamics,
     Fans,
+    FanControl,
     Curves,
     History,
     General,
@@ -156,7 +157,7 @@ impl Panel {
     fn chassis(self) -> bool {
         matches!(
             self,
-            Self::Dynamics | Self::Fans | Self::Curves | Self::History
+            Self::Dynamics | Self::Fans | Self::FanControl | Self::Curves | Self::History
         )
     }
 
@@ -181,7 +182,7 @@ impl Panel {
             VK_F3 => Self::Dynamics,
             VK_F5 => Self::Points,
             VK_F6 => Self::Names,
-            VK_F7 => Self::Curves,
+            VK_F7 => Self::FanControl,
             VK_OEM_COMMA if ctrl => Self::General,
             _ => return None,
         }))
@@ -238,11 +239,10 @@ impl Default for SectionTabs {
 impl SectionTabs {
     fn remember(&mut self, panel: Panel) {
         if panel.chassis() {
-            self.chassis = if panel == Panel::History {
-                Panel::Curves
-            } else {
-                panel
-            };
+            // History is a detail of whichever fan page opened it.
+            if panel != Panel::History {
+                self.chassis = panel;
+            }
         } else if panel.settings() {
             self.settings = panel;
         }
@@ -255,8 +255,10 @@ impl SectionTabs {
             OPEN_CHASSIS => self.chassis,
             MONITOR => Panel::Dynamics,
             EDIT_LAYOUT => Panel::Fans,
-            CURVES_TAB | CURVE_BACK => Panel::Curves,
-            CURVE_HISTORY => Panel::History,
+            CURVES_TAB | CURVE_HOME => Panel::FanControl,
+            CURVE_PREVIEW => Panel::Curves,
+            CURVE_BACK => self.chassis,
+            CURVE_HISTORY | FAN_HISTORY => Panel::History,
             OPEN_GENERAL if current.settings() => Panel::Closed,
             OPEN_GENERAL => self.settings,
             GENERAL_TAB => Panel::General,
@@ -312,7 +314,8 @@ impl Button {
             GROUP_FIRST..=ROUTE_LAST => panel == Panel::Sources,
             FILTER_FIRST..=CLEAR_BINDINGS => panel == Panel::Points,
             MONITOR | EDIT_LAYOUT | CURVES_TAB => panel.chassis(),
-            MANUAL_CONTROL | CURVE_CUSTOM | CURVE_LIVE..=CURVE_HISTORY => panel == Panel::Curves,
+            MANUAL_CONTROL | CURVE_PREVIEW | FAN_HISTORY => panel == Panel::FanControl,
+            CURVE_HOME | CURVE_CUSTOM | CURVE_LIVE..=CURVE_HISTORY => panel == Panel::Curves,
             CURVE_SESSION | CURVE_CONTROL | CURVE_BACK..=CURVE_NEXT => panel == Panel::History,
             SPIN | THERMAL | HEADER_FIRST..=HEADER_LAST => panel == Panel::Dynamics,
             SIDE_120..=MOUNT_FLIPPED => panel == Panel::Fans,
@@ -419,7 +422,10 @@ const BUTTONS: &[Button] = &[
     button(CURVE_EDIT, "精确输入", 714, 554, 100, 32),
     button(CURVE_DELETE, "删点", 822, 554, 86, 32),
     button(CURVE_RPM, "实测转速对照", 500, 600, 277, 39),
-    button(MANUAL_CONTROL, "自动调速", 785, 600, 123, 39),
+    button(CURVE_HOME, "返回调控", 785, 600, 123, 39),
+    button(MANUAL_CONTROL, "打开自动调速", 500, 600, 408, 46),
+    button(CURVE_PREVIEW, "单路预演", 500, 683, 148, 38),
+    button(FAN_HISTORY, "趋势与通道", 656, 683, 166, 38),
     button(CURVE_HISTORY, "趋势与通道", 500, 683, 112, 38),
     button(CURVE_RESET, "恢复默认", 620, 683, 96, 38),
     button(CURVE_SAVE, "保存曲线", 724, 683, 98, 38),
@@ -543,7 +549,11 @@ impl App {
             NAME_COMPONENTS..=NAME_DISKS => self.names.selected(id),
             MONITOR => self.panel == Panel::Dynamics,
             EDIT_LAYOUT => self.panel == Panel::Fans,
-            CURVES_TAB => matches!(self.panel, Panel::Curves | Panel::History),
+            CURVES_TAB => matches!(
+                self.panel,
+                Panel::FanControl | Panel::Curves | Panel::History
+            ),
+            MANUAL_CONTROL => true,
             CURVE_CUSTOM | CURVE_LIVE..=CURVE_NEXT => self.curve.selected(id),
             ALL_FLOWS => self.all_flows,
             HOME_AIRFLOW => s.dynamics.airflow,
@@ -987,9 +997,11 @@ fn navigate(hwnd: HWND, next: Panel, target: Option<twin::Target>) {
             a.view.clear_fan_hover();
             let context = match a.panel {
                 Panel::Closed | Panel::View => inspector::group_for(a.view.selected),
-                Panel::Fans | Panel::Dynamics | Panel::Curves | Panel::History => {
-                    Some(Hardware::Fans)
-                }
+                Panel::Fans
+                | Panel::Dynamics
+                | Panel::FanControl
+                | Panel::Curves
+                | Panel::History => Some(Hardware::Fans),
                 Panel::Sources | Panel::Points => Some(a.points.hardware),
                 Panel::Names if a.names.selected(NAME_FANS) => Some(Hardware::Fans),
                 Panel::Names if a.names.selected(NAME_DISKS) => Some(Hardware::Storage),
@@ -1045,7 +1057,9 @@ fn navigate(hwnd: HWND, next: Panel, target: Option<twin::Target>) {
                 Panel::View => GetDlgItem(hwnd, TOP_VIEW as i32),
                 Panel::Dynamics => GetDlgItem(hwnd, MONITOR as i32),
                 Panel::Fans => GetDlgItem(hwnd, EDIT_LAYOUT as i32),
-                Panel::Curves | Panel::History => GetDlgItem(hwnd, CURVES_TAB as i32),
+                Panel::FanControl | Panel::Curves | Panel::History => {
+                    GetDlgItem(hwnd, CURVES_TAB as i32)
+                }
                 Panel::General => GetDlgItem(hwnd, GENERAL_TAB as i32),
                 Panel::Sources => GetDlgItem(hwnd, SOURCES_TAB as i32),
                 Panel::Points => GetDlgItem(hwnd, POINTS_TAB as i32),
@@ -1131,6 +1145,17 @@ fn apply_startup(hwnd: HWND, toggle: bool) {
     refresh(hwnd);
 }
 
+// A normal close still goes to the tray. Explicit exit must never
+// orphan an attended hardware session, including during its recovery.
+fn request_exit(hwnd: HWND) {
+    if curve_ui::return_to_session() {
+        return;
+    }
+    unsafe {
+        DestroyWindow(hwnd);
+    }
+}
+
 fn command(hwnd: HWND, id: usize) {
     if let Some(next) = with_app(|a| a.tabs.navigate(a.panel, id)) {
         show_panel(hwnd, next);
@@ -1213,6 +1238,9 @@ fn command(hwnd: HWND, id: usize) {
         AUTO => apply_startup(hwnd, true),
         SETUP if with_app(|a| a.enabled(SETUP)) => setup::choose(hwnd),
         ADMIN if with_app(|a| a.enabled(ADMIN)) => {
+            if curve_ui::return_to_session() {
+                return;
+            }
             let arg = if env::args().any(|arg| arg == "--software") {
                 "--software"
             } else {
@@ -1222,9 +1250,7 @@ fn command(hwnd: HWND, id: usize) {
                 error(hwnd, &e.to_string());
             }
         }
-        QUIT => unsafe {
-            DestroyWindow(hwnd);
-        },
+        QUIT => request_exit(hwnd),
         _ => {
             let fan = if id == FAN || (HEADER_FIRST..=HEADER_LAST).contains(&id) {
                 tray::choose_fan(hwnd, id)
@@ -1275,7 +1301,7 @@ fn sync_scene(hwnd: HWND) {
 }
 
 fn poll(hwnd: HWND) {
-    curve_ui::poll_session(hwnd);
+    let session_changed = curve_ui::poll_session(hwnd);
     let (redraw, fan_changed, moving) = change_app(|a| {
         let show_history = a.panel == Panel::History
             && unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 };
@@ -1288,7 +1314,7 @@ fn poll(hwnd: HWND) {
             a.worker.status()
         };
         let fan_changed = current.snapshot.fans != a.status.snapshot.fans;
-        let redraw = current != a.status || show_history;
+        let redraw = current != a.status || show_history || session_changed;
         // Storage is polled on demand. Keep the last selection across empty
         // frames and tab changes without ever using its index as a slot.
         if !a.status.snapshot.disks.is_empty() {
@@ -1537,7 +1563,7 @@ fn inspect_action(hwnd: HWND, action: Action) {
                             .cloned()
                     };
                 });
-                show_panel(hwnd, Panel::Curves);
+                show_panel(hwnd, Panel::FanControl);
                 return;
             }
             Action::FanConfigure => {
@@ -1933,7 +1959,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     ShowWindow(hwnd, SW_HIDE);
                     show_panel(hwnd, Panel::Closed);
                 } else {
-                    DestroyWindow(hwnd);
+                    request_exit(hwnd);
                 }
             }
             WM_ENDSESSION if wp != 0 => {

@@ -1,11 +1,12 @@
 use super::*;
 
-const PANELS: [Panel; 11] = [
+const PANELS: [Panel; 12] = [
     Panel::Closed,
     Panel::View,
     Panel::Base,
     Panel::Dynamics,
     Panel::Fans,
+    Panel::FanControl,
     Panel::Curves,
     Panel::History,
     Panel::General,
@@ -55,15 +56,18 @@ fn only_three_top_level_actions_and_no_overlapping_controls() {
 fn curves_have_one_tab_with_a_roundtrip_to_history() {
     let mut tabs = SectionTabs::default();
     for panel in PANELS {
-        assert_eq!(tabs.navigate(panel, CURVES_TAB), Some(Panel::Curves));
+        assert_eq!(tabs.navigate(panel, CURVES_TAB), Some(Panel::FanControl));
         assert_eq!(
             panel.shortcut(VK_F7, false),
-            Some(panel.toggle(Panel::Curves))
+            Some(panel.toggle(Panel::FanControl))
         );
         for button in BUTTONS {
             match button.id {
                 CURVES_TAB => assert_eq!(button.visible(panel), panel.chassis()),
-                MANUAL_CONTROL | CURVE_CUSTOM | CURVE_LIVE..=CURVE_HISTORY => {
+                MANUAL_CONTROL | CURVE_PREVIEW | FAN_HISTORY => {
+                    assert_eq!(button.visible(panel), panel == Panel::FanControl)
+                }
+                CURVE_HOME | CURVE_CUSTOM | CURVE_LIVE..=CURVE_HISTORY => {
                     assert_eq!(button.visible(panel), panel == Panel::Curves)
                 }
                 CURVE_SESSION | CURVE_CONTROL | CURVE_BACK..=CURVE_NEXT => {
@@ -73,6 +77,25 @@ fn curves_have_one_tab_with_a_roundtrip_to_history() {
             }
         }
     }
+    tabs.remember(Panel::FanControl);
+    assert_eq!(
+        tabs.navigate(Panel::FanControl, FAN_HISTORY),
+        Some(Panel::History)
+    );
+    tabs.remember(Panel::History);
+    assert_eq!(
+        tabs.navigate(Panel::History, CURVE_BACK),
+        Some(Panel::FanControl)
+    );
+    assert_eq!(
+        tabs.navigate(Panel::FanControl, CURVE_PREVIEW),
+        Some(Panel::Curves)
+    );
+    assert_eq!(
+        tabs.navigate(Panel::Curves, CURVE_HOME),
+        Some(Panel::FanControl)
+    );
+    tabs.remember(Panel::Curves);
     assert_eq!(
         tabs.navigate(Panel::Curves, CURVE_HISTORY),
         Some(Panel::History)

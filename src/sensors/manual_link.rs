@@ -177,7 +177,7 @@ impl Profiles {
     }
 }
 
-pub(super) fn run(mut cmd: Command, demo: bool) -> io::Result<()> {
+pub(super) fn run(mut cmd: Command, demo: bool, monitor: &super::FanMonitor) -> io::Result<()> {
     let path = if demo {
         None
     } else {
@@ -189,6 +189,7 @@ pub(super) fn run(mut cmd: Command, demo: bool) -> io::Result<()> {
     let valid = loaded.is_ok();
     let profiles = loaded.unwrap_or_default();
     let mut child = cmd.spawn()?;
+    let _attached = monitor.attach(child.id());
     let result = (|| -> io::Result<()> {
         let mut tx = child.stdin.take().expect("manual input");
         let reader = BufReader::new(child.stdout.take().expect("manual output"));
@@ -218,6 +219,11 @@ pub(super) fn run(mut cmd: Command, demo: bool) -> io::Result<()> {
                     .unwrap_or_else(|e| format!("error {e}"))
             };
             writeln!(tx, "{reply}")?;
+            monitor.update(if reply.starts_with("outputs ") {
+                control.frame
+            } else {
+                None
+            });
         }
         Ok(())
     })();

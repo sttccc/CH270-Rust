@@ -19,7 +19,16 @@ pub(super) fn update(hwnd: HWND, create: bool) {
     let (tip, add, changed) = with_app(|a| {
         let mode = a.settings.mode.label();
         let badge = if a.preview { " · 只读预览" } else { "" };
-        let text = format!("CH270 DIGITAL{badge} · {mode}\n{}", a.hint().1);
+        let fan = if !a.curve.open() {
+            ""
+        } else if a.preview || !a.admin {
+            " · 调速模拟"
+        } else if a.curve.live.is_some() {
+            " · 曲线或固定调速中"
+        } else {
+            " · 调速窗口已打开"
+        };
+        let text = format!("CH270 DIGITAL{badge} · {mode}{fan}\n{}", a.hint().1);
         let changed = text != a.last_tip;
         (text, create || !a.tray_ok, changed)
     });
@@ -154,11 +163,7 @@ pub(super) fn context(hwnd: HWND) -> Option<usize> {
     menu.add(EDIT_LAYOUT, "风扇布局", false);
     menu.add(CURVES_TAB, "风扇调控\tF7", false);
     with_app(|a| {
-        if a.enabled(MANUAL_CONTROL) {
-            menu.add(MANUAL_CONTROL, a.fan_session_label(MANUAL_CONTROL), false);
-        } else {
-            menu.add(0, "调速窗口已打开", false);
-        }
+        menu.add(MANUAL_CONTROL, a.fan_session_label(MANUAL_CONTROL), false);
     });
     menu.add(OPEN_GENERAL, "设置\tCtrl+,", false);
     menu.separate();
@@ -195,7 +200,11 @@ pub(super) fn context(hwnd: HWND) -> Option<usize> {
         }
     });
     menu.separate();
-    menu.add(QUIT, "退出程序", false);
+    if with_app(|a| a.curve.open()) {
+        menu.add(0, "退出前请先关闭调速窗口", false);
+    } else {
+        menu.add(QUIT, "退出程序", false);
+    }
     let mut pos = POINT::default();
     unsafe {
         GetCursorPos(&mut pos);

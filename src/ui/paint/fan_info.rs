@@ -546,7 +546,7 @@ impl Canvas {
             if slot.is_some() {
                 self.fan_button(CONFIG, "风扇配置", TEAL, BACK);
             }
-            self.fan_button(CURVES, "风扇调控  ·  预演", TINT, TEAL);
+            self.fan_button(CURVES, "风扇调控  ·  F7", TINT, TEAL);
             let note = if snap.fans.is_empty() {
                 "暂未读到风扇接口，请检查风扇采集来源。"
             } else if current.is_some() && n.is_none() {

@@ -6,6 +6,7 @@ use ch270::chassis::Drive;
 use twin::Part;
 pub(super) mod curve_monitor;
 mod curve_plot;
+mod fan_control;
 mod fan_info;
 pub(super) use fan_info::MENU_ORIGIN as FAN_MENU_ORIGIN;
 mod airflow;
@@ -355,6 +356,7 @@ impl Canvas {
                 Panel::Base => self.base(a),
                 Panel::Fans => self.fan_layout(a),
                 Panel::Dynamics => self.dynamics(a),
+                Panel::FanControl => self.fan_control(a),
                 Panel::Curves => self.curve_plot(a),
                 Panel::History => {
                     self.chassis_tabs("只读监测");

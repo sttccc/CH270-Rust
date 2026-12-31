@@ -147,7 +147,7 @@ impl Canvas {
     }
     pub(super) fn curve_plot(&self, a: &App) {
         let c = &a.curve;
-        self.chassis_tabs("只读预演");
+        self.chassis_tabs("单路预演");
         let (cpu, gpu) = c.temperatures(&a.status.snapshot);
         let d = c.draft.evaluate(cpu, gpu);
 

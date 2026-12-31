@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Source {
+pub enum Source {
     Cpu,
     Gpu,
     Max,
@@ -115,8 +115,27 @@ impl Lane {
     }
 }
 
+/// A copy of what Rust requested. It is neither tachometer feedback nor
+/// confirmation of a successful write. It never participates in control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FanDemand {
+    pub source: Option<Source>,
+    pub target: u8,
+    pub command: u8,
+    pub protecting: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FanFrame {
+    /// Temperatures in tenths of a degree from this session only.
+    pub cpu: u16,
+    pub gpu: Option<u16>,
+    pub lanes: [Option<FanDemand>; 4],
+}
+
 #[derive(Default)]
 pub(super) struct Controller {
+    pub(super) frame: Option<FanFrame>,
     plans: Option<[Option<Lane>; 4]>,
     last: [u8; 4],
     falling: [u8; 4],
@@ -198,6 +217,7 @@ impl Controller {
         let mut reply = format!("outputs {}", gpu.map_or(-1, i32::from));
         let mut out = [0; 4];
         let mut falling = self.falling;
+        let mut demands = [None; 4];
         for (i, lane) in lanes.iter().enumerate() {
             let Some(lane) = lane else {
                 reply.push_str(" -");
@@ -222,9 +242,22 @@ impl Controller {
                     desired.max(self.last[i].saturating_sub(5))
                 }
             };
+            demands[i] = Some(FanDemand {
+                source: lane.source(),
+                target: demand,
+                command: out[i],
+                protecting: hot,
+            });
             reply.push_str(&format!(" {}:{}", demand, out[i]));
         }
         if !preview {
+            // A start request still needs hardware confirmation. Only display
+            // subsequent exchanges, never checks, trial pulses or startup.
+            self.frame = (!begin).then_some(FanFrame {
+                cpu,
+                gpu,
+                lanes: demands,
+            });
             self.plans = Some(lanes);
             self.last = out;
             self.falling = falling;
@@ -243,6 +276,36 @@ mod tests {
             panic!("demo accessed a driver")
         })
         .unwrap()
+    }
+
+    #[test]
+    fn display_only_tracks_running_lanes_and_clears_at_release() {
+        let mut reg = Controller::default();
+        for op in ["check", "start"] {
+            step(&mut reg, op, 460, 640);
+            assert_eq!(reg.frame, None);
+        }
+        step(&mut reg, "next", 460, 640);
+        let frame = reg.frame.unwrap();
+        assert_eq!((frame.cpu, frame.gpu), (460, Some(640)));
+        assert_eq!(frame.lanes.map(|v| v.unwrap().target), [46, 64, 64, 27]);
+        assert_eq!(frame.lanes.map(|v| v.unwrap().command), [100, 100, 100, 95]);
+        assert_eq!(
+            frame.lanes.map(|v| v.unwrap().source),
+            [
+                Some(Source::Cpu),
+                Some(Source::Max),
+                Some(Source::Gpu),
+                None
+            ]
+        );
+        step(&mut reg, "next", 760, 600);
+        assert_eq!(
+            reg.frame.unwrap().lanes.map(|v| v.unwrap().protecting),
+            [true, false, false, false]
+        );
+        reg.handle("end", true, || None).unwrap();
+        assert_eq!(reg.frame, None);
     }
 
     #[test]

@@ -148,9 +148,16 @@ impl Regulator {
     }
 }
 
-pub(super) fn run(mut cmd: Command, demo: bool, curves: &Curves, builtin: bool) -> io::Result<()> {
+pub(super) fn run(
+    mut cmd: Command,
+    demo: bool,
+    curves: &Curves,
+    builtin: bool,
+    monitor: &super::FanMonitor,
+) -> io::Result<()> {
     let header = profile(curves, demo, builtin)?;
     let mut child = cmd.spawn()?;
+    let _attached = monitor.attach(child.id());
     let mut nvml = Nvml::default();
     let mut regulator = Regulator::default();
     let result = (|| -> io::Result<()> {

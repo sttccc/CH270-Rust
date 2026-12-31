@@ -1,7 +1,8 @@
-//! Read-only curve editor. Dragging never updates the worker or profile on disk.
+//! The session launched here owns the control dialog. The independent
+//! single-output preview and display worker can never change its plans.
 use super::*;
 use ch270::curves::{Curves, History, Input, Mode as Profile, Point as Node};
-use ch270::sensors::FanSession;
+use ch270::sensors::{FanFrame, FanMonitor, FanSession};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
@@ -29,6 +30,14 @@ pub(super) const CURVE_CUSTOM: usize = 233;
 pub(super) const CURVE_SESSION: usize = 234;
 pub(super) const CURVE_CONTROL: usize = 235;
 pub(super) const MANUAL_CONTROL: usize = 236;
+pub(super) const CURVE_PREVIEW: usize = 237;
+pub(super) const CURVE_HOME: usize = 238;
+pub(super) const FAN_HISTORY: usize = 239;
+
+struct Session {
+    handle: JoinHandle<io::Result<()>>,
+    monitor: FanMonitor,
+}
 
 pub(super) fn fan_session(id: usize, preview: bool, admin: bool) -> FanSession {
     match (id, admin && !preview) {
@@ -58,6 +67,9 @@ pub(super) fn session_profile(mode: FanSession, saved: &Curves, draft: &Curves) 
 
 impl App {
     pub(super) fn fan_session_label(&self, id: usize) -> &'static str {
+        if id == MANUAL_CONTROL && self.curve.open() {
+            return "返回调速窗口";
+        }
         match fan_session(id, self.preview, self.admin) {
             FanSession::Demo => "模拟试转",
             FanSession::Supervised => "单路验证",
@@ -66,7 +78,7 @@ impl App {
             FanSession::ManualDemo => "模拟手动调速",
             FanSession::Manual => "手动调速",
             FanSession::AutoDemo => "模拟自动调速",
-            FanSession::Auto => "自动调速",
+            FanSession::Auto => "打开自动调速",
         }
     }
 }
@@ -89,7 +101,8 @@ pub(super) struct Editor {
     drag: Option<(i32, i32)>,
     pub last_click: Option<(Instant, i32, i32)>,
     custom: (u8, u8),
-    session: Option<JoinHandle<io::Result<()>>>,
+    session: Option<Session>,
+    pub live: Option<FanFrame>,
 }
 
 pub(super) fn position(p: Node) -> (i32, i32) {
@@ -131,7 +144,11 @@ impl Editor {
             last_click: None,
             custom: (60, 60),
             session: None,
+            live: None,
         }
+    }
+    pub fn open(&self) -> bool {
+        self.session.is_some()
     }
     pub fn temperatures(&self, snap: &ch270::model::Snapshot) -> (Option<f32>, Option<f32>) {
         let (c, g) = match self.sample {
@@ -150,7 +167,7 @@ impl Editor {
     }
     pub fn enabled(&self, id: usize, a: &App) -> bool {
         match id {
-            CURVE_SESSION | CURVE_CONTROL | MANUAL_CONTROL => self.session.is_none(),
+            CURVE_SESSION | CURVE_CONTROL => !self.open(),
             CURVE_PREV => self.page > 0,
             CURVE_NEXT => {
                 (self.page + 1) * paint::curve_monitor::PER_PAGE < a.status.snapshot.controls.len()
@@ -377,6 +394,9 @@ pub(super) fn curve_command(hwnd: HWND, id: usize) {
     }
     match id {
         CURVE_SESSION | CURVE_CONTROL | MANUAL_CONTROL => {
+            if return_to_session() {
+                return;
+            }
             let (mode, profile) = with_app(|a| {
                 let mode = fan_session(id, a.preview, a.admin);
                 (
@@ -390,8 +410,13 @@ pub(super) fn curve_command(hwnd: HWND, id: usize) {
             }
             // Deployment and waiting stay off the UI thread. Dropping the
             // handle never kills the helper during recovery.
-            match thread::Builder::new().spawn(move || mode.run_with_profile(profile.as_ref())) {
-                Ok(handle) => change_app(|a| a.curve.session = Some(handle)),
+            let monitor = FanMonitor::default();
+            let observer = monitor.clone();
+            match thread::Builder::new()
+                .name("fan-dialog".into())
+                .spawn(move || mode.run_with_profile(profile.as_ref(), &observer))
+            {
+                Ok(handle) => change_app(|a| a.curve.session = Some(Session { handle, monitor })),
                 Err(e) => error(hwnd, &format!("无法打开风扇验证窗口。{e}")),
             }
         }
@@ -446,25 +471,99 @@ pub(super) fn curve_command(hwnd: HWND, id: usize) {
     }
     refresh(hwnd);
 }
-pub(super) fn poll_session(hwnd: HWND) {
-    if with_app(|a| {
-        a.curve
-            .session
-            .as_ref()
-            .is_some_and(JoinHandle::is_finished)
-    }) && let Some(handle) = change_app(|a| a.curve.session.take())
-        && let Err(e) = handle
-            .join()
-            .unwrap_or_else(|_| Err(io::Error::other("风扇验证启动线程异常退出")))
-    {
-        error(hwnd, &e.to_string());
+// Match a top-level dialog owned by this particular child only. Never
+// activate another copy of CH270, a sensor collector or an arbitrary title.
+unsafe extern "system" fn find_dialog(hwnd: HWND, data: LPARAM) -> i32 {
+    unsafe {
+        let (pid, found) = &mut *(data as *mut (u32, HWND));
+        let mut owner = 0;
+        GetWindowThreadProcessId(hwnd, &mut owner);
+        if *pid != owner || IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut title = [0u16; 96];
+        let n = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
+        let title = String::from_utf16_lossy(&title[..n as usize]);
+        if let Some((kind, mode)) = title.rsplit_once(" · ")
+            && matches!(
+                kind,
+                "CH270 · 多路调速" | "CH270 · 风扇持续调速" | "CH270 · 风扇单路验证"
+            )
+            && matches!(mode, "实机" | "离线模拟")
+        {
+            *found = hwnd;
+            return 0;
+        }
+        1
     }
+}
+
+/// A pending open or release also occupies the slot. The owner must be
+/// able to finish recovery even if the user clicks Exit twice.
+pub(super) fn return_to_session() -> bool {
+    let Some(pid) = with_app(|a| a.curve.session.as_ref().map(|s| s.monitor.pid())) else {
+        return false;
+    };
+    if pid != 0 {
+        let mut query: (u32, HWND) = (pid, null_mut());
+        unsafe {
+            EnumWindows(Some(find_dialog), std::ptr::addr_of_mut!(query) as LPARAM);
+            let hwnd = query.1;
+            if !hwnd.is_null()
+                && with_app(|a| {
+                    a.curve
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| s.monitor.pid() == pid && !s.handle.is_finished())
+                })
+            {
+                if IsIconic(hwnd) != 0 {
+                    ShowWindowAsync(hwnd, SW_RESTORE);
+                }
+                let popup = GetLastActivePopup(hwnd);
+                let mut owner = 0;
+                GetWindowThreadProcessId(popup, &mut owner);
+                SetForegroundWindow(if owner == pid && IsWindowVisible(popup) != 0 {
+                    popup
+                } else {
+                    hwnd
+                });
+            }
+        }
+    }
+    true
+}
+
+pub(super) fn poll_session(hwnd: HWND) -> bool {
+    let (done, changed) = change_app(|a| {
+        let c = &mut a.curve;
+        if c.session.as_ref().is_some_and(|s| s.handle.is_finished()) {
+            c.live = None;
+            return (c.session.take(), true);
+        }
+        let next = c.session.as_ref().and_then(|s| s.monitor.frame());
+        let changed = next != c.live;
+        c.live = next;
+        (None, changed)
+    });
+    if let Some(session) = done {
+        refresh(hwnd);
+        if let Err(e) = session
+            .handle
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::other("风扇调速启动线程异常退出")))
+        {
+            error(hwnd, &e.to_string());
+        }
+    }
+    changed
 }
 
 pub(super) fn refresh_live(hwnd: HWND) {
     let panel = with_app(|a| a.panel);
     let ids: &[usize] = match panel {
-        Panel::Curves => &[CURVE_RPM, MANUAL_CONTROL],
+        Panel::FanControl => &[MANUAL_CONTROL],
+        Panel::Curves => &[CURVE_RPM],
         Panel::History => &[CURVE_PREV, CURVE_NEXT, CURVE_SESSION, CURVE_CONTROL],
         _ => return,
     };
