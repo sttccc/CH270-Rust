@@ -256,6 +256,52 @@ internal static class ProbeTests
         }
     }
 
+    private sealed class PulseFan : CurveFan
+    {
+        internal long ReleasedAt;
+        internal override void Release()
+        {
+            ReleasedAt = Now;
+            base.Release();
+        }
+        internal override FanReading Read()
+        {
+            if (!Active) return base.Read();
+            long ms = Now - StartTime;
+            switch (Fault)
+            {
+                case "stuck baseline": return new FanReading(967, 26, 50, 42);
+                case "flat rpm": return new FanReading(967, 100, 50, 42);
+                case "unrelated duty": return new FanReading(1237, ms < 1600 ? 26 : 97, 50, 42);
+                case "full then lost": return new FanReading(1237, ms < 1600 ? 100 : 26, 50, 42);
+                case "separate samples":
+                    // A rise while still at 26% cannot qualify a later flat 100% sample.
+                    return ms <= 1600 ? new FanReading(1237, 26, 50, 42) : new FanReading(967, 100, 50, 42);
+            }
+            // First full output at 2.0 s, first qualifying RPM on the last poll at 2.8 s.
+            if (ms <= 1600) return new FanReading(967, 26, 50, 42);
+            return new FanReading(ms >= 2800 ? 1237 : 967, Fault == "threshold duty" ? 98 : 100, 50, 42);
+        }
+    }
+
+    private static void PulseFeedback()
+    {
+        Action<string> log = delegate {};
+        Func<bool> keep = () => false;
+        foreach (string fault in new[] { "late full duty", "threshold duty", "stuck baseline", "flat rpm",
+            "separate samples", "unrelated duty", "full then lost" })
+        {
+            var f = new PulseFan { Fault = fault };
+            var baseline = Probe.Baseline(f, true, keep, log);
+            var result = Probe.Pulse(f, baseline, keep, log);
+            bool success = fault == "late full duty" || fault == "threshold duty";
+            bool early = fault == "unrelated duty" || fault == "full then lost";
+            Assert(result.Ok == success, "pulse " + fault + " " + result.Summary);
+            Assert(f.Starts == 1 && f.Applied == 0 && f.Releases == 1, "single pulse " + fault);
+            Assert(f.ReleasedAt - f.StartTime == (early ? 1600 : 3000), "pulse deadline " + fault);
+        }
+    }
+
     // Replay the manual SYS_FAN1 observation. Duty returns to 26% at release,
     // but the tach can still read 2043 RPM three seconds later. Keep the raw
     // register report separate so it cannot count as a second timed sample.
@@ -501,6 +547,7 @@ internal static class ProbeTests
         InitialControl();
         Mapping();
         Curves();
+        PulseFeedback();
         Recovery();
         OutputFeedback();
         var read = new Fake();

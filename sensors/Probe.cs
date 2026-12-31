@@ -145,7 +145,8 @@ internal static class Probe
         var baseline = state.Feedback;
         string issue = null;
         bool released = false;
-        int peak = 0;
+        int peak = 0, highestDuty = 0;
+        long lastSampleMs = 0;
         long began = channel.Now;
         try
         {
@@ -168,10 +169,18 @@ internal static class Probe
                         if (channel.Now - began >= Duration) break;
                         var current = Sample(channel);
                         if (channel.Now - last > 800) throw new TimeoutException("反馈超时。");
-                        if (now - began >= 1200 && current.Duty < 98)
-                            throw new InvalidOperationException("输出未跟随目标，可能存在其他控制者。");
+                        lastSampleMs = channel.Now - began;
+                        highestDuty = Math.Max(highestDuty, current.Duty);
+                        // A late first feedback frame may still show the untouched
+                        // baseline. Observe within the ORIGINAL 3 s only. Never
+                        // reissue full speed, and never accept a lost transition.
+                        if (current.Duty < 98 && (peak > 0 ||
+                            (lastSampleMs >= 1200 && Math.Abs(current.Duty - baseline.Duty) > 3)))
+                            throw new InvalidOperationException(String.Format(
+                                "试转输出异常，目标 100%，实测 {0}%。已中止。", current.Duty));
                         if (current.Duty >= 98) peak = Math.Max(peak, current.Rpm);
-                        progress(String.Format("试转中  ·  {0:0.0} 秒\r\n{1}", (now - began) / 1000.0, current));
+                        progress(String.Format("试转中  ·  {0:0.0} / 3 秒  ·  {1}\r\n{2}", lastSampleMs / 1000.0,
+                            peak > 0 ? "已收到满速反馈" : "等待满速反馈", current));
                     }
                     int wait = (int)Math.Min(50, began + Duration - channel.Now);
                     if (wait > 0) channel.Wait(wait);
@@ -211,12 +220,15 @@ internal static class Probe
         bool settled = stable && consistent && end.HasValue && Settled(baseline, end.Value);
         bool verified = released && restored && settled;
         string mode = state.Manual ? "手动" : "自动";
+        string evidence = lastSampleMs == 0 ? "没有有效样本" : String.Format("末次采样 {0:0.0} 秒  ·  最高 {1}%  ·  {2}",
+            lastSampleMs / 1000.0, highestDuty, peak == 0 ? "未观察到满速反馈" : peak + " RPM 峰值");
         string summary = String.Format("试转前   {0} RPM   ·   {1}%\r\n试转中   {2}\r\n释放后   {3}\r\n{4}",
-            baseline.Rpm, baseline.Duty, peak == 0 ? "未观察到满速反馈" : peak + " RPM 峰值",
+            baseline.Rpm, baseline.Duty, evidence,
             end.HasValue ? end.Value.Rpm + " RPM   ·   " + end.Value.Duty + "%" : "未取得反馈",
             !released || !restored ? Warning.Replace("自动", mode) : settled ? mode + "模式与原指令已回读，转速已回落到基线附近。"
                 : mode + "模式与原指令已回读，转速或输出未确认稳定，请核实。");
         if (issue != null) summary += "\r\n" + issue;
+        else if (peak == 0) summary += "\r\n未确认满速指令生效，不能接管。请勿连续试转。";
         else if (!response) summary += "\r\n未观察到明确的转速上升，请核对接口。";
         return new ProbeResult(verified && response && issue == null, summary);
     }

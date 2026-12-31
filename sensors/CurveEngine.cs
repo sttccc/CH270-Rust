@@ -321,13 +321,15 @@ internal sealed class CurveEngine : IDisposable
         private int duty = 26;
         private int previousDuty;
         private bool active;
+        private long delay;
         private long changed;
         private double initial = 967;
         private double Rpm()
         {
             double goal = 967 + (duty - 26) * 12;
             // Exercise a coast-down longer than the old three-second window.
-            return initial + (goal - initial) * Math.Min(1.0, (Now - changed) / (active ? 1500.0 : 6500.0));
+            double elapsed = Math.Max(0, Now - changed - delay);
+            return initial + (goal - initial) * Math.Min(1.0, elapsed / (active ? 1500.0 : 6500.0));
         }
         private void Set(bool enabled, int value)
         {
@@ -335,6 +337,8 @@ internal sealed class CurveEngine : IDisposable
             changed = Now;
             active = enabled;
             previousDuty = duty;
+            delay = !active ? 0 : previousDuty == 26 && value == 100 ? 1450 :
+                previousDuty == 90 && value == 85 ? 1250 : 0;
             duty = value;
         }
         internal override void Pulse100() { Set(true, 100); }
@@ -343,7 +347,7 @@ internal sealed class CurveEngine : IDisposable
         internal override FanState Inspect() { return new FanState(true, (int)Math.Round(duty * 2.55), Read()); }
         internal override FanReading Read()
         {
-            int output = active && previousDuty == 90 && duty == 85 && Now - changed < 1250 ? 90 : duty;
+            int output = Now - changed < delay ? previousDuty : duty;
             return new FanReading((int)Rpm(), output, active ? 53 + (int)(16 * Math.Sin(Now / 3900.0)) : 52, 42);
         }
     }
