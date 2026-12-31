@@ -1,6 +1,8 @@
 //! Read-only curve editor. Dragging never updates the worker or profile on disk.
 use super::*;
 use ch270::curves::{Curves, History, Input, Mode as Profile, Point as Node};
+use ch270::sensors::FanSession;
+use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 pub(super) const CURVES_TAB: usize = 213;
@@ -24,6 +26,24 @@ pub(super) const CURVE_BACK: usize = 230;
 pub(super) const CURVE_PREV: usize = 231;
 pub(super) const CURVE_NEXT: usize = 232;
 pub(super) const CURVE_CUSTOM: usize = 233;
+pub(super) const CURVE_SESSION: usize = 234;
+
+pub(super) fn fan_session(preview: bool, admin: bool) -> FanSession {
+    if admin && !preview {
+        FanSession::Supervised
+    } else {
+        FanSession::Demo
+    }
+}
+
+impl App {
+    pub(super) fn fan_session_label(&self) -> &'static str {
+        match fan_session(self.preview, self.admin) {
+            FanSession::Demo => "模拟试转",
+            FanSession::Supervised => "单路验证",
+        }
+    }
+}
 
 pub(super) const X0: i32 = 540;
 pub(super) const X1: i32 = 892;
@@ -43,6 +63,7 @@ pub(super) struct Editor {
     drag: Option<(i32, i32)>,
     pub last_click: Option<(Instant, i32, i32)>,
     custom: (u8, u8),
+    session: Option<JoinHandle<io::Result<()>>>,
 }
 
 pub(super) fn position(p: Node) -> (i32, i32) {
@@ -83,6 +104,7 @@ impl Editor {
             drag: None,
             last_click: None,
             custom: (60, 60),
+            session: None,
         }
     }
     pub fn temperatures(&self, snap: &ch270::model::Snapshot) -> (Option<f32>, Option<f32>) {
@@ -102,6 +124,7 @@ impl Editor {
     }
     pub fn enabled(&self, id: usize, a: &App) -> bool {
         match id {
+            CURVE_SESSION => self.session.is_none(),
             CURVE_PREV => self.page > 0,
             CURVE_NEXT => {
                 (self.page + 1) * paint::curve_monitor::PER_PAGE < a.status.snapshot.controls.len()
@@ -325,6 +348,15 @@ pub(super) fn curve_command(hwnd: HWND, id: usize) {
         return;
     }
     match id {
+        CURVE_SESSION => {
+            let mode = with_app(|a| fan_session(a.preview, a.admin));
+            // Deployment and waiting stay off the UI thread. Dropping the
+            // handle on window close does not terminate an active dialog.
+            match thread::Builder::new().spawn(move || mode.run()) {
+                Ok(handle) => change_app(|a| a.curve.session = Some(handle)),
+                Err(e) => error(hwnd, &format!("无法打开风扇验证窗口。{e}")),
+            }
+        }
         CURVE_RPM => {
             let rows = with_app(|a| {
                 a.status
@@ -375,9 +407,21 @@ pub(super) fn refresh_live(hwnd: HWND) {
     let panel = with_app(|a| a.panel);
     let ids: &[usize] = match panel {
         Panel::Curves => &[CURVE_RPM],
-        Panel::History => &[CURVE_PREV, CURVE_NEXT],
+        Panel::History => &[CURVE_PREV, CURVE_NEXT, CURVE_SESSION],
         _ => return,
     };
+    if with_app(|a| {
+        a.curve
+            .session
+            .as_ref()
+            .is_some_and(JoinHandle::is_finished)
+    }) && let Some(handle) = change_app(|a| a.curve.session.take())
+        && let Err(e) = handle
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::other("风扇验证启动线程异常退出")))
+    {
+        error(hwnd, &e.to_string());
+    }
     for &id in ids {
         let enabled = with_app(|a| a.enabled(id));
         unsafe {

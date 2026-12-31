@@ -66,7 +66,7 @@ fn curves_have_one_tab_with_a_roundtrip_to_history() {
                 CURVE_CUSTOM | CURVE_LIVE..=CURVE_HISTORY => {
                     assert_eq!(button.visible(panel), panel == Panel::Curves)
                 }
-                CURVE_BACK..=CURVE_NEXT => {
+                CURVE_SESSION | CURVE_BACK..=CURVE_NEXT => {
                     assert_eq!(button.visible(panel), panel == Panel::History)
                 }
                 _ => {}
@@ -86,6 +86,21 @@ fn curves_have_one_tab_with_a_roundtrip_to_history() {
         tabs.navigate(Panel::Closed, OPEN_CHASSIS),
         Some(Panel::Curves)
     );
+}
+
+#[test]
+fn fan_session_is_demo_only_in_every_preview_and_without_elevation() {
+    use ch270::sensors::FanSession;
+    assert_eq!(fan_session(true, true), FanSession::Demo);
+    assert_eq!(fan_session(true, false), FanSession::Demo);
+    assert_eq!(fan_session(false, false), FanSession::Demo);
+    assert_eq!(fan_session(false, true), FanSession::Supervised);
+
+    let b = BUTTONS.iter().find(|b| b.id == CURVE_SESSION).unwrap();
+    assert!(Panel::History.contains(b.x, b.y));
+    assert!(Panel::History.contains(b.x + b.w - 1, b.y + b.h - 1));
+    assert!(b.w >= 80);
+    assert_eq!(SectionTabs::default().navigate(Panel::History, b.id), None);
 }
 
 #[test]

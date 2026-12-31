@@ -85,7 +85,7 @@ impl Canvas {
                 .take(PER_PAGE)
                 .enumerate()
             {
-                let y = 437 + i as i32 * 33;
+                let y = 437 + i as i32 * 32;
                 self.block(500, y, 408, 30, 6, FILL);
                 self.name_text((510, y, 132, 30), &ch.name, 13, true, INK, DT_LEFT);
                 self.name_text((648, y, 186, 30), &ch.id, 12, false, SOFT, DT_LEFT);
@@ -96,8 +96,27 @@ impl Canvas {
             }
         }
         self.text(
-            (500, 639, 408, 27),
-            "百分比为主板上报值，调速能力和接口对应关系尚未验证。",
+            (500, 629, 408, 19),
+            if controls.is_empty() {
+                "查看通道和编辑曲线不会改变风扇转速。"
+            } else {
+                "百分比为主板上报值，无法据此判断接线或调速能力。"
+            },
+            13,
+            false,
+            SOFT,
+            DT_LEFT,
+        );
+        self.text(
+            (500, 648, 408, 19),
+            match fan_session(a.preview, a.admin) {
+                ch270::sensors::FanSession::Demo => {
+                    "实机验证请在管理员终端运行 .\\ch270.exe --fan-test"
+                }
+                ch270::sensors::FanSession::Supervised => {
+                    "单路验证将在独立窗口打开，确认接线后再试转。"
+                }
+            },
             13,
             false,
             SOFT,

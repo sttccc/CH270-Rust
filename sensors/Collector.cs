@@ -101,8 +101,16 @@ internal static class Collector
             ReadDevice(sub, devices, errors);
     }
 
-    private static int Main()
+    private static int Main(string[] args)
     {
+        // A separate, attended process only. The collection pipe never interprets
+        // arguments as commands and cannot be switched into the test mode.
+        if (args.Length != 0)
+        {
+            if (args.Length != 1 || (args[0] != "--fan-demo" && args[0] != "--fan-test"))
+                return 2;
+            return ProbeWindow.Open(args[0] == "--fan-demo");
+        }
         Console.OutputEncoding = new UTF8Encoding(false);
         var json = new JavaScriptSerializer();
         bool admin = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);

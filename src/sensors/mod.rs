@@ -1,10 +1,12 @@
 //! Resolve each physical group independently, sharing a provider read within a tick.
+mod fan_session;
 mod hwinfo;
 pub(crate) mod metrics;
 mod nvml;
 mod pawnio;
 mod routing;
 pub use crate::runtime::verify_bundle;
+pub use fan_session::FanSession;
 pub use pawnio::installed as pawnio_installed;
 
 pub fn hwinfo_available() -> bool {

@@ -1,0 +1,173 @@
+// Deliberately specific to the board and collector revision examined for Alpha 1.
+// No raw I/O. Only IControl owns a change; the report is for read-back only.
+using System;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Security.Principal;
+using LibreHardwareMonitor.Hardware;
+using LibreHardwareMonitor.PawnIo;
+using Microsoft.Win32;
+
+internal sealed class ProbeBoard : ProbeChannel
+{
+    internal const string Chip = "/lpc/nct6687dr/0";
+    private const string Revision = "0.9.7-pre746+3aa9c6c5bfc45fd15f4166bd35d73609b2bb126c";
+    private readonly Computer pc;
+    private readonly IHardware io;
+    private readonly int header;
+    private readonly ISensor rpm, output, cpu, board;
+    private readonly IControl control;
+
+    internal static int Index(int header)
+    {
+        if (header < 1 || header > 4) throw new ArgumentOutOfRangeException("header");
+        return header + 9;
+    }
+
+    internal static bool Supported(string maker, string model, string version)
+    {
+        return maker == "Micro-Star International Co., Ltd." &&
+               model == "MPG B850M EDGE TI MAX WIFI (MS-7E92)" && version == Revision;
+    }
+
+    // SetSoftware changes the mode *before* assigning the new value. LHM then
+    // applies the previous software value (normally zero) on its mode event.
+    // Supply the target in memory, never supply a mode or persist anything.
+    internal sealed class InitialValue : ISettings
+    {
+        private readonly string key;
+        internal InitialValue(int header) { key = Chip + "/control/" + Index(header) + "/control/value"; }
+        public bool Contains(string name) { return name == key; }
+        public string GetValue(string name, string value) { return Contains(name) ? "100" : value; }
+        public void SetValue(string name, string value) {}
+        public void Remove(string name) {}
+    }
+
+    internal static bool Admin()
+    {
+        using (var id = WindowsIdentity.GetCurrent())
+            return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
+    }
+
+    internal ProbeBoard(int selected)
+    {
+        header = selected;
+        int index = Index(header);
+        if (!Admin() || !Environment.UserInteractive || !PawnIo.IsInstalled)
+            throw new InvalidOperationException("实机验证需要交互式管理员会话和 PawnIO。");
+        var version = typeof(Computer).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>();
+        const string bios = @"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\BIOS";
+        if (!Supported(Registry.GetValue(bios, "BaseBoardManufacturer", null) as string,
+                       Registry.GetValue(bios, "BaseBoardProduct", null) as string,
+                       version == null ? null : version.InformationalVersion))
+            throw new InvalidOperationException("当前仅支持 MS-7E92 和配套采集库。");
+        CheckExclusive();
+        pc = new Computer(new InitialValue(header)) { IsMotherboardEnabled = true };
+        try
+        {
+            pc.Open();
+            var chips = pc.Hardware.Where(h => h.HardwareType == HardwareType.Motherboard)
+                .SelectMany(h => h.SubHardware).Where(h => h.HardwareType == HardwareType.SuperIO &&
+                    h.Identifier.ToString() == Chip).ToArray();
+            if (chips.Length != 1) throw new InvalidOperationException("找不到唯一的 NCT6687DR 控制器。");
+            io = chips[0];
+            io.Update();
+            string label = "System Fan #" + header;
+            rpm = Sensor(SensorType.Fan, "/fan/" + index, label);
+            output = Sensor(SensorType.Control, "/control/" + index, label);
+            cpu = Sensor(SensorType.Temperature, "/temperature/0", "CPU Core");
+            board = Sensor(SensorType.Temperature, "/temperature/1", "System");
+            control = output.Control;
+            if (control == null || control.Sensor != output || control.ControlMode != ControlMode.Undefined ||
+                control.SoftwareValue != 100 || control.MaxSoftwareValue != 100)
+                throw new InvalidOperationException("调速通道初始状态不符合要求。");
+        }
+        catch { pc.Close(); throw; }
+    }
+
+    private ISensor Sensor(SensorType type, string suffix, string label)
+    {
+        var sensors = io.Sensors.Where(s => s.Identifier.ToString() == Chip + suffix).ToArray();
+        if (sensors.Length != 1 || sensors[0].SensorType != type || sensors[0].Name != label)
+            throw new InvalidOperationException("缺少唯一且匹配的读数  ·  " + label);
+        return sensors[0];
+    }
+
+    internal static bool Conflict(string process)
+    {
+        return new[] { "FanControl", "FanCtrl", "ArgusMonitor", "SpeedFan", "MSI.CentralServer",
+                       "MSI Center", "MSI.CentralServer.Host", "LibreHardwareMonitor", "OpenHardwareMonitor" }
+            .Contains(process, StringComparer.OrdinalIgnoreCase);
+    }
+
+    internal override void CheckExclusive()
+    {
+        // Best effort only. Operators must also check for other writers.
+        var processes = Process.GetProcesses();
+        try
+        {
+            foreach (var process in processes)
+            {
+                string name;
+                try { name = process.ProcessName; }
+                catch (InvalidOperationException) { continue; } // Process exited.
+                if (Conflict(name)) throw new InvalidOperationException("请先退出可能同时调速的 " + name + "。");
+            }
+        }
+        finally { foreach (var process in processes) process.Dispose(); }
+    }
+
+    private static float Value(ISensor sensor)
+    {
+        float v = sensor.Value ?? float.NaN;
+        if (float.IsNaN(v) || float.IsInfinity(v)) throw new InvalidOperationException("读数缺失  ·  " + sensor.Name);
+        return v;
+    }
+
+    internal override FanReading Read()
+    {
+        io.Update();
+        return new FanReading((int)Value(rpm), (int)Value(output), Value(cpu), Value(board));
+    }
+
+    internal override void Pulse100() { control.SetSoftware(100); }
+    internal override void Release() { control.SetDefault(); }
+    public override void Dispose() { pc.Close(); }
+    internal override FanState Inspect() { return Parse(io.GetReport(), header); }
+
+    // Nct677X.GetReport in the pinned build. Reject incomplete/empty bus reads.
+    // Only inspect outside the timed pulse. Never store or export the report.
+    internal static FanState Parse(string report, int selected)
+    {
+        int index = Index(selected);
+        const string error = "无法从控制器报告核实原始模式和指令。";
+        var data = new byte[4096];
+        using (var reader = new StringReader(report ?? ""))
+        {
+            string line;
+            while ((line = reader.ReadLine()) != null && line != "Hardware Monitor Registers") {}
+            if (line == null || reader.ReadLine() != "" || !(reader.ReadLine() ?? "").TrimStart().StartsWith("00 01 02 03") ||
+                reader.ReadLine() != "") throw new InvalidDataException(error);
+            for (int address = 0; address < data.Length; address += 16)
+            {
+                var row = (reader.ReadLine() ?? "").Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                if (row.Length != 17 || row[0] != address.ToString("X4", CultureInfo.InvariantCulture))
+                    throw new InvalidDataException(error);
+                for (int column = 0; column < 16; column++)
+                    if (row[column+1].Length != 2 || !byte.TryParse(row[column+1], NumberStyles.AllowHexSpecifier,
+                            CultureInfo.InvariantCulture, out data[address + column]))
+                        throw new InvalidDataException(error);
+            }
+        }
+        // Cross-check the same channel in the read-only snapshot. LHM maps
+        // SYS_FAN1..4 to indices 10..13 and manual bits 7..4, respectively.
+        int tach = 0x15e - (selected - 1) * 2;
+        var raw = new FanReading((data[tach] << 8) | data[tach+1],
+            (int)Math.Round(data[0xe0f - index] / 2.55), data[0x100], data[0x102]);
+        raw.Check();
+        return new FanState((data[0x80f] & (1 << (17 - index))) != 0, data[0x26f - index], raw);
+    }
+}
