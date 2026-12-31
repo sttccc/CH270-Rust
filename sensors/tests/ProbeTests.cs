@@ -343,6 +343,99 @@ internal static class ProbeTests
         }
     }
 
+    // At the third step the command register already holds 85%, while both
+    // output feedback sources still show the previous 90% until +1250 ms.
+    private sealed class DelayedOutputFan : CurveFan
+    {
+        internal long SentAt = -1, InspectedAt = -1, AcknowledgedAt = -1, ReleasedAt = -1;
+        internal bool EarlyWrite, ConflictDetected;
+        internal readonly List<long> Samples = new List<long>();
+        private bool Retrying { get { return Active && Duty == 85 && Now - SentAt >= 1100; } }
+
+        internal override void Apply(int duty)
+        {
+            if (Duty == 85 && AcknowledgedAt < 0) EarlyWrite = true;
+            if (duty == 85) SentAt = Now;
+            base.Apply(duty);
+        }
+        internal override FanReading Read()
+        {
+            var r = base.Read();
+            // The first sample after release can still show the last target.
+            if (Applied == 3 && Now == ReleasedAt) return new FanReading(r.Rpm, 85, r.Cpu, r.Board);
+            if (!Active || Duty != 85) return r;
+            long elapsed = Now - SentAt;
+            Samples.Add(elapsed);
+            if (elapsed >= 1250 && Fault != "stuck output")
+            {
+                if (AcknowledgedAt < 0) AcknowledgedAt = Now;
+                return r;
+            }
+            return new FanReading(Retrying && Fault == "lost rpm" ? 0 : r.Rpm,
+                Fault == "unrelated output" ? 94 : 90,
+                Retrying && Fault == "lost temperature" ? float.NaN : r.Cpu, r.Board);
+        }
+        internal override FanState Inspect()
+        {
+            var state = base.Inspect();
+            if (!Active || Duty != 85) return state;
+            if (InspectedAt < 0) InspectedAt = Now;
+            return new FanState(Fault != "lost manual mode",
+                Fault == "old command" ? (int)Math.Round(90 * 2.55) : state.Command, state.Feedback);
+        }
+        internal override void CheckExclusive()
+        {
+            if (Retrying && Fault == "new controller")
+            {
+                ConflictDetected = true;
+                throw new InvalidOperationException(Fault);
+            }
+        }
+        internal bool Stop() { return Cancel() || (Retrying && Fault == "cancel retry"); }
+        internal override void Release()
+        {
+            ReleasedAt = Now;
+            base.Release();
+        }
+    }
+
+    private static void OutputFeedback()
+    {
+        Action<string> log = delegate {};
+        Func<bool> keep = () => false;
+        foreach (string fault in new[] { "delayed output", "stuck output", "old command", "lost manual mode",
+            "unrelated output", "new controller", "cancel retry", "lost rpm", "lost temperature" })
+        {
+            DelayedOutputFan f = null;
+            using (var e = new CurveEngine(true, () => f = new DelayedOutputFan { Fault = fault },
+                line => line == null ? "curve1 demo mix 50" : f.Estimate(line)))
+            {
+                Assert(e.Check(keep, log).Ok && e.Test(keep, log).Ok, "arm " + fault);
+                var result = e.Control(() => f.Stop(), log);
+                bool clears = fault == "delayed output";
+                Assert(result.Ok == (clears || fault == "cancel retry"), fault + " " + result.Summary);
+                Assert(f.Starts == 1 && f.Releases == 1 && f.Duty == 26 && f.SentAt >= 0, "release " + fault);
+                Assert(!f.EarlyWrite && (clears ? f.Applied >= 4 : f.Applied == 3), "hold at 85% " + fault);
+                if (fault != "unrelated output")
+                    Assert(f.InspectedAt - f.SentAt == 1000, "verify command before retry " + fault);
+                long duration = f.ReleasedAt - f.SentAt;
+                if (clears)
+                    Assert(f.Samples.Contains(1150) && f.AcknowledgedAt - f.SentAt == 1300, "retry until 85% observed");
+                else if (fault == "stuck output")
+                {
+                    Assert(duration >= 1600 && duration <= 1800, "bounded output retries");
+                    Assert(result.Summary.Contains("目标") && result.Summary.Contains("85%") &&
+                        result.Summary.Contains("实测") && result.Summary.Contains("90%"), "explain stuck output");
+                }
+                else if (fault == "old command" || fault == "lost manual mode" || fault == "unrelated output")
+                    Assert(duration == 1000, "no grace for " + fault);
+                else
+                    Assert(duration >= 1100 && duration < 1250, "stop during retry " + fault);
+                if (fault == "new controller") Assert(f.ConflictDetected, "recheck ownership during retry");
+            }
+        }
+    }
+
     private static void Curves()
     {
         Action<string> log = delegate {};
@@ -409,6 +502,7 @@ internal static class ProbeTests
         Mapping();
         Curves();
         Recovery();
+        OutputFeedback();
         var read = new Fake();
         Assert(read.Test(false).Ok && read.Pulses == 0 && read.Releases == 0, "preflight never writes");
         var success = new Fake();
