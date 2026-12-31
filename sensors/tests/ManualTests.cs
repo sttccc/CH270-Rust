@@ -145,7 +145,7 @@ internal static partial class ProbeTests
             if(Fault=="invalid") return "outputs -1 31:99 32:100 33:100 34:100";
             if(Fault=="extra") return "outputs -1 20:100 32:100 - -";
             if(Fault=="pipe" && p[0]=="next")throw new Exception("disconnected");
-            int cpu=int.Parse(p[1]),board=int.Parse(p[2]);
+            int cpu=int.Parse(p[1]);
             if(p[3]!="-1")throw new Exception("unexpected simulated sample");
             int gpu=p.Skip(4).Any(x=>x.StartsWith("gpu@") || x.StartsWith("max@")) ? Gpu*10 : -1;
             if(gpu!=-1 && Fault=="gpu missing")return "error gpu";
@@ -158,9 +158,7 @@ internal static partial class ProbeTests
                 var curve=auto ? ManualCurve.Decode(token) : null;
                 if(auto)curve.Automatic=true;
                 int demand=auto ? curve.Target.Demand(cpu,gpu) : int.Parse(token.Split(':')[1]);
-                int target=demand;
-                if(p[0]=="start" || board>=600 || cpu>=(i==0?750:800) ||
-                    (auto && curve.Target.NeedsGpu && gpu>=800)) target=100;
+                int target=p[0]=="start" ? 100 : demand;
                 if(p[0]!="check")
                 {
                     if(lastPlan[i]!=token || previous[i]<=target) down[i]=0;
@@ -341,6 +339,108 @@ internal static partial class ProbeTests
         c.Automatic=true;
         return c;
     }
+    private static void ResponseTests()
+    {
+        const string balanced="5:2:5:8:4:2";
+        const string points="/20:20,100:100";
+        const string legacy="cpu@1"+points;
+        foreach (string invalid in new[]{"","~"+balanced,balanced+"~","0:2:5:8:4:2","4:2:5:8:4:2",
+            "9:2:5:8:4:2","5:6:5:8:4:2","5:2:0:8:4:2","5:2:11:8:4:2","5:2:5:0:4:2",
+            "5:2:5:101:4:2","5:2:5:8:0:2","5:2:5:8:101:2","5:2:5:8:4:6","5:2:5:8:4",
+            balanced+":1","5:-1:5:8:4:2","5:+2:5:8:4:2","5:02:5:8:4:2","5:2:5:8::2"})
+            Reject(()=>AutoLine("cpu@1~"+invalid+points),"invalid response "+invalid);
+        string longest="max@100~7:5:10:100:100:5/"+String.Join(",",Enumerable.Range(89,12).Select(i=>i+":100"));
+        string four=String.Join(" ",Enumerable.Repeat(longest,4));
+        string header="manual2 demo login "+four;
+        string update="outputs 1100 100:100 100:100 100:100 100:100|set "+four;
+        Assert(CurvePipe.ReadReply(new System.IO.StringReader(header+"\r\n"),1024)==header &&
+            CurvePipe.ReadReply(new System.IO.StringReader(update+"\n"),1024)==update &&
+            ("direct 1100 900 1100 "+four).Length<512 &&
+            new ManualProfiles(true,header,true).Encode()==four,"maximum response tokens fit both pipe directions");
+        var old=AutoLine(legacy).Target;
+        Assert(old.Token==legacy && old.Response.Encode()=="1:0:3:100:5:0","legacy immediate profile and stable echo");
+
+        var state=new ManualResponseState();
+        var plan=AutoLine("max@1~"+balanced+points).Target;
+        int input, demand;
+        int last=state.Step(plan,400,390,0,out input,out demand);
+        foreach (int cpu in new[]{800,900,400,400,400})
+        {
+            last=state.Step(plan,cpu,390,last,out input,out demand);
+            Assert(last==40 && demand==40 && input==400,"no delayed ramp after two hot samples");
+        }
+        int n=0;
+        foreach (int expected in new[]{40,40,48,56,64})
+        {
+            bool gpu=(n++%2)==0;
+            last=state.Step(plan,gpu?400:800,gpu?800:400,last,out input,out demand);
+            Assert(last==expected && demand==(n<3?40:80),"take maximum before median and limit rise");
+        }
+        foreach (int expected in new[]{64,64,64,64,60})
+        {
+            last=state.Step(plan,400,400,last,out input,out demand);
+            Assert(last==expected,"sustained cooling, no delayed rise and limited fall");
+        }
+        var changed=AutoLine("max@1~5:0:1:8:4:2"+points).Target;
+        last=state.Step(changed,850,390,last,out input,out demand);
+        Assert(last==68 && input==850 && demand==85,"apply resets window but retains previous duty");
+        foreach(int temp in new[]{870,870,870,871,871})
+            state.Step(changed,temp,390,85,out input,out demand);
+        Assert(input==850,"hysteresis holds inclusive boundary");
+        state.Step(changed,871,390,85,out input,out demand);
+        Assert(input==871,"hysteresis uses tenths of a degree");
+        var raised=AutoLine("cpu@90~"+balanced+points).Target;
+        Assert(state.Step(raised,400,-1,40,out input,out demand)==90,"floor applies even during rise delay");
+
+        // Fixed vectors shared with the Rust tests. No reuse of Step or the
+        // test rig's legacy arithmetic when supplying the parent messages.
+        string[] tokens={legacy,"cpu@1~3:1:3:15:5:1"+points,"cpu@1~"+balanced+points,"cpu@1~7:3:8:5:3:3"+points};
+        string[] answers={"40:40 40:40 40:40 40:40","80:80 40:40 40:40 40:40","80:80 80:55 40:40 40:40",
+            "80:80 80:70 80:48 40:40","80:80 80:80 80:56 80:45","80:80 80:80 80:64 80:50"};
+        foreach (var fault in new[]{"none","bad target","bad output"})
+        {
+            var rig=new ManualRig(15){Cpu=40};
+            int tick=0;
+            using (var engine=new ManualEngine((mask,package)=>rig,request=>{
+                if (request=="commit" || request=="end") return rig.Reply(request);
+                if (tick==answers.Length) return "stop";
+                if (request!=(tick==0?"direct 400 410 -1 ":"next 800 610 -1 ")+String.Join(" ",tokens))
+                    throw new Exception("unexpected response sample");
+                string next=answers[tick++];
+                if (tick==4 && fault!="none") next=next.Replace("80:48",fault=="bad target"?"81:48":"80:49");
+                return "outputs -1 "+next;
+            },false,true))
+            {
+                int frames=0;
+                engine.Reading=f=>{frames++;rig.Cpu=80;rig.SystemTemp=61;};
+                var result=engine.RunDirect(tokens.Select(t=>AutoLine(t).Target).ToArray(),()=>rig.Time>20000,delegate{});
+                Assert(result.Ok==(fault=="none") && frames==(fault=="none"?answers.Length:3) &&
+                    rig.Released.SequenceEqual(new[]{3,2,1,0}),"independent response verification "+fault+" "+result.Summary);
+            }
+        }
+
+        // Two hot samples are already in all four histories. Editing only
+        // lane zero starts its own delay, while the others ramp immediately.
+        var updateRig=new ManualRig(15){Cpu=40};
+        var before=Enumerable.Repeat(tokens[2],4).ToArray();
+        string after=String.Join(" ",new[]{tokens[3],tokens[2],tokens[2],tokens[2]});
+        int count=0;
+        using (var engine=new ManualEngine((mask,package)=>updateRig,request=>{
+            if (request=="commit" || request=="end") return updateRig.Reply(request);
+            if (count==4) return "stop";
+            if (count==3)
+            {
+                if (request!="apply 800 410 -1 "+after) throw new Exception("unexpected response change");
+                return "outputs -1 80:40 80:48 80:48 80:48";
+            }
+            return "outputs -1 40:40 40:40 40:40 40:40"+(count==2?"|set "+after:"");
+        },false,true))
+        {
+            engine.Reading=f=>{count++;updateRig.Cpu=80;};
+            var result=engine.RunDirect(before.Select(t=>AutoLine(t).Target).ToArray(),()=>updateRig.Time>20000,delegate{});
+            Assert(result.Ok && count==4 && updateRig.Released.Count==4,"response-only edit resets one lane "+result.Summary);
+        }
+    }
     private static void AutoTests()
     {
         var mix=AutoLine("max@9/20:1,30:20,80:70");
@@ -400,7 +500,7 @@ internal static partial class ProbeTests
                 }
                 if(n==23)
                 {
-                    Assert(f.Protecting && f.Commands.SequenceEqual(new[]{100,100,100,27}),"CPU and GPU protection");
+                    Assert(f.Commands.SequenceEqual(new[]{76,82,90,27}),"CPU and GPU follow their own curves");
                     multi.Cpu=49; multi.Gpu=50;
                 }
             };
@@ -477,19 +577,19 @@ internal static partial class ProbeTests
                     frames++;
                     if(frames==1)
                     {
-                        int[] expected=fault=="hot gpu" ? new[]{49,100,100,100} :
+                        int[] expected=fault=="hot gpu" ? new[]{49,82,82,82} :
                             new[]{fault=="delayed mode"?26:49,56,56,60};
-                        Assert(frame.Commands.SequenceEqual(expected) && r.Seed.SequenceEqual(expected)
-                            && frame.Protecting==(fault=="hot gpu"),"login first output matches curve "+fault);
+                        Assert(frame.Commands.SequenceEqual(expected) && r.Seed.SequenceEqual(expected),
+                            "login first output matches curve "+fault);
                         if(fault=="normal")r.Cpu=78;
                     }
                     if(frames==2 && fault=="normal")
                     {
-                        Assert(frame.Protecting && frame.Commands.SequenceEqual(new[]{100,78,56,78}),"login CPU protection");
+                        Assert(frame.Commands.SequenceEqual(new[]{78,78,56,78}),"login CPU follows curve");
                         r.Cpu=49;
                     }
                     if(frames==3 && fault=="normal")
-                        Assert(frame.Commands[0]==100 && !frame.Protecting,"login retained falling delay");
+                        Assert(frame.Commands[0]==78,"login retained falling delay");
                 };
                 var result=engine.RunDirect(initial,()=>frames>=3 || r.Time>60000 ||
                     fault=="cancel start" || (fault=="cancel seed" && r.Prepared>0)
@@ -548,9 +648,9 @@ internal static partial class ProbeTests
         Assert(trace.SequenceEqual(new[]{"direct "+initial,"commit ","next "+initial,"apply "+mixed,
             "apply "+fixedAll,"next "+fixedAll,"end "}),"integrated atomic changes and same-value next");
         Assert(frames.Count==4 && frames[1].Commands.SequenceEqual(new[]{49,49,49,49}) &&
-            frames[2].Commands.SequenceEqual(new[]{100,61,78,56}) && frames[2].Protecting &&
-            frames[3].Commands.SequenceEqual(new[]{95,65,73,65}) && !frames[3].Protecting,
-            "integrated changes use fresh inputs, retain CPU protection and falling limits");
+            frames[2].Commands.SequenceEqual(new[]{44,61,78,56}) &&
+            frames[3].Commands.SequenceEqual(new[]{65,65,73,65}),
+            "integrated changes use fresh inputs and retain fixed falling limits");
         Assert(rig.Released.SequenceEqual(new[]{3,2,1,0}) && rig.Ends==1 && code==0 &&
             result.StartsWith("result ok ") &&
             System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(result.Split(' ')[2])).Contains("已恢复"),
@@ -571,7 +671,8 @@ internal static partial class ProbeTests
 
         foreach(string bad in new[]{"","- 20:40 20:40 20:40",mixed+" 20:40",mixed+"|set "+mixed,
             "20:40 20:40 20:40","20:40 20:40 20:40 30:29","20:40 20:40 20:40 20:101",
-            "20:40 20:40 20:40 20:050","20:40 20:40 20:40 gpu@30/20:40,70:39"})
+            "20:40 20:40 20:40 20:050","20:40 20:40 20:40 gpu@30/20:40,70:39",
+            "20:40 20:40 20:40 gpu@30~5:2:5:0:4:2/20:40,70:50"})
         {
             var r=new ManualRig(15);
             using(var engine=new ManualEngine((m,p)=>r,request=>r.Reply(request)+
@@ -638,6 +739,7 @@ internal static partial class ProbeTests
     {
         DelayedTelemetry();
         ManualMappingAndEditor();
+        ResponseTests();
         AutoTests();
         DirectTests();
         IntegratedTests();
@@ -688,13 +790,13 @@ internal static partial class ProbeTests
                     }
                     if(frames==19)
                     {
-                        hot=frame.Protecting && r.Slots.All(i=>frame.Commands[i]==100);
+                        hot=r.Slots.All(i=>frame.Commands[i]==(i==applyTo?84:31+i));
                         r.SystemTemp=41;
                     }
                 };
                 var result=e.Run(r.Targets(),()=>frames>=20 || r.Time>90000,delegate{});
                 Assert(result.Ok && minimum && changed && hot && r.Applies==1 && frames==20,
-                    "independent preset, lower limit and protection "+mask+" "+result.Summary);
+                    "independent preset and lower limit survive hot board "+mask+" "+result.Summary);
                 Assert(r.Slots.All(i=>r.At(i).Stops==2 && !r.At(i).Active) && r.Disposes==1 && r.Ends==1 &&
                     r.Released.SequenceEqual(r.Slots.Reverse()),"restore entire selection "+mask);
             }

@@ -4,12 +4,42 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 
+// Optional six-field suffix on automatic curves. Keep old tokens unchanged
+// when echoing them to the parent, but evaluate them with the instant profile.
+internal sealed class ManualResponse
+{
+    internal readonly int Window, Rise, Fall, Up, Down, Band;
+    internal static readonly ManualResponse Instant = new ManualResponse(1,0,3,100,5,0);
+    private ManualResponse(int window,int rise,int fall,int up,int down,int band)
+    {
+        if (window<1 || window>7 || window%2==0 || rise<0 || rise>5 || fall<1 || fall>10 ||
+            up<1 || up>100 || down<1 || down>100 || band<0 || band>5)
+            throw new InvalidDataException("响应参数超出范围。");
+        Window=window; Rise=rise; Fall=fall; Up=up; Down=down; Band=band;
+    }
+    internal static ManualResponse Decode(string text)
+    {
+        var fields=text.Split(':');
+        var values=new int[6];
+        if (fields.Length!=values.Length) throw new InvalidDataException("响应参数数量不正确。");
+        for (int i=0;i<values.Length;i++)
+            if (!Int32.TryParse(fields[i], NumberStyles.None, CultureInfo.InvariantCulture, out values[i]))
+                throw new InvalidDataException("响应参数格式不正确。");
+        return new ManualResponse(values[0],values[1],values[2],values[3],values[4],values[5]);
+    }
+    internal string Encode()
+    {
+        return String.Format(CultureInfo.InvariantCulture,"{0}:{1}:{2}:{3}:{4}:{5}",Window,Rise,Fall,Up,Down,Band);
+    }
+}
+
 // An immutable copy. Editing, selecting a node, or saving a draft must not
 // change the source or the points being used on the worker thread.
 internal sealed class ManualTarget
 {
     internal readonly int Floor, Duty;
     internal readonly string Source, Token;
+    internal readonly ManualResponse Response;
     private readonly ManualCurve.Node[] nodes;
     internal bool Automatic { get { return Source != null; } }
     internal bool NeedsGpu { get { return Source == "gpu" || Source == "max"; } }
@@ -28,6 +58,7 @@ internal sealed class ManualTarget
     {
         if (!curve.Automatic) return;
         Source = curve.Source;
+        Response = curve.Response ?? ManualResponse.Instant;
         Token = curve.Encode();
         nodes = new ManualCurve.Node[curve.Count];
         for (int i=0; i<nodes.Length; i++)
@@ -43,8 +74,11 @@ internal sealed class ManualTarget
     }
     internal int Demand(int cpu,int gpu)
     {
+        return DemandAt(Input(cpu,gpu));
+    }
+    internal int DemandAt(int x)
+    {
         if (!Automatic) return Duty;
-        int x=Input(cpu,gpu);
         if (x<0 || !Valid) return -1;
         int target=nodes[0].Duty;
         for (int i=1; i<nodes.Length && x>nodes[i-1].Temp*10; i++)
@@ -76,6 +110,7 @@ internal sealed class ManualCurve
     }
     private readonly List<Node> points = new List<Node>();
     internal bool Automatic;
+    internal ManualResponse Response { get; private set; }
     private string source = "cpu";
     internal string Source
     {
@@ -104,10 +139,12 @@ internal sealed class ManualCurve
         if (mode.Length!=2) throw new InvalidDataException("缺少温度来源。");
         line.Source=mode[0];
         string[] parts = mode[1].Split('/');
+        string[] settings = parts[0].Split('~');
         int low;
-        if (parts.Length != 2 || !Int32.TryParse(parts[0], out low) || low < 1 || low > 100)
+        if (parts.Length != 2 || settings.Length>2 || !Int32.TryParse(settings[0], out low) || low < 1 || low > 100)
             throw new InvalidDataException("曲线下限不合法。");
         line.Minimum = low;
+        if (settings.Length==2) line.Response=ManualResponse.Decode(settings[1]);
         foreach (string pair in parts[1].Split(','))
         {
             int t, duty;
@@ -124,7 +161,8 @@ internal sealed class ManualCurve
     }
     internal string Encode()
     {
-        return Source + "@" + Minimum.ToString(CultureInfo.InvariantCulture) + "/" +
+        return Source + "@" + Minimum.ToString(CultureInfo.InvariantCulture) +
+            (Response==null ? "" : "~"+Response.Encode()) + "/" +
             String.Join(",", points.Select(p => String.Format(CultureInfo.InvariantCulture, "{0}:{1}", p.Temp, p.Duty)));
     }
     internal void Select(int i)

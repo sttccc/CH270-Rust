@@ -1579,7 +1579,8 @@ impl Canvas {
                 );
             }
             _ => {
-                let label = if matches!(b.id, CURVE_SAVE | FAN_LOGIN | FAN_DIRECT) {
+                let label = if matches!(b.id, CURVE_SAVE | FAN_LOGIN | FAN_DIRECT | RESPONSE_CUSTOM)
+                {
                     app.fan_session_label(b.id)
                 } else if b.id == CLOCK_OR_POWER && app.settings.mode == Mode::Psu {
                     "功率  W"

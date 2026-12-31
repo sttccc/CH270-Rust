@@ -17,7 +17,6 @@ internal sealed class ManualFrame
     internal readonly string[] Plans = new string[4];
     internal int Cpu, SystemTemp, Gpu=-1;
     internal int Seconds;
-    internal bool Protecting;
 }
 
 internal abstract class ManualBank : IDisposable
@@ -48,12 +47,65 @@ internal abstract class ManualBank : IDisposable
     public abstract void Dispose();
 }
 
+// One independent history per header. Temperatures are tenths of a degree.
+// Only advance when a new control sample is requested, never on feedback
+// polls, inspection, or the initial readback after the direct write.
+internal sealed class ManualResponseState
+{
+    private readonly int[] samples=new int[7], sorted=new int[7];
+    private int cursor, reference, rising, falling;
+    private string token;
+
+    internal void Reset() { token=null; }
+
+    internal int Step(ManualTarget plan,int cpu,int gpu,int last,out int input,out int demand)
+    {
+        bool reset=last==0 || token!=plan.Token;
+        token=plan.Token;
+        input=plan.Input(cpu,gpu);
+        demand=plan.DemandAt(input);
+        if (demand<0) return -1;
+        if (!plan.Automatic) return Math.Max(demand,last-5);
+
+        var config=plan.Response;
+        int raw=demand;
+        if (reset)
+        {
+            for (int j=0;j<config.Window;j++) samples[j]=input;
+            cursor=rising=falling=0;
+            reference=input;
+        }
+        else
+        {
+            samples[cursor]=input;
+            cursor=(cursor+1)%config.Window;
+            Array.Copy(samples,sorted,config.Window);
+            Array.Sort(sorted,0,config.Window);
+            int median=sorted[config.Window/2];
+            if (Math.Abs(median-reference)>config.Band*10) reference=median;
+        }
+        input=reference;
+        demand=plan.DemandAt(reference);
+        if (last==0) return demand;
+
+        // Count raw samples concurrently with the median window. A spike
+        // that has ended must never produce a delayed speed increase.
+        rising=raw>last ? Math.Min(config.Rise+1,rising+1) : 0;
+        falling=raw<last ? Math.Min(config.Fall,falling+1) : 0;
+        int output=last;
+        if (demand>last && rising>config.Rise)
+            output=Math.Min(Math.Min(raw,demand),last+config.Up);
+        else if (demand<last && falling>=config.Fall)
+            output=Math.Max(Math.Max(raw,demand),last-config.Down);
+        return Math.Max(plan.Floor,output);
+    }
+}
+
 internal sealed class ManualEngine : IDisposable
 {
     private readonly Func<int,bool,ManualBank> open;
     private readonly bool demo, integrated;
-    private readonly int[] falling=new int[4];
-    private readonly string[] tokens=new string[4];
+    private readonly ManualResponseState[] responses=Enumerable.Range(0,4).Select(i=>new ManualResponseState()).ToArray();
     private ManualTarget[] approved;
     private readonly Func<string, string> exchange;
     private readonly ManualTarget[] targets = new ManualTarget[4];
@@ -86,8 +138,7 @@ internal sealed class ManualEngine : IDisposable
         expires = 0;
         approved=null;
         Array.Clear(targets, 0, targets.Length);
-        Array.Clear(falling,0,4);
-        Array.Clear(tokens,0,4);
+        foreach (var response in responses) response.Reset();
         if (old != null) old.Dispose();
     }
     public void Dispose() { Reset(); }
@@ -377,29 +428,24 @@ internal sealed class ManualEngine : IDisposable
                 if(field!="-") throw Error(i,"未选中接口收到了指令。");
                 continue;
             }
-            int demand=t.Demand(cpu,gpu);
-            bool hot=cpu>=(i==0 ? 750 : 800) || system>=600 || (t.NeedsGpu && gpu>=800);
-            int desired=hot ? 100 : demand;
-            int expected=begin ? 100 : desired;
-            if(!preview)
+            int input, demand, expected;
+            if (preview)
             {
-                if(begin || tokens[i]!=t.Token) falling[i]=0;
-                tokens[i]=t.Token;
-                if(!begin && desired<last[i])
-                {
-                    falling[i]=Math.Min(3,falling[i]+1);
-                    expected=t.Automatic && falling[i]<3 ? last[i] : Math.Max(desired,last[i]-5);
-                }
-                else falling[i]=0;
+                input=t.Input(cpu,gpu);
+                expected=demand=t.DemandAt(input);
+            }
+            else
+            {
+                expected=responses[i].Step(t,cpu,gpu,last[i],out input,out demand);
+                if (begin) expected=100; // Legacy pulse test only. Direct starts on the curve.
             }
             if(!t.Valid || demand<t.Floor || expected<t.Floor || expected>100 ||
                 field!=String.Format(CultureInfo.InvariantCulture,"{0}:{1}",demand,expected))
                 throw Error(i,"计算结果与已确认的方案不符。");
             output[i]=expected;
             frame.Demands[i]=demand;
-            frame.Inputs[i]=t.Input(cpu,gpu);
+            frame.Inputs[i]=input;
             frame.Plans[i]=t.Token;
-            frame.Protecting|=hot;
         }
         // One worker owns integrated targets. Publish only after validating
         // this tick's outputs. The following tick will use a fresh sample.
@@ -594,7 +640,6 @@ internal sealed class ManualEngine : IDisposable
                     frame.Cpu=baseline.Cpu;
                     frame.SystemTemp=baseline.SystemTemp;
                     frame.Gpu=baseline.Gpu;
-                    frame.Protecting=baseline.Protecting;
                     Array.Copy(baseline.Demands,frame.Demands,4);
                     Array.Copy(baseline.Inputs,frame.Inputs,4);
                     Array.Copy(baseline.Plans,frame.Plans,4);

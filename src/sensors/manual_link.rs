@@ -1,9 +1,9 @@
 //! The four positions are fixed on both sides of this private pipe:
 //! CPU_FAN, SYS_FAN1, SYS_FAN2, SYS_FAN4. Neither the pump nor the vacant
 //! connector has a slot. The parent cannot select or open a physical output.
-use super::fan_regulator::Source;
 #[cfg(test)]
 use super::fan_regulator::{Controller, parse_curve};
+use super::{FanResponse, fan_regulator::Source};
 use crate::{curves::Point, model::Settings};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -17,12 +17,19 @@ fn default_sources() -> [Source; 4] {
     [Source::Cpu, Source::Max, Source::Max, Source::Max]
 }
 
-/// Coordinates, sensors and user-set lower limits only, never consent or active targets.
+fn default_responses() -> [FanResponse; 4] {
+    let [_, _, balanced, quiet] = FanResponse::PRESETS;
+    [balanced, quiet, quiet, quiet]
+}
+
+/// Curve settings only, never consent, sample history or active targets.
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Profiles {
     pub source: [Source; 4],
     pub minimum: [u8; 4],
+    #[serde(default = "default_responses")]
+    pub response: [FanResponse; 4],
     cpu_fan: Vec<Point>,
     sys_fan1: Vec<Point>,
     sys_fan2: Vec<Point>,
@@ -42,6 +49,7 @@ impl Default for Profiles {
         Self {
             source: default_sources(),
             minimum: [60, 40, 40, 40],
+            response: default_responses(),
             cpu_fan: line([60, 65, 75, 90, 100]),
             sys_fan1: case(),
             sys_fan2: case(),
@@ -83,14 +91,15 @@ impl Profiles {
     }
 
     fn valid(&self) -> bool {
-        self.lines().iter().zip(self.minimum).all(|(line, min)| {
-            (1..=100).contains(&min)
-                && (2..=12).contains(&line.len())
-                && line
-                    .iter()
-                    .all(|p| (20..=100).contains(&p.temp) && (1..=100).contains(&p.duty))
-                && line.windows(2).all(|w| w[0].temp < w[1].temp)
-        })
+        self.response.into_iter().all(FanResponse::valid)
+            && self.lines().iter().zip(self.minimum).all(|(line, min)| {
+                (1..=100).contains(&min)
+                    && (2..=12).contains(&line.len())
+                    && line
+                        .iter()
+                        .all(|p| (20..=100).contains(&p.temp) && (1..=100).contains(&p.duty))
+                    && line.windows(2).all(|w| w[0].temp < w[1].temp)
+            })
     }
 
     pub(super) fn approved(bytes: &[u8]) -> io::Result<Self> {
@@ -107,7 +116,7 @@ impl Profiles {
                 .any(|line| line.windows(2).any(|w| w[0].duty > w[1].duty))
         {
             return Err(io::Error::other(
-                "请先保存四路有效的自动曲线。升温时节点占空比不能下降。",
+                "请核对四路响应参数和自动曲线。升温时节点占空比不能下降。",
             ));
         }
         Ok(())
@@ -118,13 +127,14 @@ impl Profiles {
             .iter()
             .zip(self.minimum)
             .zip(self.source)
-            .map(|((points, min), source)| {
+            .zip(self.response)
+            .map(|(((points, min), source), response)| {
                 let nodes = points
                     .iter()
                     .map(|p| format!("{}:{}", p.temp, p.duty))
                     .collect::<Vec<_>>()
                     .join(",");
-                format!("{}@{min}/{nodes}", source.token())
+                format!("{}@{min}~{}/{nodes}", source.token(), response.token())
             })
             .collect::<Vec<_>>()
             .join(" ")
@@ -135,10 +145,12 @@ impl Profiles {
         let mut fields = s.split(' ');
         let mut minimum = [0; 4];
         let mut source = default_sources();
+        let mut response = default_responses();
         let mut line = |i: usize| {
-            let (src, min, points) = parse_curve(fields.next()?)?;
+            let (src, min, state, points) = parse_curve(fields.next()?)?;
             source[i] = src;
             minimum[i] = min;
+            response[i] = state?;
             Some(points)
         };
         let profiles = Self {
@@ -148,6 +160,7 @@ impl Profiles {
             sys_fan4: line(3)?,
             minimum,
             source,
+            response,
         };
         (fields.next().is_none() && profiles.valid() && profiles.encode() == s).then_some(profiles)
     }
@@ -196,7 +209,7 @@ impl Profiles {
             serde_json::from_slice(&bytes)?
         };
         if !value.valid() {
-            return Err(io::Error::other("风扇曲线节点无效"));
+            return Err(io::Error::other("风扇曲线节点或响应参数无效"));
         }
         Ok(value)
     }
@@ -229,6 +242,79 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_absent_legacy_settings_inherit_balanced_cpu_and_quiet_case() {
+        let mut profiles = Profiles::default();
+        profiles.minimum[2] = 19;
+        profiles.source[1] = Source::Gpu;
+        let mut data = serde_json::to_value(&profiles).unwrap();
+        data.as_object_mut().unwrap().remove("response");
+        let read = |v: &serde_json::Value| Profiles::approved(&serde_json::to_vec(v).unwrap());
+        let loaded = read(&data).unwrap();
+        assert_eq!(loaded, profiles);
+        let [_, _, balanced, quiet] = FanResponse::PRESETS;
+        assert_eq!(loaded.response, [balanced, quiet, quiet, quiet]);
+        for invalid in [
+            serde_json::Value::Null,
+            serde_json::to_value([balanced; 3]).unwrap(),
+        ] {
+            data["response"] = invalid;
+            assert!(read(&data).is_err());
+        }
+        profiles.response[1] = FanResponse {
+            window: 3,
+            rise: 5,
+            fall: 10,
+            up: 100,
+            down: 100,
+            band: 5,
+        };
+        let mut saved = serde_json::to_value(&profiles).unwrap();
+        assert_eq!(read(&saved).unwrap(), profiles);
+        assert_eq!(Profiles::parse(&profiles.encode()), Some(profiles));
+        saved["response"][1]["unexpected"] = serde_json::json!(1);
+        assert!(read(&saved).is_err());
+        saved["response"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("unexpected");
+        saved["response"][1].as_object_mut().unwrap().remove("rise");
+        assert!(read(&saved).is_err());
+    }
+
+    #[test]
+    fn response_limits_are_checked_in_both_files_and_protocol() {
+        let mut data = serde_json::to_value(Profiles::default()).unwrap();
+        let baseline = data["response"][0].clone();
+        for (field, value, token) in [
+            ("window", 2, "2:2:5:8:4:2"),
+            ("window", 9, "9:2:5:8:4:2"),
+            ("rise", 6, "5:6:5:8:4:2"),
+            ("fall", 0, "5:2:0:8:4:2"),
+            ("fall", 11, "5:2:11:8:4:2"),
+            ("up", 0, "5:2:5:0:4:2"),
+            ("up", 101, "5:2:5:101:4:2"),
+            ("down", 0, "5:2:5:8:0:2"),
+            ("down", 101, "5:2:5:8:101:2"),
+            ("band", 6, "5:2:5:8:4:6"),
+        ] {
+            data["response"][0] = baseline.clone();
+            data["response"][0][field] = serde_json::json!(value);
+            assert!(Profiles::approved(&serde_json::to_vec(&data).unwrap()).is_err());
+            assert!(parse_curve(&format!("cpu@20~{token}/20:1,90:80")).is_none());
+        }
+        for token in [
+            "",
+            "3:1",
+            "3:1:3:15:5:1:",
+            "3:1:3:15:05:1",
+            "+3:1:3:15:5:1",
+            "3:1:3:15:5:1~",
+        ] {
+            assert!(parse_curve(&format!("cpu@20~{token}/20:1,90:80")).is_none());
+        }
+    }
+
+    #[test]
     fn coordinates_round_trip_without_control_state() {
         let mut p = Profiles::default();
         p.sys_fan4[2].duty = 81;
@@ -241,9 +327,9 @@ mod tests {
             s.replacen("gpu@", "avg@", 1),
             s.replacen("25:60", "25:0", 1),
             s.replacen("25:40", "25:101", 1),
-            s.replacen("33/", "0/", 1),
-            s.replacen("33/", "101/", 1),
-            s.replacen("gpu@", "avg@", 1),
+            s.replacen("33~", "0~", 1),
+            s.replacen("33~", "101~", 1),
+            s.replacen("33~", "33~~", 1),
             s.replacen("25:60", "40:61", 1),
             format!("{s} 20:40"),
             format!("{s} "),
@@ -252,7 +338,7 @@ mod tests {
             assert_eq!(Profiles::parse(&bad), None);
         }
         let value = serde_json::to_value(Profiles::default()).unwrap();
-        assert_eq!(value.as_object().unwrap().len(), 6);
+        assert_eq!(value.as_object().unwrap().len(), 7);
         assert_eq!(
             value["source"],
             serde_json::json!(["cpu", "max", "max", "max"])
@@ -282,6 +368,7 @@ mod tests {
         assert_eq!(Profiles::read_profile(&path, false).unwrap(), p);
         let mut old = serde_json::to_value(&p).unwrap();
         old.as_object_mut().unwrap().remove("source");
+        old.as_object_mut().unwrap().remove("response");
         let legacy = serde_json::to_vec_pretty(&old).unwrap();
         fs::write(&path, &legacy).unwrap();
         let v5 = dir.join("fan-control.json");
@@ -377,19 +464,19 @@ mod tests {
         );
         assert_eq!(
             f.reply("next 750 420 -1 60:75 40:88 - 67:70").unwrap(),
-            "outputs -1 75:100 88:88 - 70:70"
+            "outputs -1 75:75 88:88 - 70:70"
         );
         assert_eq!(
             f.reply("next 800 420 -1 60:75 40:88 - 67:70").unwrap(),
-            "outputs -1 75:100 88:100 - 70:100"
+            "outputs -1 75:75 88:88 - 70:70"
         );
         assert_eq!(
             f.reply("next 520 420 -1 60:75 40:88 - 67:70").unwrap(),
-            "outputs -1 75:95 88:95 - 70:95"
+            "outputs -1 75:75 88:88 - 70:70"
         );
         assert_eq!(
             f.reply("next 520 600 -1 60:75 40:88 - 67:70").unwrap(),
-            "outputs -1 75:100 88:100 - 70:100"
+            "outputs -1 75:75 88:88 - 70:70"
         );
         assert_eq!(f.reply("end").unwrap(), "idle");
         assert!(f.reply("next 520 420 -1 60:75 40:88 - 67:70").is_none());

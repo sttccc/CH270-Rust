@@ -1,4 +1,4 @@
-CH270 DIGITAL v0.6.2 • Bundled components and source code
+CH270 DIGITAL v0.6.3 • Bundled components and source code
 
 The standalone ch270.exe includes the collector, dependencies and notices.
 Run ch270.exe --licenses in a writable directory to export these notices

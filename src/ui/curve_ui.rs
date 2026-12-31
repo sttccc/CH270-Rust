@@ -3,7 +3,7 @@ use super::*;
 pub(super) use ch270::sensors::{FanInput, FanLogin};
 use ch270::{
     curves::{History, Point as Node},
-    sensors::{FanFrame, FanMonitor, FanProfiles},
+    sensors::{FanFrame, FanMonitor, FanProfiles, FanResponse},
 };
 use std::{
     thread::{self, JoinHandle},
@@ -28,6 +28,11 @@ pub(super) const FAN_HISTORY: usize = 227;
 pub(super) const CURVE_BACK: usize = 228;
 pub(super) const CURVE_PREV: usize = 229;
 pub(super) const CURVE_NEXT: usize = 230;
+pub(super) const RESPONSE_FIRST: usize = 231;
+pub(super) const RESPONSE_LAST: usize = 234;
+pub(super) const RESPONSE_CUSTOM: usize = 235;
+pub(super) const RESPONSE_MINUS: usize = 242;
+pub(super) const RESPONSE_END: usize = 253;
 pub(super) const FAN_LOGIN: usize = 240;
 pub(super) const FAN_DIRECT: usize = 241;
 pub(super) const HEADERS: [(&str, &str); 4] = [
@@ -39,7 +44,7 @@ pub(super) const HEADERS: [(&str, &str); 4] = [
 pub(super) const X0: i32 = 539;
 pub(super) const X1: i32 = 894;
 pub(super) const Y0: i32 = 365;
-pub(super) const Y1: i32 = 492;
+pub(super) const Y1: i32 = 470;
 const SOURCES: [FanInput; 3] = [FanInput::Cpu, FanInput::Gpu, FanInput::Max];
 
 struct Session {
@@ -60,6 +65,7 @@ pub(super) struct Editor {
     saved: Plan,
     pub lane: usize,
     pub index: usize,
+    pub response_open: bool,
     drag: Option<(i32, i32)>,
     pub history: History,
     pub page: usize,
@@ -109,6 +115,7 @@ impl Editor {
             saved,
             lane: 0,
             index: 0,
+            response_open: false,
             drag: None,
             history: History::default(),
             page: 0,
@@ -154,10 +161,39 @@ impl Editor {
         self.draft.curves.source[self.lane]
     }
     pub fn select(&mut self, lane: usize) {
+        self.response_open = false;
         self.lane = lane;
         self.index = 0;
         self.drag = None;
         self.message = "";
+    }
+    pub fn response(&self) -> FanResponse {
+        self.draft.curves.response[self.lane]
+    }
+    pub fn visible(&self, id: usize) -> bool {
+        match id {
+            RESPONSE_MINUS..=RESPONSE_END => self.response_open,
+            MIN_MINUS..=CURVE_DELETE => !self.response_open,
+            _ => true,
+        }
+    }
+    fn adjusted(&self, id: usize) -> FanResponse {
+        let mut r = self.response();
+        let step = if id.is_multiple_of(2) { -1 } else { 1 };
+        let value = match (id - RESPONSE_MINUS) / 2 {
+            0 => &mut r.window,
+            1 => &mut r.band,
+            2 => &mut r.rise,
+            3 => &mut r.fall,
+            4 => &mut r.up,
+            _ => &mut r.down,
+        };
+        *value = value.saturating_add_signed(if id <= RESPONSE_MINUS + 1 {
+            2 * step
+        } else {
+            step
+        });
+        if r.valid() { r } else { self.response() }
     }
     pub fn status(&self) -> &'static str {
         if self.stopping() {
@@ -191,6 +227,8 @@ impl Editor {
             "调速需要管理员权限。点下方按钮重新启动。"
         } else if self.fixed().is_some() {
             "上下拖动水平线设置固定输出，仅在本次调速生效。"
+        } else if self.response_open {
+            "每轮约 1 秒。收起后可继续编辑曲线，保存后生效。"
         } else if self.dirty() {
             "有改动尚未应用。保存后按新曲线调速。"
         } else if self.login == FanLogin::Unavailable && !self.open() {
@@ -200,6 +238,9 @@ impl Editor {
         }
     }
     pub fn enabled(&self, id: usize, a: &App) -> bool {
+        if !self.visible(id) {
+            return false;
+        }
         let ready = !self.invalid
             && !self.applying
             && !self.stopping()
@@ -214,6 +255,10 @@ impl Editor {
             }
             CURVE_SAVE => ready && (self.dirty() || self.login == FanLogin::Changed),
             CURVE_RESET => self.dirty(),
+            RESPONSE_FIRST..=RESPONSE_CUSTOM => self.fixed().is_none(),
+            RESPONSE_MINUS..=RESPONSE_END => {
+                self.fixed().is_none() && self.adjusted(id) != self.response()
+            }
             CURVE_FIXED => self.all_active() && ready,
             CURVE_DELETE => self.fixed().is_none() && self.line().len() > 2,
             MIN_MINUS => self.minimum() > 1,
@@ -233,6 +278,15 @@ impl Editor {
             }
             CURVE_FIXED => self.fixed().is_some(),
             CURVE_SAVE => self.dirty(),
+            RESPONSE_FIRST..=RESPONSE_LAST => {
+                !self.response_open
+                    && self.fixed().is_none()
+                    && self.response() == FanResponse::PRESETS[id - RESPONSE_FIRST]
+            }
+            RESPONSE_CUSTOM => {
+                self.fixed().is_none()
+                    && (self.response_open || !FanResponse::PRESETS.contains(&self.response()))
+            }
             FAN_LOGIN => self.login == FanLogin::On,
             FAN_DIRECT => !self.open(),
             _ => false,
@@ -255,7 +309,16 @@ impl Editor {
                 self.draft.curves.source[i] = SOURCES[id - CURVE_CPU];
                 self.draft.fixed[i] = None;
             }
+            RESPONSE_FIRST..=RESPONSE_LAST if self.fixed().is_none() => {
+                self.draft.curves.response[i] = FanResponse::PRESETS[id - RESPONSE_FIRST];
+                self.response_open = false;
+            }
+            RESPONSE_CUSTOM if self.fixed().is_none() => self.response_open = !self.response_open,
+            RESPONSE_MINUS..=RESPONSE_END if self.response_open => {
+                self.draft.curves.response[i] = self.adjusted(id);
+            }
             CURVE_FIXED => {
+                self.response_open = false;
                 let demand = self
                     .live
                     .and_then(|f| f.lanes[i])
@@ -370,6 +433,8 @@ impl App {
             FAN_DIRECT if c.open() => "停止并恢复",
             FAN_DIRECT if !self.admin && !c.sandbox => "切换到管理员",
             FAN_DIRECT => "开始调速",
+            RESPONSE_CUSTOM if c.response_open => "收起",
+            RESPONSE_CUSTOM => "自定义",
             CURVE_SAVE if c.open() => "保存并应用",
             CURVE_SAVE => "保存曲线",
             _ => "",
@@ -415,7 +480,7 @@ pub(super) fn refresh_live(hwnd: HWND) {
     }
 }
 pub(super) fn down(hwnd: HWND, x: i32, y: i32, msg: u32) -> bool {
-    if !in_plot(x, y) {
+    if !in_plot(x, y) || with_app(|a| a.curve.response_open) {
         return false;
     }
     change_app(|a| a.curve.press(x, y, msg == WM_RBUTTONDOWN));
@@ -445,7 +510,7 @@ pub(super) fn drag(hwnd: HWND, x: i32, y: i32, finish: bool) {
     }
 }
 pub(super) fn key(hwnd: HWND, vk: u16) -> bool {
-    if unsafe { GetFocus() } != hwnd || with_app(|a| a.curve.dragging()) {
+    if unsafe { GetFocus() } != hwnd || with_app(|a| a.curve.dragging() || a.curve.response_open) {
         return false;
     }
     match vk {
@@ -503,6 +568,36 @@ mod tests {
         assert_eq!(c.source(), FanInput::Gpu);
         c.action(CURVE_RESET);
         assert!(!c.dirty());
+    }
+    #[test]
+    fn response_editor_preserves_other_lanes_and_undo() {
+        let mut c = Editor::new(true);
+        assert!(c.selected(RESPONSE_FIRST + 2));
+        c.select(2);
+        assert!(c.selected(RESPONSE_LAST));
+        c.action(RESPONSE_FIRST);
+        c.action(RESPONSE_CUSTOM);
+        assert!(!c.visible(MIN_PLUS) && c.visible(RESPONSE_MINUS));
+        for id in RESPONSE_MINUS..=RESPONSE_END {
+            for _ in 0..105 {
+                c.action(id);
+            }
+            assert!(c.response().valid());
+            assert_eq!(c.adjusted(id), c.response());
+        }
+        c.action(RESPONSE_CUSTOM);
+        assert!(c.selected(RESPONSE_CUSTOM) && !c.response_open);
+        let mut expected = c.saved.clone();
+        expected.curves.response[2] = c.response();
+        assert!(expected == c.draft && c.dirty());
+        c.action(RESPONSE_CUSTOM);
+        c.action(CURVE_FIXED);
+        assert!(!c.response_open && !c.selected(RESPONSE_CUSTOM));
+        c.action(RESPONSE_FIRST);
+        c.action(RESPONSE_CUSTOM);
+        assert!(!c.response_open && expected.curves == c.draft.curves);
+        c.action(CURVE_RESET);
+        assert!(c.selected(RESPONSE_LAST) && !c.dirty());
     }
     #[test]
     fn graph_roundtrips_every_editable_value() {

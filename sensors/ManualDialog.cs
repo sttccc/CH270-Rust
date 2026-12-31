@@ -333,7 +333,7 @@ internal sealed class ManualDialog : Form
             ForeColor=Color.White,Font=Face(12),Bounds=Box(239,4,617,88),AccessibleName="多路调速状态和恢复结果",
             DetectUrls=false,TabStop=false,ScrollBars=RichTextBoxScrollBars.Vertical};
         bottom.Controls.Add(details);
-        details.Text=profiles.Writable?"自动曲线按温度持续调速，固定输出取选中节点。两种模式都保留温度保护。\r\n不勾选时只读取转速。拖动或保存曲线不会开始接管。"
+        details.Text=profiles.Writable?"自动曲线按温度持续调速，固定输出取选中节点。请核对高温段输出。\r\n不勾选时只读取转速。拖动或保存曲线不会开始接管。"
             :"原曲线文件异常，仅允许查看反馈。请检查配置文件。";
         check=Btn(this,"只读检查",22,617,117,41,Color.White,Teal);
         test=Btn(this,"全速试转",147,617,183,41,Teal,Color.White);
@@ -422,7 +422,7 @@ internal sealed class ManualDialog : Form
             annotation.Text=(live?"":"检查时  ")+chip+"  "+Degrees(input)+"   ·   橙点为"+(changed?"草稿":"曲线")+"目标   ·   横向虚线为本路下限";
         }
         else annotation.Text=value.Automatic?"拖动调整节点，点击空白处加点。横向虚线为本路下限。":
-            "选择节点设置固定输出，温度只用于保护。横向虚线为本路下限。";
+            "选择节点设置固定输出，请注意温度变化。横向虚线为本路下限。";
     }
     private void ChangeValue(NumericUpDown input)
     {
@@ -525,7 +525,7 @@ internal sealed class ManualDialog : Form
             pending.ForeColor=Orange;
             pending.Text="节点低于下限，最低输出 "+wanted.Floor+"%";
         }
-        else if(active)pending.Text=wanted.Automatic?"按温度调速中，停止后可保存":"已应用固定输出，温度仅作保护";
+        else if(active)pending.Text=wanted.Automatic?"按温度调速中，停止后可保存":"已应用固定输出，不跟随温度";
         else if(!profiles.Writable)pending.Text="原配置异常，仅可查看反馈";
         else if(!valid)pending.Text="请检查已勾选的曲线";
         else pending.Text=profiles.Changed?(demo?"仅本次模拟有效":"温度来源、曲线或下限未保存"):
@@ -585,8 +585,8 @@ internal sealed class ManualDialog : Form
         if(!running)return;
         UpdateRows();
         Buttons();
-        stage.Text=frame.Protecting?"高温保护":applied.Any(t=>t!=null && t.Automatic)?"自动调速中":"固定输出中";
-        stage.ForeColor=frame.Protecting?Color.FromArgb(255,197,122):Mint;
+        stage.Text=applied.Any(t=>t!=null && t.Automatic)?"自动调速中":"固定输出中";
+        stage.ForeColor=Mint;
         countdown.Text=frame.Seconds+" 秒   ·   "+frame.Commands.Count(v=>v>0)+" 路";
         string text=String.Join("\r\n",Enumerable.Range(0,4).Where(i=>frame.Commands[i]!=0).Select(i=>{
             var r=frame.Readings[i].Value;

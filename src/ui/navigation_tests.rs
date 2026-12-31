@@ -57,7 +57,8 @@ fn four_controls_and_graph_share_one_page() {
     for panel in PANELS {
         assert_eq!(tabs.navigate(panel, CURVES_TAB), Some(Panel::FanControl));
         for b in BUTTONS {
-            if matches!(b.id, FAN_FIRST..=FAN_HISTORY | FAN_DIRECT | FAN_LOGIN) {
+            if matches!(b.id, FAN_FIRST..=FAN_HISTORY | RESPONSE_FIRST..=RESPONSE_CUSTOM | FAN_LOGIN..=RESPONSE_END)
+            {
                 assert_eq!(b.visible(panel), panel == Panel::FanControl);
                 if b.id != FAN_HISTORY {
                     assert_eq!(tabs.navigate(panel, b.id), None);

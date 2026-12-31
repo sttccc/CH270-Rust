@@ -3,6 +3,7 @@
 mod curve_link;
 mod fan_login;
 mod fan_regulator;
+mod fan_response;
 mod fan_session;
 mod hwinfo;
 mod integrated;
@@ -14,6 +15,7 @@ mod routing;
 pub use crate::runtime::verify_bundle;
 pub use fan_login::FanLogin;
 pub use fan_regulator::{FanDemand, FanFrame, Source as FanInput};
+pub use fan_response::FanResponse;
 pub use fan_session::FanMonitor;
 pub use manual_link::Profiles as FanProfiles;
 pub use pawnio::installed as pawnio_installed;

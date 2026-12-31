@@ -463,6 +463,7 @@ mod tests {
         let mut p = FanProfiles::default();
         let before = p.encode();
         p.source[2] = FanInput::Gpu;
+        p.response[0].rise = 4;
         p.line_mut(3)[1].duty = 46;
         p.minimum[1] = 20;
         let fixed = [None, Some(48), None, None];
@@ -495,6 +496,7 @@ mod tests {
                         let frame = m.frame().unwrap();
                         let fixed_lane = frame.lanes[1].unwrap();
                         assert_eq!(fixed_lane.source, None);
+                        assert_eq!(fixed_lane.filtered, None);
                         assert_eq!(fixed_lane.target, 48);
                         assert_eq!(frame.lanes[2].unwrap().source, Some(FanInput::Gpu));
                     }
@@ -652,6 +654,10 @@ mod tests {
             p.line_mut(i)[1].duty = 1;
             assert!(encode(&p, [Some(100); 4]).is_err());
             p.line_mut(i)[1].duty = saved;
+            let saved = p.response[i];
+            p.response[i].up = 0;
+            assert!(encode(&p, [Some(100); 4]).is_err());
+            p.response[i] = saved;
             p.validate().unwrap();
         }
     }

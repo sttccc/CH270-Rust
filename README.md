@@ -30,10 +30,24 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方 Windows
 
 1. **选择温度。** 点一张卡片，选 CPU、GPU 或「两者取高」。CPU_FAN 默认跟随 CPU，机箱风扇默认用两个温度中较高的一个查询各自的曲线。使用 GPU 或「两者取高」需有 NVIDIA NVML 温度读数。
 2. **调整曲线。** 横轴是温度（°C），纵轴是占空比（%）。拖动节点，或选中后用方向键微调。点空白处加点，右键点节点删除。按风扇能稳定运转的范围设置最低占空比。
-3. **保存并运行。** 空闲时点「保存曲线」或点「开始调速」并按提示确认。运行中改好曲线后点「保存并应用」。运行中如需临时固定输出，选「固定」，上下拖动水平线设置占空比，再点「保存并应用」。高温保护仍有效。RPM 显示实际转速，点「趋势」查看近期温度。
+3. **保存并运行。** 空闲时点「保存曲线」或点「开始调速」并按提示确认。运行中改好曲线后点「保存并应用」。运行中如需临时固定输出，选「固定」，上下拖动水平线设置占空比，再点「保存并应用」。RPM 显示实际转速，点「趋势」查看近期温度。
 4. **停止并检查。** 主窗口点 × 会收进托盘并继续调速。要结束控制，在 `F7` 或托盘点「停止并恢复」，等程序核对接管前的模式和指令。若恢复未确认，请检查实际散热和主板控制状态，避免强制结束程序。
 
 锁屏、挂起或反馈异常时，程序会尝试恢复接管前的模式和指令。若接管前处于手动模式，恢复后仍是手动模式。强退、驱动阻塞或掉电时无法保证恢复。
+
+### 响应灵敏度（v0.6.3 本地版）
+
+在 `F7` 点风扇卡片，逐路选预设或「自定义」，运行中点「保存并应用」。旧曲线和下限保留，未设置响应时 CPU_FAN 用「均衡」，机箱风扇用「静音」。想减少短时升温带来的转速波动，可先试「静音」。实测温度仍显示当前读数，调速温度用于查曲线。
+
+| 预设 | 中值窗口（次） | 升速等待（轮） | 降速确认（轮） | 每轮最多升 / 降（百分点） | 温差（°C） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 即时 | 1 | 0 | 3 | 100 / 5 | 0 |
+| 灵敏 | 3 | 1 | 3 | 15 / 5 | 1 |
+| 均衡 | 5 | 2 | 5 | 8 / 4 | 2 |
+| 静音 | 7 | 3 | 8 | 5 / 3 | 3 |
+| 自定义 | 1、3、5、7 | 0–5 | 1–10 | 各 1–100 | 0–5 |
+
+每轮约 1 秒，平滑和等待同时进行。「即时」升速不等待，降速仍需确认。**本地版取消了软件高温强制满速。** 请检查曲线高温端和固定占空比，尤其是持续负载下的温度。固定输出不随温度变化。必要读数异常时仍会尝试恢复原控制。
 
 ### 登录后直接接管
 
@@ -292,9 +306,9 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 
 **为什么能自动启动却没有调速？** 数显自启动和[登录接管](#登录后直接接管)是两个开关。请等当前版本的 PawnIO 管理员登录任务启动后，从托盘打开主窗口。按 `F7`，核对接线、温度来源和四路曲线，保存后确认「登录接管」已开启。外部修改曲线文件后需要重新确认。
 
-**同版本升级提示「程序文件不匹配」怎么办？** 若曾用其他 v0.6.2 构建启用 PawnIO 登录启动，登录任务可能仍指向旧副本。仅在提示与受保护的主程序有关时按以下步骤核对。
+**同版本升级提示「程序文件不匹配」怎么办？** 若曾用相同版本号的其他构建启用 PawnIO 登录启动，登录任务可能仍指向旧副本。仅在提示与受保护的主程序有关时按以下步骤核对。
 
-1. 运行 `whoami /user` 查看当前用户 SID，在任务计划程序中检查 `CH270-Rust-<用户 SID>` 的操作路径。核对 `%ProgramFiles%\CH270 Rust\<用户 SID>\0.6.2\ch270.exe` 与解压目录中 `ch270.exe.sha256` 首列的 SHA-256。文件不存在或校验值一致时无需更名。
+1. 运行 `whoami /user` 查看当前用户 SID，在任务计划程序中检查 `CH270-Rust-<用户 SID>` 的操作路径。核对 `%ProgramFiles%\CH270 Rust\<用户 SID>\<版本号>\ch270.exe` 与解压目录中 `ch270.exe.sha256` 首列的 SHA-256。文件不存在或校验值一致时无需更名。
 2. 若已确认该文件为同版本旧构建，先停止调速并确认恢复，在原程序「设置 → 常规」取消登录启动，再从托盘退出。用管理员权限将该文件改为未占用的备份名称，如 `ch270-preview.bak`。保留采集目录和其他版本文件。
 3. 从核验过的解压目录运行 `ch270.exe`，重新启用登录启动，创建新的受保护副本。若报错指向采集模块或其他路径，请先核对具体报错文件。
 
@@ -389,6 +403,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 | v0.6.0 · 开发版 | 数显和四路调速合并，各路独立设置温度来源、曲线和下限，支持临时固定输出和恢复核对。 |
 | v0.6.1 · 开发版 | 按已确认的四路曲线登录接管，可从托盘停止并恢复。 |
 | [v0.6.2 · 正式版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.6.2) | 在主窗口按 `F7` 编辑四路曲线，查看转速和趋势，启停调速或管理登录接管。 |
+| v0.6.3 · 本地版 | 四路独立调整响应灵敏度，分开显示实测温度和调速温度，取消软件高温强制满速。 |
 
 后续验证计划见[开发路线](ROADMAP.md)。
 
@@ -404,7 +419,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 .\build.ps1 -Package
 ```
 
-当前源码的构建结果位于 `dist\preview\CH270-Rust-v0.6.2-Windows-x64\`。使用 `-Package` 时，`CH270-Rust-v0.6.2-Windows-x64.zip` 及其 `.sha256` 文件会生成在 `dist\packages\`。[GitHub Actions](https://github.com/sttccc/CH270-Rust/actions/workflows/windows.yml) 会对主分支、拉取请求和 `v*` 标签执行格式检查、Clippy、单元测试与打包。云端任务不写入硬件，正式的下载文件请从 Releases 获取。
+当前源码的构建结果位于 `dist\preview\CH270-Rust-v0.6.3-Windows-x64\`。使用 `-Package` 时，`CH270-Rust-v0.6.3-Windows-x64.zip` 及其 `.sha256` 文件会生成在 `dist\packages\`。[GitHub Actions](https://github.com/sttccc/CH270-Rust/actions/workflows/windows.yml) 会对主分支、拉取请求和 `v*` 标签执行格式检查、Clippy、单元测试与打包。云端任务不写入硬件，正式的下载文件请从 Releases 获取。
 
 - 主程序使用 Rust 2024、MSVC x64 工具链和 Windows SDK。sensors/Collector.cs 使用 .NET Framework 自带的 x64 C# 编译器构建。监测时，采集子进程通过标准输入输出与 Rust 交换读数。启用四路调速后，后台助手另行执行硬件核对、调速和恢复。用 `build.ps1` 构建会把采集模块、所需 DLL 和校验清单嵌入主程序。直接使用 `cargo build` 的开发版不含 PawnIO 采集组件，不能注册管理员登录任务。
 - 有完整依赖缓存时可加 `-Offline`。`sensors/packages.json` 列出了每个 NuGet 包的版本、文件及 SHA-256。第三方许可与源码说明随包附在 licenses 目录。
@@ -431,6 +446,8 @@ CH270 Rust is an unofficial controller for one DeepCool CH270 DIGITAL case displ
 3. Press `F2` to configure the display, `F3` for dynamic monitoring, `F5` for sensor assignments or `F6` for custom names. Closing the window keeps the app running in the tray.
 
 **Optional fan control (`F7`)** requires PawnIO, administrator privileges and the MS-7E92 motherboard with an NCT6687DR controller. Starting control affects **all four headers at once**. Connect the CPU cooler to CPU_FAN and independent case fans to SYS_FAN1, SYS_FAN2 and SYS_FAN4. SYS_FAN3 is disabled and PUMP_SYS is read-only. Stop other fan controllers first and verify a stable minimum duty for each fan. Low duty can stall a fan. GPU-based curves require NVIDIA NVML temperatures.
+
+**Local build v0.6.3** adds per-fan response settings in `F7`. Existing curves default to Balanced for CPU_FAN and Quiet for case fans. The app no longer forces full speed at high temperatures. Check the upper end of each curve and monitor temperatures under load, especially with fixed duty.
 
 Use **停止并恢复** in `F7` or the tray and confirm restoration before exiting or changing wiring. The app attempts to restore the previous mode and command on lock, suspend or lost feedback. Forced termination, driver stalls or power loss can prevent restoration. Automatic control at sign-in requires a separate opt-in in the installed app and uses saved curves. Fixed outputs apply to the current control session only.
 

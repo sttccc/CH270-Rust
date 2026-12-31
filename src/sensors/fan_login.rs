@@ -155,6 +155,9 @@ mod tests {
         assert_eq!(state(&marker, &profile), FanLogin::Off);
         assert!(verified(&marker, &profile).is_err());
         let mut different = plans.clone();
+        different.response[0].window = 7;
+        assert!(set(&marker, &profile, Some(&different)).is_err());
+        different.response = plans.response;
         different.source[3] = super::super::FanInput::Cpu;
         assert!(set(&marker, &profile, Some(&different)).is_err());
         assert!(!marker.exists());
@@ -162,6 +165,21 @@ mod tests {
         assert_eq!(state(&marker, &profile), FanLogin::On);
         assert_eq!(verified(&marker, &profile).unwrap(), Profiles::default());
         let mut data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        // Opening a pinned pre-response file must not rewrite its bytes. An
+        // explicit response edit, just like a point edit, invalidates the pin.
+        let mut legacy = data.clone();
+        legacy.as_object_mut().unwrap().remove("response");
+        let old_bytes = serde_json::to_vec(&legacy).unwrap();
+        fs::write(&profile, &old_bytes).unwrap();
+        set(&marker, &profile, Some(&plans)).unwrap();
+        assert_eq!(verified(&marker, &profile).unwrap(), plans);
+        assert_eq!(fs::read(&profile).unwrap(), old_bytes);
+        fs::write(&profile, &bytes).unwrap();
+        set(&marker, &profile, Some(&plans)).unwrap();
+        let mut changed = data.clone();
+        changed["response"][2]["band"] = serde_json::json!(1);
+        fs::write(&profile, serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert_eq!(state(&marker, &profile), FanLogin::Changed);
         data["minimum"][0] = serde_json::json!(90);
         fs::write(&profile, serde_json::to_vec(&data).unwrap()).unwrap();
         assert_eq!(state(&marker, &profile), FanLogin::Changed);

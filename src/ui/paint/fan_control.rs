@@ -27,11 +27,7 @@ impl Canvas {
             .map_or_else(|| "— RPM".into(), |n| format!("{n} RPM"));
         let duty = lane.map_or_else(|| "—".to_owned(), |v| format!("{}%", v.command));
         let source = if let Some(v) = lane {
-            if v.protecting {
-                "高温保护"
-            } else {
-                v.source.map_or("固定", source_label)
-            }
+            v.source.map_or("固定", source_label)
         } else {
             source_label(c.draft.curves.source[i])
         };
@@ -54,18 +50,7 @@ impl Canvas {
         self.text((12, 4, 101, 23), name, 14, true, ink, DT_LEFT);
         self.text((110, 4, 78, 23), source, 12, false, SOFT, DT_RIGHT);
         self.text((12, 25, 115, 25), &rpm, 15, true, INK, DT_LEFT);
-        self.text(
-            (127, 25, 61, 25),
-            &duty,
-            15,
-            true,
-            if lane.is_some_and(|v| v.protecting) {
-                0xb4511b
-            } else {
-                TEAL
-            },
-            DT_RIGHT,
-        );
+        self.text((127, 25, 61, 25), &duty, 15, true, TEAL, DT_RIGHT);
     }
     pub(super) fn fan_control(&self, a: &App) {
         let c = &a.curve;
@@ -105,40 +90,134 @@ impl Canvas {
             SOFT,
             DT_RIGHT,
         );
+        let lane = c.live.and_then(|v| v.lanes[c.lane]);
+        if c.response_open {
+            self.response_controls(c);
+        } else {
+            let cursor = lane
+                .and_then(|v| {
+                    let frame = c.live?;
+                    let raw = match v.source? {
+                        FanInput::Cpu => frame.cpu,
+                        FanInput::Gpu => frame.gpu?,
+                        FanInput::Max => frame.cpu.max(frame.gpu?),
+                    };
+                    let filtered = v.filtered?;
+                    let to_x =
+                        |t: u16| X0 + ((t.clamp(200, 1000) as i32 - 200) * (X1 - X0) + 400) / 800;
+                    Some(curve_plot::Guide {
+                        raw: to_x(raw),
+                        filtered: to_x(filtered),
+                        y: position(Node {
+                            temp: 20,
+                            duty: v.target,
+                        })
+                        .1,
+                        raw_temp: raw,
+                        filtered_temp: filtered,
+                    })
+                })
+                .filter(|_| c.fixed().is_none());
+            if let Some(g) = cursor {
+                self.text(
+                    (500, 336, 105, 22),
+                    &format!("实测 {:.1} °C", f32::from(g.raw_temp) / 10.),
+                    12,
+                    true,
+                    0xb55a21,
+                    DT_LEFT,
+                );
+                self.text(
+                    (605, 336, 105, 22),
+                    &format!("调速 {:.1} °C", f32::from(g.filtered_temp) / 10.),
+                    12,
+                    true,
+                    TEAL,
+                    DT_LEFT,
+                );
+            } else {
+                self.text(
+                    (500, 336, 210, 22),
+                    &format!("{}  ·  占空比", HEADERS[c.lane].0),
+                    12,
+                    true,
+                    SOFT,
+                    DT_LEFT,
+                );
+            }
+            if let Some(v) = lane {
+                let detail = format!("目标 {}%    当前指令 {}%", v.target, v.command);
+                self.text((710, 336, 198, 22), &detail, 12, true, INK, DT_RIGHT);
+            }
+            self.draw_graph(c, cursor);
+            self.graph_labels(c);
+        }
+        self.text(
+            (500, 537, 64, 31),
+            "灵敏度",
+            14,
+            true,
+            if c.fixed().is_some() { SOFT } else { INK },
+            DT_LEFT,
+        );
+        self.text(
+            (500, 570, 408, 28),
+            c.hint(a.admin),
+            13,
+            false,
+            if c.dirty() { TEAL } else { SOFT },
+            DT_LEFT,
+        );
+        self.block(500, 669, 408, 1, 0, RULE);
+    }
+    fn response_controls(&self, c: &Editor) {
+        self.text(
+            (500, 336, 408, 22),
+            &format!("{}  ·  自定义响应", HEADERS[c.lane].0),
+            12,
+            true,
+            TEAL,
+            DT_LEFT,
+        );
+        let r = c.response();
+        for (i, (label, value, unit)) in [
+            ("中值窗口", r.window, "轮"),
+            ("温差", r.band, "°C"),
+            ("升速等待", r.rise, "轮"),
+            ("降速确认", r.fall, "轮"),
+            ("每轮升幅", r.up, "%"),
+            ("每轮降幅", r.down, "%"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = 500 + 208 * (i as i32 % 2);
+            let y = 366 + 45 * (i as i32 / 2);
+            self.text((x + 40, y, 65, 33), label, 13, false, INK, DT_LEFT);
+            self.text(
+                (x + 105, y, 55, 33),
+                &format!("{value} {unit}"),
+                13,
+                true,
+                TEAL,
+                DT_RIGHT,
+            );
+        }
+        self.text(
+            (500, 499, 408, 27),
+            "升降幅度按占空比百分点计算，温差范围内保持调速温度。",
+            12,
+            false,
+            SOFT,
+            DT_LEFT,
+        );
+    }
+    fn graph_labels(&self, c: &Editor) {
         let chosen = c.line()[c.index];
         let selection = match c.fixed() {
             Some(duty) => format!("固定输出   {duty}%"),
             None => format!("{} °C    /    {}%", chosen.temp, chosen.duty),
         };
-        let lane = c.live.and_then(|v| v.lanes[c.lane]);
-        let cursor = lane.and_then(|v| {
-            let t = match v.source? {
-                FanInput::Cpu => cpu?,
-                FanInput::Gpu => gpu?,
-                FanInput::Max => cpu?.max(gpu?),
-            };
-            Some(position(Node {
-                temp: t.round().clamp(20., 100.) as u8,
-                duty: v.command,
-            }))
-        });
-        self.text(
-            (500, 336, 191, 22),
-            &format!("{}  ·  占空比", HEADERS[c.lane].0),
-            12,
-            true,
-            SOFT,
-            DT_LEFT,
-        );
-        if let Some(v) = lane {
-            let detail = if v.protecting {
-                "高温保护".to_owned()
-            } else {
-                format!("目标 {}%    当前指令 {}%", v.target, v.command)
-            };
-            self.text((691, 336, 217, 22), &detail, 12, true, 0xb55a21, DT_RIGHT);
-        }
-        self.draw_graph(c, cursor);
         for duty in [0, 25, 50, 75, 100] {
             let (_, y) = position(Node { temp: 20, duty });
             self.text(
@@ -161,25 +240,16 @@ impl Canvas {
                 DT_CENTER,
             );
         }
-        self.text((500, 534, 40, 30), "下限", 14, true, INK, DT_LEFT);
+        self.text((500, 501, 40, 30), "下限", 14, true, INK, DT_LEFT);
         self.text(
-            (574, 534, 53, 30),
+            (574, 501, 53, 30),
             &format!("{}%", c.minimum()),
             14,
             true,
             TEAL,
             DT_CENTER,
         );
-        self.block(672, 539, 1, 20, 0, RULE);
-        self.text((679, 534, 163, 30), &selection, 14, true, TEAL, DT_CENTER);
-        self.text(
-            (500, 570, 408, 28),
-            c.hint(a.admin),
-            13,
-            false,
-            if c.dirty() { TEAL } else { SOFT },
-            DT_LEFT,
-        );
-        self.block(500, 669, 408, 1, 0, RULE);
+        self.block(672, 506, 1, 20, 0, RULE);
+        self.text((679, 501, 163, 30), &selection, 14, true, TEAL, DT_CENTER);
     }
 }

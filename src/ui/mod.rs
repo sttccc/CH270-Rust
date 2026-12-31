@@ -311,7 +311,9 @@ impl Button {
             GROUP_FIRST..=ROUTE_LAST => panel == Panel::Sources,
             FILTER_FIRST..=CLEAR_BINDINGS => panel == Panel::Points,
             MONITOR | EDIT_LAYOUT | CURVES_TAB => panel.chassis(),
-            FAN_FIRST..=FAN_HISTORY | FAN_LOGIN | FAN_DIRECT => panel == Panel::FanControl,
+            FAN_FIRST..=FAN_HISTORY
+            | RESPONSE_FIRST..=RESPONSE_CUSTOM
+            | FAN_LOGIN..=RESPONSE_END => panel == Panel::FanControl,
             CURVE_BACK..=CURVE_NEXT => panel == Panel::History,
             SPIN | THERMAL | HEADER_FIRST..=HEADER_LAST => panel == Panel::Dynamics,
             SIDE_120..=MOUNT_FLIPPED => panel == Panel::Fans,
@@ -412,9 +414,26 @@ const BUTTONS: &[Button] = &[
     button(CURVE_GPU, "GPU", 592, 302, 84, 32),
     button(CURVE_MIX, "两者取高", 683, 302, 116, 32),
     button(CURVE_FIXED, "固定", 806, 302, 102, 32),
-    button(MIN_MINUS, "−", 542, 534, 32, 30),
-    button(MIN_PLUS, "+", 627, 534, 32, 30),
-    button(CURVE_DELETE, "删点", 849, 534, 59, 30),
+    button(MIN_MINUS, "−", 542, 501, 32, 30),
+    button(MIN_PLUS, "+", 627, 501, 32, 30),
+    button(CURVE_DELETE, "删点", 849, 501, 59, 30),
+    button(RESPONSE_FIRST, "即时", 564, 537, 58, 31),
+    button(232, "灵敏", 628, 537, 58, 31),
+    button(233, "均衡", 692, 537, 58, 31),
+    button(RESPONSE_LAST, "静音", 756, 537, 58, 31),
+    button(RESPONSE_CUSTOM, "自定义", 820, 537, 88, 31),
+    button(RESPONSE_MINUS, "−", 500, 366, 32, 33),
+    button(243, "+", 668, 366, 32, 33),
+    button(244, "−", 708, 366, 32, 33),
+    button(245, "+", 876, 366, 32, 33),
+    button(246, "−", 500, 411, 32, 33),
+    button(247, "+", 668, 411, 32, 33),
+    button(248, "−", 708, 411, 32, 33),
+    button(249, "+", 876, 411, 32, 33),
+    button(250, "−", 500, 456, 32, 33),
+    button(251, "+", 668, 456, 32, 33),
+    button(252, "−", 708, 456, 32, 33),
+    button(RESPONSE_END, "+", 876, 456, 32, 33),
     button(FAN_DIRECT, "开始调速", 500, 606, 200, 43),
     button(FAN_LOGIN, "登录接管", 708, 606, 200, 43),
     button(FAN_HISTORY, "趋势", 500, 683, 75, 38),
@@ -513,7 +532,7 @@ impl App {
             NAME_FIRST..=RESET_NAMES => self.names.enabled(id, &self.settings),
             RENAME_FAN => d.fans.installed(self.fan_slot),
             OPEN_DETAIL => self.panel != Panel::Fans || d.fans.installed(self.fan_slot),
-            FAN_LOGIN | FAN_DIRECT | FAN_FIRST..=CURVE_NEXT => self.curve.enabled(id, self),
+            FAN_FIRST..=RESPONSE_CUSTOM | FAN_LOGIN..=RESPONSE_END => self.curve.enabled(id, self),
             AUTO => !self.preview,
             ADMIN => !self.preview && !self.admin,
             _ => true,
@@ -537,7 +556,7 @@ impl App {
             MONITOR => self.panel == Panel::Dynamics,
             EDIT_LAYOUT => self.panel == Panel::Fans,
             CURVES_TAB => matches!(self.panel, Panel::FanControl | Panel::History),
-            FAN_FIRST..=CURVE_NEXT | FAN_LOGIN | FAN_DIRECT => self.curve.selected(id),
+            FAN_FIRST..=RESPONSE_CUSTOM | FAN_LOGIN..=RESPONSE_END => self.curve.selected(id),
             ALL_FLOWS => self.all_flows,
             HOME_AIRFLOW => s.dynamics.airflow,
             SIDE_120 => layout.side == SideSize::Mm120,
@@ -882,11 +901,15 @@ fn refresh(hwnd: HWND) {
                 continue;
             }
             let enabled = with_app(|a| a.enabled(b.id));
+            if matches!(b.id, RESPONSE_MINUS..=RESPONSE_END | MIN_MINUS..=CURVE_DELETE) {
+                let shown = with_app(|a| a.panel == Panel::FanControl && a.curve.visible(b.id));
+                ShowWindow(btn, if shown { SW_SHOWNA } else { SW_HIDE });
+            }
             if b.id == CURVES_TAB {
                 let title = with_app(|a| format!("风扇调控 · {}", a.curve.status()));
                 SetWindowTextW(btn, wide(&title).as_ptr());
             }
-            if matches!(b.id, CURVE_SAVE | FAN_DIRECT | FAN_LOGIN) {
+            if matches!(b.id, CURVE_SAVE | FAN_DIRECT | FAN_LOGIN | RESPONSE_CUSTOM) {
                 SetWindowTextW(btn, wide(with_app(|a| a.fan_session_label(b.id))).as_ptr());
             }
             if b.id == INSTALL {
@@ -1026,7 +1049,9 @@ fn navigate(hwnd: HWND, next: Panel, target: Option<twin::Target>) {
             }
         });
         for b in BUTTONS {
-            let mode = if b.visible(next) && with_app(|a| a.names.visible(b.id)) {
+            let mode = if b.visible(next)
+                && with_app(|a| a.names.visible(b.id) && a.curve.visible(b.id))
+            {
                 SW_SHOWNA
             } else {
                 SW_HIDE
@@ -1143,7 +1168,7 @@ fn command(hwnd: HWND, id: usize) {
         return;
     }
     match id {
-        FAN_FIRST..=CURVE_NEXT | FAN_DIRECT | FAN_LOGIN => curve_ui::curve_command(hwnd, id),
+        FAN_FIRST..=RESPONSE_CUSTOM | FAN_LOGIN..=RESPONSE_END => curve_ui::curve_command(hwnd, id),
         ALL_FLOWS => {
             change_app(|a| {
                 if a.panel == Panel::Fans {
@@ -1786,7 +1811,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 ScreenToClient(hwnd, &mut p);
                 let (x, y) = model_position(p, scale(hwnd));
                 let cursor = with_app(|a| {
-                    if a.panel == Panel::FanControl && curve_ui::in_plot(x, y + twin::TOP) {
+                    if a.panel == Panel::FanControl
+                        && !a.curve.response_open
+                        && curve_ui::in_plot(x, y + twin::TOP)
+                    {
                         IDC_CROSS
                     } else if a.panel == Panel::Fans && on_layout_model(x, y) {
                         if a.layout_pick(x, y).is_some() {

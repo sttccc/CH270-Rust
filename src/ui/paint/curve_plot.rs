@@ -1,6 +1,15 @@
 use super::*;
 use ch270::curves::Point as Node;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Guide {
+    pub raw: i32,
+    pub filtered: i32,
+    pub y: i32,
+    pub raw_temp: u16,
+    pub filtered_temp: u16,
+}
+
 // Cache just the small supersampled graph. Neither case animation nor
 // background sensor updates should continuously rebuild the editor.
 pub(super) struct PlotCache {
@@ -8,11 +17,11 @@ pub(super) struct PlotCache {
     index: usize,
     minimum: u8,
     fixed: Option<u8>,
-    cursor: Option<(i32, i32)>,
+    cursor: Option<Guide>,
     image: Box<Surface>,
 }
 impl Canvas {
-    pub(super) fn draw_graph(&self, c: &Editor, cursor: Option<(i32, i32)>) {
+    pub(super) fn draw_graph(&self, c: &Editor, cursor: Option<Guide>) {
         let rect = self.rect(X0 - 7, Y0 - 7, X1 - X0 + 14, Y1 - Y0 + 14);
         let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
         let mut slot = self.plot.borrow_mut();
@@ -82,7 +91,7 @@ impl Canvas {
         }
     }
 
-    fn graph_lines(&self, c: &Editor, cursor: Option<(i32, i32)>) {
+    fn graph_lines(&self, c: &Editor, cursor: Option<Guide>) {
         for temp in [20, 40, 60, 80, 100] {
             let (x, _) = position(Node { temp, duty: 0 });
             self.block(x, Y0, 1, Y1 - Y0, 0, 0xeef3f3);
@@ -124,12 +133,16 @@ impl Canvas {
                 );
             }
         }
-        if let Some((x, y)) = cursor {
-            for v in (y + 6..Y1).step_by(6) {
-                self.block(x, v, 1, 3, 0, 0xdd883a);
+        if let Some(g) = cursor {
+            for v in (Y0..Y1 - 2).step_by(6) {
+                self.block(g.raw, v, 1, 3, 0, 0xdd883a);
+            }
+            let (x, y) = (g.filtered, g.y);
+            for v in (y + 6..Y1 - 2).step_by(6) {
+                self.block(x, v, 1, 3, 0, TEAL);
             }
             self.block(x - 6, y - 6, 12, 12, 6, BACK);
-            self.block(x - 4, y - 4, 8, 8, 4, 0xe98036);
+            self.block(x - 4, y - 4, 8, 8, 4, TEAL);
         }
     }
     fn curve_path(&self, path: &[(i32, i32)], ink: u32) {
