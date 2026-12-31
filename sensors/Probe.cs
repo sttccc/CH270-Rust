@@ -52,6 +52,22 @@ internal abstract class ProbeChannel : IDisposable
     private readonly Stopwatch clock = Stopwatch.StartNew();
     internal virtual long Now { get { return clock.ElapsedMilliseconds; } }
     internal virtual void Wait(int ms) { Thread.Sleep(ms); }
+    // One deadline for an entire control sample, including all reads, the
+    // Rust exchange and permission to start a write. Never carry it into release.
+    internal const int SampleMs = 1500;
+    internal long AccessUntil { get; private set; }
+    internal Func<bool> StopRequested { get; private set; }
+    internal int LongestBusWait { get; set; }
+    internal void LimitAccess(long until, Func<bool> stop)
+    {
+        AccessUntil = until;
+        StopRequested = stop;
+    }
+    internal void ClearLimit()
+    {
+        AccessUntil = 0;
+        StopRequested = null;
+    }
     internal virtual void CheckExclusive() {}
     internal abstract FanState Inspect();
     internal abstract FanReading Read();

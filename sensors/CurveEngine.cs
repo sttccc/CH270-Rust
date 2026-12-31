@@ -274,6 +274,7 @@ internal sealed class CurveEngine : IDisposable
                 fan.CheckExclusive();
                 r = fan.Read();
                 r.Check(true);
+                if (fan.Now > deadline) throw new TimeoutException("输出复查超时，未发送下一档指令。");
                 cpu = Math.Max(cpu, r.Cpu);
                 board = Math.Max(board, r.Board);
             }
@@ -338,12 +339,16 @@ internal sealed class CurveEngine : IDisposable
         long began = fan.Now;
         bool released = false;
         bool awaitingOutput = false;
+        FanReading? verified = null;
+        int verifiedAt = 0;
+        fan.LongestBusWait = 0;
         try
         {
             try
             {
                 int last = 100, prior = original.Feedback.Duty;
                 fan.Pulse100(cancelled);
+                fan.LimitAccess(began + 2000, cancelled);
                 ConfirmStart(fan, original, began, cancelled, progress);
                 long previous = fan.Now;
                 for (int tick = 1; !cancelled(); tick++)
@@ -355,14 +360,18 @@ internal sealed class CurveEngine : IDisposable
                     long now = fan.Now;
                     if (now - previous > 2000) throw new TimeoutException("调速采样间隔过长。");
                     previous = now;
+                    fan.LimitAccess(now + ProbeChannel.SampleMs, cancelled);
                     var r = Feedback(fan, last, prior, tick == 1 || tick % 5 == 0 || (manual && prior != last), cancelled, manual);
                     awaitingOutput = false;
                     if (cancelled()) break;
+                    if (fan.Now >= fan.AccessUntil) throw new TimeoutException("采样已过期，未发送下一档指令。");
+                    verified = r;
+                    verifiedAt = (int)((fan.Now - began) / 1000);
                     long elapsed = now - began;
                     Estimate e = Ask(false, elapsed, r, floor, last);
                     fan.CheckExclusive();
                     if (cancelled()) break;
-                    if (fan.Now - now > 1500) throw new TimeoutException("读数或曲线响应过期。");
+                    if (fan.Now >= fan.AccessUntil) throw new TimeoutException("读数或曲线响应过期。");
                     prior = last;
                     if (e.Target != last)
                     {
@@ -387,13 +396,15 @@ internal sealed class CurveEngine : IDisposable
             }
             finally
             {
+                fan.ClearLimit();
                 fan.Release();
                 released = true;
             }
         }
         catch (Exception ex)
         {
-            issue = (awaitingOutput && released ? "首条指令曾确认，首次输出核对失败。 " : "") + ex.Message;
+            if (!(ex is OperationCanceledException && released && cancelled()))
+                issue = (awaitingOutput && released ? "首条指令曾确认，首次输出核对失败。 " : "") + ex.Message;
         }
 
         // Even on stop or a broken pipe, get independent evidence of restoration.
@@ -415,6 +426,9 @@ internal sealed class CurveEngine : IDisposable
                     return new ProbeResult(false, "原" + Mode(original) + "模式与指令已回读，转速或输出未确认稳定，请核实。\r\n"
                         + after.Feedback + (issue == null ? "" : "\r\n" + issue));
                 string result = "已恢复原" + Mode(original) + "模式，原指令已回读。\r\n" + after.Feedback;
+                if (verified.HasValue)
+                    result += String.Format("\r\n末次核实  {0} 秒  ·  {1} RPM  ·  {2}%  ·  总线最长等待 {3} 毫秒",
+                        verifiedAt, verified.Value.Rpm, verified.Value.Duty, fan.LongestBusWait);
                 return new ProbeResult(issue == null, issue == null ? result : issue + "\r\n" + result);
             }
         }

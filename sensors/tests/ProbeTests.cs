@@ -671,6 +671,21 @@ internal static class ProbeTests
                 Assert(busy.WaitOne(2000), "fake bus held");
                 Reject(() => ProbeBoard.WithBus(gate, null, () => calls++), "busy prevents entry");
                 Assert(calls == 0, "no write after bus timeout");
+                var sample = new CurveFan();
+                sample.LimitAccess(90, () => false);
+                bool timedOut = false;
+                try { ProbeBoard.WithBus(gate, null, () => calls++, channel: sample, step: "测试采样"); }
+                catch (System.TimeoutException ex)
+                {
+                    timedOut = ex.Message.Contains("测试采样") && ex.Message.Contains("毫秒");
+                }
+                Assert(timedOut && calls == 0, "report busy operation, no blind write");
+                int polls = 0;
+                sample.LimitAccess(1500, () => ++polls >= 2);
+                bool cancelled = false;
+                try { ProbeBoard.WithBus(gate, null, () => calls++, channel: sample); }
+                catch (OperationCanceledException) { cancelled = true; }
+                Assert(cancelled && calls == 0 && polls == 2, "cancel while waiting for sensor read");
                 ProbeBoard.WithBus(gate, null, () => calls++, true);
                 Assert(calls == 1, "restore attempted once even under contention");
             }
@@ -693,6 +708,84 @@ internal static class ProbeTests
             after.Start();
             after.Join();
             Assert(free && calls == 2, "bus available to a different thread on all exits");
+            var stale = new CurveFan();
+            stale.LimitAccess(1500, () => false);
+            int checks = 0;
+            Reject(() => ProbeBoard.WithBus(gate, () => {
+                if (++checks == 2) stale.Time = 1500;
+                return false;
+            }, () => calls++, channel: stale), "expired data after lock acquisition");
+            Assert(checks == 2 && calls == 2, "no change with stale telemetry");
+        }
+
+        // Reproduce a background poll longer than the former 200 ms guard.
+        // No global objects and no hardware. Synchronize the start of the hold.
+        using (var gate = new Mutex())
+        using (var ready = new ManualResetEvent(false))
+        using (var begin = new ManualResetEvent(false))
+        {
+            var other = new Thread(delegate()
+            {
+                gate.WaitOne();
+                ready.Set();
+                begin.WaitOne(5000);
+                Thread.Sleep(320);
+                gate.ReleaseMutex();
+            });
+            var sample = new CurveFan();
+            int calls = 0;
+            other.Start();
+            try
+            {
+                Assert(ready.WaitOne(2000), "delayed fake bus held");
+                sample.LimitAccess(1500, () => { begin.Set(); return false; });
+                ProbeBoard.WithBus(gate, null, () => calls++, channel: sample);
+                Assert(calls == 1 && sample.LongestBusWait >= 200, "single operation after transient contention");
+            }
+            finally { begin.Set(); other.Join(); }
+        }
+    }
+
+    private sealed class BusyFan : CurveFan
+    {
+        internal bool CleanRelease, Interrupted;
+        internal override FanReading Read()
+        {
+            if (Active && Applied == 1 && Fault == "busy sample") Time += 350;
+            if (Active && Applied == 1 && Fault == "expired sample") Time += 1500;
+            if (Active && Applied == 1 && Fault == "cancelled wait")
+            {
+                Interrupted = true;
+                throw new OperationCanceledException();
+            }
+            return base.Read();
+        }
+        internal override void Release()
+        {
+            CleanRelease = AccessUntil == 0 && StopRequested == null;
+            base.Release();
+        }
+    }
+
+    private static void SampleBudget()
+    {
+        foreach (string fault in new[] { "busy sample", "expired sample", "cancelled wait" })
+        {
+            var f = new BusyFan();
+            Func<bool> keep = () => false;
+            Action<string> log = delegate {};
+            using (var e = new CurveEngine(true, () => f, line => f.Estimate(line)))
+            {
+                Assert(e.Check(keep, log).Ok && e.Test(keep, log).Ok, "arm sample budget");
+                f.BeginControlPhase(fault);
+                var result = e.Control(() => f.Cancel() || f.Interrupted, log);
+                Assert(f.CleanRelease && f.Releases == 1 && f.Starts == 1 && f.Duty == 26,
+                    "recovery independent of expired deadline");
+                Assert(result.Summary.Contains("末次核实") && result.Summary.Contains("已恢复"), "separate live and restored readings");
+                if (fault == "cancelled wait") Assert(result.Ok && f.Applied == 1, "stop during bus wait");
+                else if (fault == "busy sample") Assert(result.Ok && f.Applied >= 2, "transient wait recovered");
+                else Assert(!result.Ok && f.Applied == 1 && result.Summary.Contains("过期"), "expired sample blocks further writes");
+            }
         }
     }
 
@@ -844,6 +937,7 @@ internal static class ProbeTests
     {
         InitialControl();
         BusCoordination();
+        SampleBudget();
         SessionLifetime();
         ManualControl();
         Mapping();

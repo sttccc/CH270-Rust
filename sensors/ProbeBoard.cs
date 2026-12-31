@@ -80,7 +80,7 @@ internal sealed class ProbeBoard : ProbeChannel
                     h.Identifier.ToString() == Chip).ToArray();
             if (chips.Length != 1) throw new InvalidOperationException("找不到唯一的 NCT6687DR 控制器。");
             io = chips[0];
-            io.Update();
+            WithBus(bus, null, io.Update, step: "初始采样");
             string label = "System Fan #" + header;
             rpm = Sensor(SensorType.Fan, "/fan/" + index, label);
             output = Sensor(SensorType.Control, "/control/" + index, label);
@@ -152,21 +152,41 @@ internal sealed class ProbeBoard : ProbeChannel
     // The pinned library may silently skip a change or return old readings
     // after 10 ms of bus contention. Wait *before* calling it, not after a
     // possible partial write. Never sleep or exchange UI messages under lock.
-    internal static void WithBus(Mutex gate, Func<bool> cancelled, Action operation, bool release = false)
+    internal static void WithBus(Mutex gate, Func<bool> cancelled, Action operation, bool release = false,
+        ProbeChannel channel = null, string step = "主板读写")
     {
+        bool timed = !release && channel != null && channel.AccessUntil > 0;
+        if (timed && cancelled == null) cancelled = channel.StopRequested;
+        // A short pulse still has its original 200 ms guard. A running control
+        // loop can absorb a longer monitoring poll, within its existing deadline.
+        int budget = release ? 500 : timed ? 900 : 200;
+        if (timed) budget = (int)Math.Max(0, Math.Min(budget, channel.AccessUntil - channel.Now));
+        var clock = Stopwatch.StartNew();
         bool held = false;
         try
         {
-            try { held = gate.WaitOne(release ? 500 : 200); }
-            catch (AbandonedMutexException)
+            while (!held)
             {
-                held = true;
-                if (!release) throw new InvalidOperationException("主板总线占用异常，已停止本次操作。");
+                if (!release && cancelled != null && cancelled()) throw new OperationCanceledException("操作已停止。");
+                long remaining = budget - clock.ElapsedMilliseconds;
+                if (timed) remaining = Math.Min(remaining, channel.AccessUntil - channel.Now);
+                if (remaining <= 0) break;
+                try { held = gate.WaitOne((int)Math.Min(remaining, cancelled == null ? budget : 50)); }
+                catch (AbandonedMutexException)
+                {
+                    held = true;
+                    if (!release) throw new InvalidOperationException("主板总线占用异常，已停止本次操作。");
+                }
             }
+            int waited = (int)Math.Min(clock.ElapsedMilliseconds, Int32.MaxValue);
+            if (timed) channel.LongestBusWait = Math.Max(channel.LongestBusWait, waited);
             // Restoration must still be attempted using LHM's own bus guard
             // even when our longer pre-wait expires.
-            if (!held && !release) throw new System.TimeoutException("主板总线正忙，未执行本次读写。");
-            if (cancelled != null && cancelled()) throw new OperationCanceledException("操作已停止。");
+            if (!release && cancelled != null && cancelled()) throw new OperationCanceledException("操作已停止。");
+            if (timed && (budget == 0 || (held && channel.Now >= channel.AccessUntil)))
+                throw new System.TimeoutException("本轮采样已过期，未执行" + step + "。");
+            if (!held && !release)
+                throw new System.TimeoutException(String.Format("主板总线忙，等待 {0} 毫秒，未执行{1}。", waited, step));
             operation();
         }
         finally { if (held) gate.ReleaseMutex(); }
@@ -174,7 +194,7 @@ internal sealed class ProbeBoard : ProbeChannel
 
     internal override FanReading Read()
     {
-        WithBus(bus, null, io.Update);
+        WithBus(bus, null, io.Update, channel: this, step: "转速与温度采样");
         return new FanReading((int)Value(rpm), (int)Value(output), Value(cpu), Value(board));
     }
 
@@ -185,13 +205,14 @@ internal sealed class ProbeBoard : ProbeChannel
         if ((control.ControlMode != ControlMode.Undefined && control.ControlMode != ControlMode.Default)
             || control.SoftwareValue != 100)
             throw new InvalidOperationException("控制通道未处于可接管状态。");
-        WithBus(bus, cancelled, () => control.SetSoftware(100));
+        WithBus(bus, cancelled, () => control.SetSoftware(100), step: "满速请求");
     }
     internal override void Apply(int duty, Func<bool> cancelled)
     {
         if (header != 1 || duty < 40 || duty > 100 || control.ControlMode != ControlMode.Software)
             throw new InvalidOperationException("通道或目标超出本次调速范围。");
-        if (control.SoftwareValue != duty) WithBus(bus, cancelled, () => control.SetSoftware(duty));
+        if (control.SoftwareValue != duty)
+            WithBus(bus, cancelled, () => control.SetSoftware(duty), channel: this, step: "调速至 " + duty + "%");
     }
     internal override void Release()
     {
@@ -205,7 +226,7 @@ internal sealed class ProbeBoard : ProbeChannel
     internal override FanState Inspect()
     {
         string report = null;
-        WithBus(bus, null, () => report = io.GetReport());
+        WithBus(bus, null, () => report = io.GetReport(), channel: this, step: "模式与指令核对");
         return Parse(report, header);
     }
 
