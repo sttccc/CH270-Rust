@@ -91,6 +91,8 @@ internal static class ProbeTests
                !ProbeBoard.Supported(maker, "MS-7E92", version), "unsupported board or revision");
         Assert(ProbeBoard.Conflict("fanCONTROL") && ProbeBoard.Conflict("ArgusMonitor") &&
                !ProbeBoard.Conflict("ch270-sensors"), "process filter");
+        foreach (var name in new[] { "FanControl.Service", "FanControlService", "MSI_Center_Service", "MSI.CentralServer" })
+            Assert(ProbeBoard.Conflict(name), name);
         foreach (int header in new[] { -9, -8, -1, 0, 5, 6, 99 })
             Reject(() => ProbeBoard.Index(header), "out of range " + header);
         Reject(() => ProbeBoard.Parse(null, 1), "empty report");
@@ -124,6 +126,11 @@ internal static class ProbeTests
         Reject(() => ProbeBoard.Parse(valid.Substring(0, valid.Length - 60), 1), "short report");
         Reject(() => ProbeBoard.Parse(valid.Replace(" 0800  ", " 0810  "), 1), "duplicate row");
         Reject(() => ProbeBoard.Parse(valid.Replace(" 0260  ", " 0260   GG "), 1), "invalid bytes");
+        foreach (var mode in new byte[] { 0, 255 })
+        {
+            data[0x80f] = mode;
+            Reject(() => ProbeBoard.Parse(Report(data), 1), "unreadable mode " + mode);
+        }
     }
 
     private sealed class Fake : ProbeChannel
@@ -181,6 +188,123 @@ internal static class ProbeTests
         }
     }
 
+    // A fresh fake device per step. Simulate a manual baseline even after the
+    // competing services have stopped. Never instantiate a real board here.
+    private sealed class CurveFan : ProbeChannel
+    {
+        internal string Fault;
+        internal bool Automatic;
+        internal int Starts, Releases, Applied, Duty = 26, Checks;
+        internal long Time, StartTime;
+        internal bool Active { get { return Starts != Releases; } }
+        internal override long Now { get { return Time; } }
+        internal override void Wait(int ms) { Time += ms; }
+        internal override void CheckExclusive()
+        {
+            if (Fault == "restarted service" && Active) throw new Exception(Fault);
+        }
+        internal override FanReading Read()
+        {
+            if (Releases > 0 && Fault == "end read") throw new Exception(Fault);
+            if (Active && Fault == "late") Time += 2100;
+            int rpm = Active && Fault == "stall" ? 0 : (Duty == 26 ? 967 : 1850);
+            return new FanReading(rpm, Active && Fault == "drift" ? 36 : Duty,
+                Active && Fault == "missing" ? float.NaN : Active && Fault == "spike" ? 82 :
+                Active && Fault == "hot" ? 85 : 50, 42);
+        }
+        internal override FanState Inspect()
+        {
+            Checks++;
+            var r = Read();
+            if (Active && Fault == "spike") r = new FanReading(r.Rpm, r.Duty, 78, 42);
+            bool manual = !Automatic || Active;
+            if (Active && Fault == "mode lost") manual = false;
+            int command = (int)Math.Round(Duty * 2.55);
+            if (Fault == "bad command" || (Releases > 0 && Fault == "not restored") ||
+                (Active && Fault == "overwrite")) command = 1;
+            return new FanState(manual, command, r);
+        }
+        internal override void Pulse100()
+        {
+            Starts++; Duty = 100; StartTime = Time;
+            if (Fault == "partial") throw new Exception(Fault);
+        }
+        internal override void Apply(int duty)
+        {
+            Applied++;
+            Duty = duty;
+            if (Fault == "apply") throw new Exception(Fault);
+        }
+        internal override void Release()
+        {
+            Releases++; Duty = 26;
+            if (Fault == "release") throw new Exception(Fault);
+        }
+        internal bool Cancel() { return Active && Now - StartTime >= 8500; }
+        internal string Estimate(string request)
+        {
+            if (request == null) return "curve1 demo mix 50";
+            if (request.StartsWith("begin ")) return "target 100 40 500";
+            if (Fault == "EOF") throw new System.IO.IOException("pipe");
+            if (Fault == "malformed") return "target 109 40 500";
+            if (Fault == "missing GPU") return "error gpu";
+            if (Fault == "floor") return "target 30 20 500";
+            if (Fault == "slew") return "target 60 55 500";
+            if (Fault == "late pipe") Time += 1700;
+            if (Fault == "hot GPU") return "target 95 40 855";
+            return "target " + (Duty - 5) + " 40 500";
+        }
+    }
+
+    private static void Curves()
+    {
+        Action<string> log = delegate {};
+        Func<bool> keep = () => false;
+        Reject(() => new CurveEngine(false, () => null, line => "curve1 demo cpu 50"), "no demo to real");
+        Reject(() => new CurveEngine(true, () => null, line => "curve1 real cpu 50"), "no real to demo");
+        Reject(() => new CurveEngine(true, () => null, line => "curve1 demo fixed 0"), "zero fixed");
+        using (var builtIn = new CurveEngine(true, () => null, line => "curve1 demo builtin 50"))
+            Assert(builtIn.Builtin && builtIn.Profile.Contains("内置"), "unconfigured session discloses preset");
+        var gate = new CurveFan();
+        using (var e = new CurveEngine(true, () => gate, gate.Estimate))
+        {
+            Assert(!e.Test(keep, log).Ok && !e.Control(keep, log).Ok && gate.Starts == 0, "cannot skip inspection");
+            gate.Fault = "bad command";
+            Assert(!e.Check(keep, log).Ok && gate.Starts == 0, "manual command mismatch");
+            gate.Fault = null;
+            Assert(e.Check(keep, log).Ok && !e.Control(keep, log).Ok && gate.Starts == 0, "pulse mandatory");
+            Assert(e.Check(keep, log).Ok, "inspect manual baseline");
+            gate.Automatic = true;
+            Assert(!e.Test(keep, log).Ok && gate.Starts == 0, "mode changed before pulse");
+            gate.Fault = "not restored";
+            Assert(e.Check(keep, log).Ok && !e.Test(keep, log).Ok && !e.Control(keep, log).Ok &&
+                gate.Starts == 1 && gate.Releases == 1, "failed restoration disarms");
+        }
+        foreach (var fault in new[] { "manual", "auto", "hot", "hot GPU", "partial", "apply", "late", "missing",
+            "bad command", "restarted service", "stall", "drift", "mode lost", "overwrite", "release", "not restored",
+            "missing GPU", "malformed", "floor", "slew", "late pipe", "EOF", "closed", "changed", "end read", "spike" })
+        {
+            int stage = 0;
+            CurveFan f = null;
+            using (var e = new CurveEngine(true, () => f = new CurveFan {
+                Fault = ++stage == 3 ? fault : null, Automatic = fault == "auto" || (fault == "changed" && stage == 3)
+            }, line => line == null ? "curve1 demo mix 50" : f.Estimate(line)))
+            {
+                Assert(e.Check(keep, log).Ok && f.Starts == 0 && e.Test(keep, log).Ok && f.Releases == 1, "arm " + fault);
+                var result = e.Control(() => f.Cancel() || (fault == "closed" && f.Active), log);
+                bool success = fault == "manual" || fault == "auto" || fault == "hot" || fault == "hot GPU" || fault == "closed" || fault == "spike";
+                int writes = fault == "bad command" || fault == "changed" ? 0 : 1;
+                Assert(result.Ok == success && f.Starts == writes && f.Releases == writes, "release " + fault + " " + result.Summary);
+                if (fault == "manual" || fault == "auto")
+                    Assert(f.Applied == 8 && result.Summary.Contains(f.Automatic ? "自动" : "手动"), "normal ticks " + fault);
+                if (fault == "end read") Assert(f.Checks == 5, "inspect despite missing last sample");
+                if (fault == "spike" || fault == "hot" || fault == "hot GPU" || fault == "closed" || fault == "late pipe")
+                    Assert(f.Applied == 0, "never lower " + fault);
+                Assert(!e.Control(keep, log).Ok && stage == 3, "one shot authorization " + fault);
+            }
+        }
+    }
+
     private static int Main()
     {
         try { RunAll(); return 0; }
@@ -196,6 +320,7 @@ internal static class ProbeTests
     {
         InitialControl();
         Mapping();
+        Curves();
         var read = new Fake();
         Assert(read.Test(false).Ok && read.Pulses == 0 && read.Releases == 0, "preflight never writes");
         var success = new Fake();

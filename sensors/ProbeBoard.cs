@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Security.Principal;
+using System.ServiceProcess;
 using LibreHardwareMonitor.Hardware;
 using LibreHardwareMonitor.PawnIo;
 using Microsoft.Win32;
@@ -99,13 +100,27 @@ internal sealed class ProbeBoard : ProbeChannel
     internal static bool Conflict(string process)
     {
         return new[] { "FanControl", "FanCtrl", "ArgusMonitor", "SpeedFan", "MSI.CentralServer",
-                       "MSI Center", "MSI.CentralServer.Host", "LibreHardwareMonitor", "OpenHardwareMonitor" }
+                       "MSI Center", "MSI_Center_Service", "MSI_Central_Service", "FanControl.Service",
+                       "FanControlService", "MSI.CentralServer.Host", "LibreHardwareMonitor", "OpenHardwareMonitor" }
             .Contains(process, StringComparer.OrdinalIgnoreCase);
     }
 
     internal override void CheckExclusive()
     {
         // Best effort only. Operators must also check for other writers.
+        var conflicts = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string name in new[] { "FanControl", "FanControl.Service", "MSI_Center_Service" })
+        {
+            using (var service = new ServiceController(name))
+            {
+                try { if (service.Status != ServiceControllerStatus.Stopped) conflicts.Add(name); }
+                catch (InvalidOperationException e)
+                {
+                    var cause = e.InnerException as System.ComponentModel.Win32Exception;
+                    if (cause == null || cause.NativeErrorCode != 1060) throw; // Only ignore missing services.
+                }
+            }
+        }
         var processes = Process.GetProcesses();
         try
         {
@@ -114,10 +129,12 @@ internal sealed class ProbeBoard : ProbeChannel
                 string name;
                 try { name = process.ProcessName; }
                 catch (InvalidOperationException) { continue; } // Process exited.
-                if (Conflict(name)) throw new InvalidOperationException("请先退出可能同时调速的 " + name + "。");
+                if (Conflict(name)) conflicts.Add(name);
             }
         }
         finally { foreach (var process in processes) process.Dispose(); }
+        if (conflicts.Count != 0)
+            throw new InvalidOperationException("请先退出可能同时调速的程序或服务。\r\n" + String.Join("、", conflicts));
     }
 
     private static float Value(ISensor sensor)
@@ -134,12 +151,18 @@ internal sealed class ProbeBoard : ProbeChannel
     }
 
     internal override void Pulse100() { control.SetSoftware(100); }
+    internal override void Apply(int duty)
+    {
+        if (header != 1 || duty < 40 || duty > 100 || control.ControlMode != ControlMode.Software)
+            throw new InvalidOperationException("通道或目标超出本次调速范围。");
+        if (control.SoftwareValue != duty) control.SetSoftware(duty);
+    }
     internal override void Release() { control.SetDefault(); }
     public override void Dispose() { pc.Close(); }
     internal override FanState Inspect() { return Parse(io.GetReport(), header); }
 
     // Nct677X.GetReport in the pinned build. Reject incomplete/empty bus reads.
-    // Only inspect outside the timed pulse. Never store or export the report.
+    // Never inspect during the timed pulse. Never store or export the report.
     internal static FanState Parse(string report, int selected)
     {
         int index = Index(selected);
@@ -167,7 +190,9 @@ internal sealed class ProbeBoard : ProbeChannel
         int tach = 0x15e - (selected - 1) * 2;
         var raw = new FanReading((data[tach] << 8) | data[tach+1],
             (int)Math.Round(data[0xe0f - index] / 2.55), data[0x100], data[0x102]);
-        raw.Check();
+        if (data[0x80f] == 255 || !data.Skip(0x800).Take(16).Any(v => v != 0))
+            throw new InvalidDataException(error);
+        raw.Check(true);
         return new FanState((data[0x80f] & (1 << (17 - index))) != 0, data[0x26f - index], raw);
     }
 }

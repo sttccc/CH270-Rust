@@ -141,7 +141,7 @@ pub struct Settings {
     pub sensors: SensorConfig,
     pub quality: Quality,
     pub dynamics: Dynamics,
-    /// One shared preview profile. It never selects a physical control.
+    /// Shared editor profile. A confirmed curve session snapshots it separately.
     pub curves: crate::curves::Curves,
     #[serde(skip_serializing_if = "HardwareNames::is_empty")]
     pub names: HardwareNames,
@@ -171,7 +171,7 @@ impl Settings {
         let dir = env::var_os("APPDATA").ok_or_else(|| io::Error::other("缺少 APPDATA"))?;
         Ok(PathBuf::from(dir).join("CH270-Rust").join("settings.json"))
     }
-    fn decode(bytes: &[u8]) -> io::Result<Self> {
+    pub(crate) fn decode(bytes: &[u8]) -> io::Result<Self> {
         // Serde ignores v0.1's obsolete interval. An empty fan in that
         // version meant the user had explicitly selected frequency only.
         let mut s: Self = serde_json::from_slice(bytes)?;

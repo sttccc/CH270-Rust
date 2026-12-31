@@ -12,7 +12,7 @@ internal static class ProbeWindow
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool SetProcessDPIAware();
 
-    internal static int Open(bool demo)
+    internal static int Open(bool demo, bool curve)
     {
         if (!Environment.UserInteractive || (!demo && !ProbeBoard.Admin())) return 2;
         SetProcessDPIAware();
@@ -28,11 +28,11 @@ internal static class ProbeWindow
                 {
                     if (!created)
                     {
-                        MessageBox.Show("请先关闭已打开的单路验证窗口。", "CH270");
+                        MessageBox.Show("请先关闭已打开的风扇验证或调速窗口。", "CH270");
                         result = 0;
                         return;
                     }
-                    try { result = ProbeDialog.Run(demo); }
+                    try { result = curve ? CurveDialog.Run(demo) : ProbeDialog.Run(demo); }
                     finally { gate.ReleaseMutex(); }
                 }
             }

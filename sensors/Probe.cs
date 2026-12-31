@@ -21,11 +21,11 @@ internal struct FanReading
         Rpm = rpm; Duty = duty; Cpu = cpu; Board = board;
     }
 
-    internal void Check()
+    internal void Check(bool monitoring = false)
     {
         if (Rpm < 200 || Rpm > 6500 || Duty <= 0 || Duty > 100)
             throw new InvalidOperationException("转速或占空比异常，请检查接线和测转速反馈。");
-        if (!(Cpu >= 5 && Cpu < 80 && Board >= 5 && Board < 65))
+        if (!(Cpu >= 5 && Cpu <= 110 && Board >= 5 && Board <= 90) || (!monitoring && (Cpu >= 80 || Board >= 65)))
             throw new InvalidOperationException("主板上报的 CPU 或系统温度过高或缺失。");
     }
 
@@ -56,6 +56,7 @@ internal abstract class ProbeChannel : IDisposable
     internal abstract FanState Inspect();
     internal abstract FanReading Read();
     internal abstract void Pulse100();
+    internal virtual void Apply(int duty) { throw new NotSupportedException(); }
     internal abstract void Release();
     public virtual void Dispose() {}
 }
@@ -76,7 +77,7 @@ internal static class Probe
         }
         catch (Exception e)
         {
-            return new ProbeResult(false, e.Message + (pulse ? "\r\n" + Warning : ""));
+            return new ProbeResult(false, e.Message);
         }
     }
 
@@ -92,39 +93,54 @@ internal static class Probe
         return reading;
     }
 
-    // All gates are checked again in the very session that would write.
+    internal static FanState Baseline(ProbeChannel channel, bool allowManual, Func<bool> cancelled, Action<string> progress)
+    {
+        Check(cancelled);
+        channel.CheckExclusive();
+        progress("正在核对主板、接口模式、温度和转速…");
+        long start = channel.Now;
+        var first = Sample(channel);
+        channel.Wait(400);
+        var baseline = Sample(channel);
+        if (baseline.Duty > 90 || first.Duty > 90)
+            throw new InvalidOperationException("当前输出已接近满速，无法区分试转响应。");
+        if (Math.Abs(first.Duty - baseline.Duty) > 5 ||
+            Math.Abs(first.Rpm - baseline.Rpm) > Math.Max(100, baseline.Rpm / 8))
+            throw new InvalidOperationException("转速或输出波动较大，请等负载稳定后再试。");
+        Check(cancelled);
+        // Update() may silently keep stale values if the ISA bus was busy.
+        // Require a second, fresh source of feedback just before the pulse.
+        var state = channel.Inspect();
+        state.Feedback.Check();
+        if (state.Manual && !allowManual) throw new InvalidOperationException("接口已处于手动模式，无法确认当前控制者。");
+        if (!Settled(baseline, state.Feedback) || state.Feedback.Duty > 90)
+            throw new InvalidOperationException("报告与采样不一致，请稍后再检查。");
+        channel.CheckExclusive();
+        Check(cancelled);
+        if (channel.Now - start > 2000) throw new TimeoutException("采样超时，读数已过期。");
+        if (state.Manual && (Math.Abs(state.Command / 2.55 - baseline.Duty) > 2 ||
+            Math.Abs(state.Command / 2.55 - state.Feedback.Duty) > 2))
+            throw new InvalidOperationException("手动指令与实际输出不一致。");
+        return state;
+    }
+
+    // The original short-pulse entry point still requires automatic mode.
     internal static ProbeResult Execute(ProbeChannel channel, bool pulse, Func<bool> cancelled, Action<string> progress)
     {
         FanState state;
-        FanReading baseline;
         try
         {
-            Check(cancelled);
-            channel.CheckExclusive();
-            progress("正在核对主板、自动模式、温度和转速…");
-            long start = channel.Now;
-            var first = Sample(channel);
-            channel.Wait(400);
-            baseline = Sample(channel);
-            if (baseline.Duty > 90 || first.Duty > 90)
-                throw new InvalidOperationException("当前输出已接近满速，无法区分试转响应。");
-            if (Math.Abs(first.Duty - baseline.Duty) > 5 ||
-                Math.Abs(first.Rpm - baseline.Rpm) > Math.Max(100, baseline.Rpm / 8))
-                throw new InvalidOperationException("转速或输出波动较大，请等负载稳定后再试。");
-            Check(cancelled);
-            // Update() may silently keep stale values if the ISA bus was busy.
-            // Require a second, fresh source of feedback just before the pulse.
-            state = channel.Inspect();
-            if (state.Manual) throw new InvalidOperationException("接口已处于手动模式，无法确认当前控制者。");
-            if (!Settled(baseline, state.Feedback) || state.Feedback.Duty > 90)
-                throw new InvalidOperationException("报告与采样不一致，请稍后再检查。");
-            channel.CheckExclusive();
-            Check(cancelled);
-            if (channel.Now - start > 2000) throw new TimeoutException("采样超时，读数已过期。");
-            if (!pulse) return new ProbeResult(true, "只读检查通过，当前为自动模式。\r\n" + baseline);
+            state = Baseline(channel, false, cancelled, progress);
+            if (!pulse) return new ProbeResult(true, "只读检查通过，当前为自动模式。\r\n" + state.Feedback);
         }
         catch (Exception e) { return new ProbeResult(false, "未调速。 " + e.Message); }
+        return Pulse(channel, state, cancelled, progress);
+    }
 
+    internal static ProbeResult Pulse(ProbeChannel channel, FanState state, Func<bool> cancelled, Action<string> progress)
+    {
+        if (cancelled()) return new ProbeResult(false, "已取消，未调速。");
+        var baseline = state.Feedback;
         string issue = null;
         bool released = false;
         int peak = 0;
@@ -168,7 +184,7 @@ internal static class Probe
         catch (Exception e) { issue = e.Message; }
 
         // Do not infer firmware ownership from the library's local ControlMode.
-        bool automatic = false, consistent = false;
+        bool restored = false, consistent = false;
         FanReading? end = null;
         try
         {
@@ -189,7 +205,7 @@ internal static class Probe
         {
             // Inspect even after a failed sensor update or a cancelled pulse.
             var after = channel.Inspect();
-            automatic = after.Command == state.Command && !after.Manual;
+            restored = after.Command == state.Command && after.Manual == state.Manual;
             consistent = end.HasValue && Settled(after.Feedback, end.Value);
             if (!consistent) issue = issue ?? "释放后的报告与读数不一致，请检查转速。";
             end = after.Feedback;
@@ -198,18 +214,19 @@ internal static class Probe
 
         bool response = peak >= baseline.Rpm + Math.Max(100, baseline.Rpm / 10);
         bool settled = consistent && end.HasValue && Settled(baseline, end.Value);
-        bool verified = released && automatic && settled;
+        bool verified = released && restored && settled;
+        string mode = state.Manual ? "手动" : "自动";
         string summary = String.Format("试转前   {0} RPM   ·   {1}%\r\n试转中   {2}\r\n释放后   {3}\r\n{4}",
             baseline.Rpm, baseline.Duty, peak == 0 ? "未观察到满速反馈" : peak + " RPM 峰值",
             end.HasValue ? end.Value.Rpm + " RPM   ·   " + end.Value.Duty + "%" : "未取得反馈",
-            !released || !automatic ? Warning : settled ? "自动模式与原指令已回读，转速已回落到基线附近。"
-                : "自动模式与原指令已回读，转速或输出尚未回到基线附近，请核实。");
+            !released || !restored ? Warning.Replace("自动", mode) : settled ? mode + "模式与原指令已回读，转速已回落到基线附近。"
+                : mode + "模式与原指令已回读，转速或输出尚未回到基线附近，请核实。");
         if (issue != null) summary += "\r\n" + issue;
         else if (!response) summary += "\r\n未观察到明确的转速上升，请核对接口。";
         return new ProbeResult(verified && response && issue == null, summary);
     }
 
-    private static bool Settled(FanReading before, FanReading after)
+    internal static bool Settled(FanReading before, FanReading after)
     {
         return Math.Abs(before.Duty - after.Duty) <= 8 &&
                Math.Abs(before.Rpm - after.Rpm) <= Math.Max(120, before.Rpm / 6);

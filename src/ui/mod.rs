@@ -313,7 +313,7 @@ impl Button {
             FILTER_FIRST..=CLEAR_BINDINGS => panel == Panel::Points,
             MONITOR | EDIT_LAYOUT | CURVES_TAB => panel.chassis(),
             CURVE_CUSTOM | CURVE_LIVE..=CURVE_HISTORY => panel == Panel::Curves,
-            CURVE_SESSION | CURVE_BACK..=CURVE_NEXT => panel == Panel::History,
+            CURVE_SESSION | CURVE_CONTROL | CURVE_BACK..=CURVE_NEXT => panel == Panel::History,
             SPIN | THERMAL | HEADER_FIRST..=HEADER_LAST => panel == Panel::Dynamics,
             SIDE_120..=MOUNT_FLIPPED => panel == Panel::Fans,
             _ => false,
@@ -422,10 +422,11 @@ const BUTTONS: &[Button] = &[
     button(CURVE_HISTORY, "趋势与通道", 500, 683, 112, 38),
     button(CURVE_RESET, "恢复默认", 620, 683, 96, 38),
     button(CURVE_SAVE, "保存曲线", 724, 683, 98, 38),
-    button(CURVE_BACK, "返回曲线", 500, 683, 86, 38),
-    button(CURVE_PREV, "上一页", 594, 683, 62, 38),
-    button(CURVE_NEXT, "下一页", 664, 683, 62, 38),
-    button(CURVE_SESSION, "单路验证", 734, 683, 88, 38),
+    button(CURVE_BACK, "返回", 500, 683, 52, 38),
+    button(CURVE_PREV, "上页", 558, 683, 43, 38),
+    button(CURVE_NEXT, "下页", 607, 683, 43, 38),
+    button(CURVE_SESSION, "单路验证", 656, 683, 80, 38),
+    button(CURVE_CONTROL, "曲线接管", 742, 683, 80, 38),
     button(THERMAL, "温度着色", 856, 147, 52, 34),
     button(SPIN, "风扇动画", 856, 288, 52, 34),
     button(HEADER_FIRST, "顶部左侧风扇接口", 616, 394, 292, 35),
@@ -516,7 +517,7 @@ impl App {
             NAME_FIRST..=RESET_NAMES => self.names.enabled(id, &self.settings),
             RENAME_FAN => d.fans.installed(self.fan_slot),
             OPEN_DETAIL => self.panel != Panel::Fans || d.fans.installed(self.fan_slot),
-            CURVE_SESSION | CURVE_LIVE..=CURVE_NEXT => self.curve.enabled(id, self),
+            CURVE_SESSION | CURVE_CONTROL | CURVE_LIVE..=CURVE_NEXT => self.curve.enabled(id, self),
             AUTO => !self.preview,
             ADMIN => !self.preview && !self.admin,
             _ => true,
@@ -888,8 +889,8 @@ fn refresh(hwnd: HWND) {
             if b.id == CURVE_SAVE && with_app(|a| a.preview) {
                 SetWindowTextW(btn, w!("暂存曲线"));
             }
-            if b.id == CURVE_SESSION {
-                SetWindowTextW(btn, wide(with_app(App::fan_session_label)).as_ptr());
+            if matches!(b.id, CURVE_SESSION | CURVE_CONTROL) {
+                SetWindowTextW(btn, wide(with_app(|a| a.fan_session_label(b.id))).as_ptr());
             }
             if b.id == INSTALL {
                 let installed = with_app(|a| a.settings.dynamics.fans.installed(a.fan_slot));
@@ -1133,7 +1134,7 @@ fn command(hwnd: HWND, id: usize) {
         return;
     }
     match id {
-        CURVE_SESSION | CURVE_CUSTOM | CURVE_LIVE..=CURVE_NEXT => curve_ui::curve_command(hwnd, id),
+        CURVE_LIVE..=CURVE_CONTROL => curve_ui::curve_command(hwnd, id),
         ALL_FLOWS => {
             change_app(|a| {
                 if a.panel == Panel::Fans {
@@ -1271,6 +1272,7 @@ fn sync_scene(hwnd: HWND) {
 }
 
 fn poll(hwnd: HWND) {
+    curve_ui::poll_session(hwnd);
     let (redraw, fan_changed, moving) = change_app(|a| {
         let show_history = a.panel == Panel::History
             && unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 };

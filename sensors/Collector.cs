@@ -107,9 +107,15 @@ internal static class Collector
         // arguments as commands and cannot be switched into the test mode.
         if (args.Length != 0)
         {
-            if (args.Length != 1 || (args[0] != "--fan-demo" && args[0] != "--fan-test"))
-                return 2;
-            return ProbeWindow.Open(args[0] == "--fan-demo");
+            if (args.Length != 1) return 2;
+            switch (args[0])
+            {
+                case "--fan-demo": return ProbeWindow.Open(true, false);
+                case "--fan-test": return ProbeWindow.Open(false, false);
+                case "--fan-curve-demo": return ProbeWindow.Open(true, true);
+                case "--fan-curve": return ProbeWindow.Open(false, true);
+                default: return 2;
+            }
         }
         Console.OutputEncoding = new UTF8Encoding(false);
         var json = new JavaScriptSerializer();

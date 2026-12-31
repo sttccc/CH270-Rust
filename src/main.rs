@@ -11,10 +11,10 @@ use windows_sys::Win32::System::Console::{
 // Reject mixed invocations before handing off to another parser (including
 // --check --test). A fan session never starts the screen or tray worker.
 fn fan_route(args: &[String]) -> io::Result<Option<FanSession>> {
-    for session in [FanSession::Demo, FanSession::Supervised] {
+    for session in FanSession::ALL {
         if args.iter().any(|arg| arg == session.argument()) {
             if args.len() != 1 {
-                return Err(io::Error::other("--fan-demo 和 --fan-test 只能单独使用"));
+                return Err(io::Error::other("风扇验证和曲线接管参数只能单独使用"));
             }
             return Ok(Some(session));
         }
@@ -81,7 +81,8 @@ mod tests {
             "--configure-login",
         ] {
             assert_eq!(fan_route(&[arg.into()]).unwrap(), None);
-            for flag in ["--fan-test", "--fan-demo"] {
+            for mode in FanSession::ALL {
+                let flag = mode.argument();
                 assert!(fan_route(&[flag.into(), arg.into()]).is_err());
                 assert!(fan_route(&[arg.into(), flag.into()]).is_err());
             }
@@ -89,11 +90,14 @@ mod tests {
         for (flag, session) in [
             ("--fan-demo", FanSession::Demo),
             ("--fan-test", FanSession::Supervised),
+            ("--fan-curve-demo", FanSession::CurveDemo),
+            ("--fan-curve", FanSession::Curve),
         ] {
             assert_eq!(fan_route(&[flag.into()]).unwrap(), Some(session));
-            assert!(fan_route(&[flag.into(), flag.into()]).is_err());
+            for other in FanSession::ALL {
+                assert!(fan_route(&[flag.into(), other.argument().into()]).is_err());
+            }
             assert!(fan_route(&["--check".into(), "--test".into(), flag.into()]).is_err());
         }
-        assert!(fan_route(&["--fan-test".into(), "--fan-demo".into()]).is_err());
     }
 }

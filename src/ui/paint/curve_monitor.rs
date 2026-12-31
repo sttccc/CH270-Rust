@@ -109,13 +109,12 @@ impl Canvas {
         );
         self.text(
             (500, 648, 408, 19),
-            match fan_session(a.preview, a.admin) {
-                ch270::sensors::FanSession::Demo => {
-                    "实机验证请在管理员终端运行 .\\ch270.exe --fan-test"
-                }
-                ch270::sensors::FanSession::Supervised => {
-                    "单路验证将在独立窗口打开，确认接线后再试转。"
-                }
+            if a.preview || !a.admin {
+                "模拟接管使用草稿。实机入口需管理员权限。"
+            } else if a.curve.draft != a.settings.curves {
+                "草稿尚未保存。请先返回保存或撤销草稿。"
+            } else {
+                "先验证接线。曲线接管使用已保存曲线，需在独立窗口确认。"
             },
             13,
             false,

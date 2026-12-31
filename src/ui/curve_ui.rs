@@ -27,20 +27,34 @@ pub(super) const CURVE_PREV: usize = 231;
 pub(super) const CURVE_NEXT: usize = 232;
 pub(super) const CURVE_CUSTOM: usize = 233;
 pub(super) const CURVE_SESSION: usize = 234;
+pub(super) const CURVE_CONTROL: usize = 235;
 
-pub(super) fn fan_session(preview: bool, admin: bool) -> FanSession {
-    if admin && !preview {
-        FanSession::Supervised
-    } else {
-        FanSession::Demo
+pub(super) fn fan_session(id: usize, preview: bool, admin: bool) -> FanSession {
+    match (id, admin && !preview) {
+        (CURVE_CONTROL, true) => FanSession::Curve,
+        (CURVE_CONTROL, false) => FanSession::CurveDemo,
+        (CURVE_SESSION, true) => FanSession::Supervised,
+        _ => FanSession::Demo,
+    }
+}
+
+// Capture the curve once. Editing a draft or changing the preview temperature
+// while the dialog is open cannot change its profile or its live inputs.
+pub(super) fn session_profile(mode: FanSession, saved: &Curves, draft: &Curves) -> Option<Curves> {
+    match mode {
+        FanSession::Curve => Some(saved.clone()),
+        FanSession::CurveDemo => Some(draft.clone()),
+        FanSession::Supervised | FanSession::Demo => None,
     }
 }
 
 impl App {
-    pub(super) fn fan_session_label(&self) -> &'static str {
-        match fan_session(self.preview, self.admin) {
+    pub(super) fn fan_session_label(&self, id: usize) -> &'static str {
+        match fan_session(id, self.preview, self.admin) {
             FanSession::Demo => "模拟试转",
             FanSession::Supervised => "单路验证",
+            FanSession::CurveDemo => "模拟接管",
+            FanSession::Curve => "曲线接管",
         }
     }
 }
@@ -124,7 +138,7 @@ impl Editor {
     }
     pub fn enabled(&self, id: usize, a: &App) -> bool {
         match id {
-            CURVE_SESSION => self.session.is_none(),
+            CURVE_SESSION | CURVE_CONTROL => self.session.is_none(),
             CURVE_PREV => self.page > 0,
             CURVE_NEXT => {
                 (self.page + 1) * paint::curve_monitor::PER_PAGE < a.status.snapshot.controls.len()
@@ -132,7 +146,7 @@ impl Editor {
             CURVE_RPM => !a.status.snapshot.fans.is_empty(),
             CURVE_DELETE => self.draft.mode != Profile::Fixed && self.line().len() > 2,
             CURVE_LINE_CPU | CURVE_LINE_GPU => self.draft.mode == Profile::Mix,
-            CURVE_SAVE => self.draft != a.settings.curves,
+            CURVE_SAVE => !a.preview || self.draft != a.settings.curves,
             _ => true,
         }
     }
@@ -348,11 +362,21 @@ pub(super) fn curve_command(hwnd: HWND, id: usize) {
         return;
     }
     match id {
-        CURVE_SESSION => {
-            let mode = with_app(|a| fan_session(a.preview, a.admin));
+        CURVE_SESSION | CURVE_CONTROL => {
+            let (mode, profile) = with_app(|a| {
+                let mode = fan_session(id, a.preview, a.admin);
+                (
+                    mode,
+                    session_profile(mode, &a.settings.curves, &a.curve.draft),
+                )
+            });
+            if mode == FanSession::Curve && with_app(|a| a.curve.draft != a.settings.curves) {
+                error(hwnd, "请先返回曲线页保存或撤销草稿，再打开实机调速。");
+                return;
+            }
             // Deployment and waiting stay off the UI thread. Dropping the
-            // handle on window close does not terminate an active dialog.
-            match thread::Builder::new().spawn(move || mode.run()) {
+            // handle never kills the helper during recovery.
+            match thread::Builder::new().spawn(move || mode.run_with_profile(profile.as_ref())) {
                 Ok(handle) => change_app(|a| a.curve.session = Some(handle)),
                 Err(e) => error(hwnd, &format!("无法打开风扇验证窗口。{e}")),
             }
@@ -387,11 +411,16 @@ pub(super) fn curve_command(hwnd: HWND, id: usize) {
             let result = change_app(|a| {
                 let mut s = a.settings.clone();
                 s.curves = a.curve.draft.clone();
-                a.apply_settings(s)?;
+                if !a.preview && s == a.settings {
+                    // Explicitly persist a migrated profile with default nodes.
+                    s.save()?;
+                } else {
+                    a.apply_settings(s)?;
+                }
                 a.curve.message = if a.preview {
                     "已暂存，仅本次预览有效"
                 } else {
-                    "已保存，未接管实体风扇"
+                    "已保存，不影响已打开的调速会话"
                 };
                 Ok::<_, io::Error>(())
             });
@@ -403,13 +432,7 @@ pub(super) fn curve_command(hwnd: HWND, id: usize) {
     }
     refresh(hwnd);
 }
-pub(super) fn refresh_live(hwnd: HWND) {
-    let panel = with_app(|a| a.panel);
-    let ids: &[usize] = match panel {
-        Panel::Curves => &[CURVE_RPM],
-        Panel::History => &[CURVE_PREV, CURVE_NEXT, CURVE_SESSION],
-        _ => return,
-    };
+pub(super) fn poll_session(hwnd: HWND) {
     if with_app(|a| {
         a.curve
             .session
@@ -422,6 +445,15 @@ pub(super) fn refresh_live(hwnd: HWND) {
     {
         error(hwnd, &e.to_string());
     }
+}
+
+pub(super) fn refresh_live(hwnd: HWND) {
+    let panel = with_app(|a| a.panel);
+    let ids: &[usize] = match panel {
+        Panel::Curves => &[CURVE_RPM],
+        Panel::History => &[CURVE_PREV, CURVE_NEXT, CURVE_SESSION, CURVE_CONTROL],
+        _ => return,
+    };
     for &id in ids {
         let enabled = with_app(|a| a.enabled(id));
         unsafe {

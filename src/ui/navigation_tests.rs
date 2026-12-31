@@ -66,7 +66,7 @@ fn curves_have_one_tab_with_a_roundtrip_to_history() {
                 CURVE_CUSTOM | CURVE_LIVE..=CURVE_HISTORY => {
                     assert_eq!(button.visible(panel), panel == Panel::Curves)
                 }
-                CURVE_SESSION | CURVE_BACK..=CURVE_NEXT => {
+                CURVE_SESSION | CURVE_CONTROL | CURVE_BACK..=CURVE_NEXT => {
                     assert_eq!(button.visible(panel), panel == Panel::History)
                 }
                 _ => {}
@@ -91,16 +91,48 @@ fn curves_have_one_tab_with_a_roundtrip_to_history() {
 #[test]
 fn fan_session_is_demo_only_in_every_preview_and_without_elevation() {
     use ch270::sensors::FanSession;
-    assert_eq!(fan_session(true, true), FanSession::Demo);
-    assert_eq!(fan_session(true, false), FanSession::Demo);
-    assert_eq!(fan_session(false, false), FanSession::Demo);
-    assert_eq!(fan_session(false, true), FanSession::Supervised);
+    for (id, demo, real) in [
+        (CURVE_SESSION, FanSession::Demo, FanSession::Supervised),
+        (CURVE_CONTROL, FanSession::CurveDemo, FanSession::Curve),
+    ] {
+        assert_eq!(fan_session(id, true, true), demo);
+        assert_eq!(fan_session(id, true, false), demo);
+        assert_eq!(fan_session(id, false, false), demo);
+        assert_eq!(fan_session(id, false, true), real);
+        let b = BUTTONS.iter().find(|b| b.id == id).unwrap();
+        assert!(Panel::History.contains(b.x, b.y));
+        assert!(Panel::History.contains(b.x + b.w - 1, b.y + b.h - 1));
+        assert!(b.w >= 80);
+        assert_eq!(SectionTabs::default().navigate(Panel::History, b.id), None);
+    }
+}
 
-    let b = BUTTONS.iter().find(|b| b.id == CURVE_SESSION).unwrap();
-    assert!(Panel::History.contains(b.x, b.y));
-    assert!(Panel::History.contains(b.x + b.w - 1, b.y + b.h - 1));
-    assert!(b.w >= 80);
-    assert_eq!(SectionTabs::default().navigate(Panel::History, b.id), None);
+#[test]
+fn physical_curve_uses_saved_settings_while_demo_captures_the_exact_draft() {
+    use ch270::{curves::Curves, sensors::FanSession};
+    let saved = Curves {
+        fixed: 72,
+        ..Default::default()
+    };
+    let mut draft = Curves {
+        fixed: 39,
+        ..Default::default()
+    };
+    let real = session_profile(FanSession::Curve, &saved, &draft);
+    let simulated = session_profile(FanSession::CurveDemo, &saved, &draft);
+    assert_eq!(real.as_ref(), Some(&saved));
+    assert_eq!(simulated.as_ref(), Some(&draft));
+    draft.cpu.clear();
+    assert!(simulated.unwrap().valid());
+    // Invalid edits must reach validation intact and never select defaults.
+    assert!(
+        !session_profile(FanSession::CurveDemo, &saved, &draft)
+            .unwrap()
+            .valid()
+    );
+    for mode in [FanSession::Supervised, FanSession::Demo] {
+        assert_eq!(session_profile(mode, &saved, &draft), None);
+    }
 }
 
 #[test]
