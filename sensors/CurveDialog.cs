@@ -237,7 +237,18 @@ internal sealed class CurveDialog : Form
         catch (InvalidOperationException) { interrupted = true; }
     }
 
-    private void Progress(string message) { Post(delegate { details.Text = message; }); }
+    private void Progress(string message)
+    {
+        Post(delegate
+        {
+            if (message.StartsWith(Probe.RecoveryLabel, StringComparison.Ordinal))
+            {
+                stage.Text = Probe.RecoveryLabel;
+                expiry.Text = "已请求释放  ·  等待转速稳定";
+            }
+            details.Text = message;
+        });
+    }
 
     private void Finish(Step step, ProbeResult result)
     {

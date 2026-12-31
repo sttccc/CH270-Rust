@@ -1,6 +1,6 @@
 # CH270 Rust
 
-**v0.6.0-alpha.2 本地开发预览 · Windows 10 / 11 x64**　[English](#english)
+**v0.6.0-alpha.2.1 本地开发预览 · Windows 10 / 11 x64**　[English](#english)
 
 **GitHub 正式版 v0.5.12**　[下载 ZIP](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.12/CH270-Rust-v0.5.12-Windows-x64.zip) · [SHA-256 校验文件](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.12/CH270-Rust-v0.5.12-Windows-x64.zip.sha256) · [发布说明](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.12)
 
@@ -8,7 +8,7 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 
 **正式版解压后运行 `ch270.exe`。** 可以使用 PawnIO、HWiNFO 或已有的 DeepCool 传感器服务，NVIDIA 显卡还可单独使用 NVML。升级时请从托盘退出旧版。只想看 3D 界面时，可运行 `.\ch270.exe --preview` 与旧版并行，不写屏、不保存设置、不更新登录任务。
 
-**想试用风扇调控？** v0.6.0 Alpha 2 尚未正式发布。请用本地开发包或[从源码构建](#从源码构建)，运行 `.\ch270.exe --preview` 后按 `F7` 打开[风扇曲线预演](#风扇曲线预演)。v0.5.12 正式包没有此入口。曲线不会自动下发。可用 `.\ch270.exe --fan-curve-demo` 离线演练[持续调速](#持续调速)。
+**想试用风扇调控？** v0.6.0 Alpha 2.1 尚未正式发布。请用本地开发包或[从源码构建](#从源码构建)，运行 `.\ch270.exe --preview` 后按 `F7` 打开[风扇曲线预演](#风扇曲线预演)。v0.5.12 正式包没有此入口。曲线不会自动下发。可用 `.\ch270.exe --fan-curve-demo` 离线演练[持续调速](#持续调速)。
 
 ![CH270 Rust v0.5.12 开启主界面气流后的整机视图，青绿色标示进风，浅橙色标示排风](docs/images/CH270-home-airflow.png)
 
@@ -73,7 +73,7 @@ v0.5.12 正式版一并收录 v0.5.10 的导航改进和 v0.5.11 的预览与采
 
 ## 风扇曲线预演
 
-在 **v0.6.0 Alpha 2** 中按 `F7`，或打开 **机箱 → 风扇调控**。目标占空比是按曲线算出的百分比，供比较散热方案使用。编辑、保存和暂存曲线均不向风扇控制器发送指令。
+在 **v0.6.0 Alpha 2.1** 中按 `F7`，或打开 **机箱 → 风扇调控**。目标占空比是按曲线算出的百分比，供比较散热方案使用。编辑、保存和暂存曲线均不向风扇控制器发送指令。
 
 1. **选择温度输入。**「实时」跟随传感器。没有读数也能试「待机」「游戏」「CPU 渲染」，或在「自定义」输入 CPU、GPU 两个整数温度，例如 `65，72`（各 20–100 °C）。模拟数据仅用于曲线计算。
 2. **选择模式。** 默认「混合取高」分别算出 CPU 和 GPU 的需求，取较大的百分比。试用默认曲线时，「游戏」由 GPU 主导，目标 78%，「CPU 渲染」由 CPU 主导，目标 87%。缺少任一路温度时，混合目标显示 `--`。也可以选「仅 CPU」「仅 GPU」，或用「固定」直接指定百分比。
@@ -85,7 +85,7 @@ v0.5.12 正式版一并收录 v0.5.10 的导航改进和 v0.5.11 的预览与采
 
 ## 持续调速
 
-**本地 Alpha 2，实体风扇响应与恢复尚未验证。** 首次使用请先演练。打开窗口、编辑曲线、保存设置和登录都不会自动调速。
+**本地 Alpha 2.1，实体风扇响应与恢复尚未验证。** 首次使用请先演练。打开窗口、编辑曲线、保存设置和登录都不会自动调速。
 
 | 使用场景 | 入口 | 方案来源 |
 | --- | --- | --- |
@@ -94,7 +94,7 @@ v0.5.12 正式版一并收录 v0.5.10 的导航改进和 v0.5.11 的预览与采
 
 1. **核对设备。** 仅限 MS-7E92、NCT6687DR、PawnIO 和独立接到 `SYS_FAN1` 的一把机箱风扇。排除水泵、CPU 风扇和分线器。先确认 FanControl、MSI Center 等调速程序和后台服务已退出。程序会拦截已知冲突，无法识别所有控制者，也不会替你停服务。
 2. **选择曲线。** 自定义方案在正常模式的 F7 中保存。独立入口首次使用内置方案时，窗口会标明「内置」并要求确认，不改原设置。配置损坏或只有部分曲线字段时会拒绝启动。活动曲线须单调不降，固定值须大于零。CPU 取主板 CPU Core，GPU 或混合取高另需 NVML 的 NVIDIA 显卡 0 温度。独立调速不使用 F5 绑定和演示负载。启动时确定方案，运行中修改设置下次才生效。
-3. **检查和试转。** 在低负载下点击「只读检查」。确认原模式、指令、占空比和实测 RPM，勾选确认，60 秒内点击「全速试转」并再次确认。目标为 100% 约 3 秒。手动模式须核对指令和输出，试转后还必须读回原模式、原指令并观察转速回落。
+3. **检查和试转。** 在低负载下点击「只读检查」。确认原模式、指令、占空比和实测 RPM，勾选确认，60 秒内点击「全速试转」并再次确认。目标为 100% 约 3 秒。释放后只读观察最多 15 秒，每半秒采样，连续两次稳定再核对控制器原模式与指令。手动模式须核对指令和输出，试转后还必须读回原模式、原指令并观察转速回落。
 4. **开始持续调速。** 试转通过后 60 秒内单独点击「开始持续调速」。从满速起步，约每秒一次。输出下限为 40% 和接管前输出的较高值。目标升高立即跟随，连续三次要求降速后每次最多降 5 个百分点。CPU 或参与计算的 GPU 达到 80 °C、系统达到 60 °C 时请求满速。这些是本开发版选择的限制。
 5. **停止并核实。** 可以最小化，需全程在场。点击「停止并恢复」或关闭调速窗口后，等待读回结果。原来是手动就恢复手动，原程序不会自动重启。读数丢失、检测到冲突、通信超时、锁屏和挂起通知也会触发恢复尝试。**驱动阻塞、强制结束助手或断电都可能留下最后的输出。** 恢复无法验证时，请检查转速，必要时重启并核对 BIOS。
 
@@ -361,7 +361,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 | v0.5.11 · 随 v0.5.12 发布 | 预览按程序路径复用，关闭预览释放连接，分组显示采集异常和最近成功时间，复用未变化的数显图像。 |
 | [v0.5.12 · 正式版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.12) | 新增可单独开关的主界面气流、随视角遮挡的局部薄雾、模型选扇和布局页转速绑定。合入 v0.5.10 和 v0.5.11 的改进。 |
 | v0.5.13 · 本地开发预览 | 曲线预演、实测转速对照、近 5 分钟温度趋势和候选控制通道。尚未正式发布。 |
-| v0.6.0 Alpha 2 · 本地开发预览 | SYS_FAN1 曲线调速、离线模拟、限时试转和恢复回读。实机尚待验证。 |
+| v0.6.0 Alpha 2.1 · 本地开发预览 | SYS_FAN1 曲线调速、离线模拟、限时试转和恢复回读。实机尚待验证。 |
 
 后续验证计划见[开发路线](ROADMAP.md)。
 
@@ -473,7 +473,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 .\build.ps1 -Package
 ```
 
-当前源码的构建结果位于 `dist\preview\CH270-Rust-v0.6.0-alpha.2-Windows-x64\`。使用 `-Package` 时，`CH270-Rust-v0.6.0-alpha.2-Windows-x64.zip` 及其 `.sha256` 文件会生成在 `dist\packages\`。[GitHub Actions](https://github.com/sttccc/CH270-Rust/actions/workflows/windows.yml) 会对主分支、拉取请求和 `v*` 标签执行格式检查、Clippy、单元测试与打包。云端任务不写入硬件，正式的下载文件请从 Releases 获取。
+当前源码的构建结果位于 `dist\preview\CH270-Rust-v0.6.0-alpha.2.1-Windows-x64\`。使用 `-Package` 时，`CH270-Rust-v0.6.0-alpha.2.1-Windows-x64.zip` 及其 `.sha256` 文件会生成在 `dist\packages\`。[GitHub Actions](https://github.com/sttccc/CH270-Rust/actions/workflows/windows.yml) 会对主分支、拉取请求和 `v*` 标签执行格式检查、Clippy、单元测试与打包。云端任务不写入硬件，正式的下载文件请从 Releases 获取。
 
 - 主程序使用 Rust 2024、MSVC x64 工具链和 Windows SDK。sensors/Collector.cs 使用 .NET Framework 自带的 x64 C# 编译器构建。采集子进程只接受读取请求，通过标准输入输出和 Rust 传输数据。用 `build.ps1` 构建会把采集模块、所需 DLL 和校验清单嵌入主程序。直接使用 `cargo build` 的开发版不含 PawnIO 采集组件，不能注册管理员登录任务。
 - 有完整依赖缓存时可加 `-Offline`。`sensors/packages.json` 列出了每个 NuGet 包的版本、文件及 SHA-256。第三方许可与源码说明随包附在 licenses 目录。
@@ -497,7 +497,7 @@ CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGI
 
 Verify the ZIP against the SHA-256 file and extract it to a permanent folder. Exit the old controller from the tray before starting `ch270.exe`. To try the new UI alongside an older installation, run `.\ch270.exe --preview` in PowerShell. Preview mode leaves the display, saved settings and startup entry unchanged.
 
-### Fan curve preview in the local v0.6.0-alpha.2 build
+### Fan curve preview in the local v0.6.0-alpha.2.1 build
 
 This development build has not been released. Use a local build with `.\ch270.exe --preview` and press `F7` to open **机箱 → 风扇调控**. The stable v0.5.12 download does not include this page.
 
@@ -505,11 +505,11 @@ Compare live temperatures with idle, gaming, CPU rendering or custom inputs. The
 
 Compare the estimate with measured RPM or open **趋势与通道** for five minutes of real temperatures and any candidate motherboard controls reported through PawnIO. Readings do not establish fan wiring or write support. **保存曲线** saves the profile in normal mode. **暂存曲线** keeps it in memory until the preview exits. Editing or saving curves never starts a physical fan test.
 
-### Attended curve control in Alpha 2
+### Attended curve control in Alpha 2.1
 
 Use `.\ch270.exe --fan-curve-demo` to rehearse with simulated data. Hardware operation remains unverified. The separate elevated `.\ch270.exe --fan-curve` window requires PawnIO and one independently wired case fan on SYS_FAN1 of the MS-7E92 with NCT6687DR. It uses your saved F7 profile. If no profile exists, you can explicitly opt into the built-in mixed curve for this session only. Incomplete profiles block startup. Exit competing controllers and their services first. CPU uses the board's CPU Core reading. GPU and mixed profiles require NVIDIA GPU 0 via NVML.
 
-Stay present. Check the original mode and feedback, acknowledge the wiring and confirm a three-second full-speed test. Only after verified recovery can you start continuous control separately. It begins at full speed with a floor of at least 40% and the original duty. Stop from the dialog and check the read-back. An initially manual header returns to its original manual command. Terminating the helper or blocking the driver can leave the last duty in effect. Control never starts automatically at logon.
+Stay present. Check the original mode and feedback, acknowledge the wiring and confirm a three-second full-speed test. The read-only check after release allows up to 15 seconds for the fan to slow down. It requires two consecutive stable readings and a separate check of the original mode and command. Only after verified recovery can you start continuous control separately. It begins at full speed with a floor of at least 40% and the original duty. Stop from the dialog and check the read-back. An initially manual header returns to its original manual command. Terminating the helper or blocking the driver can leave the last duty in effect. Control never starts automatically at logon.
 
 ### Single case fan test
 

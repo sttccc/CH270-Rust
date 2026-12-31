@@ -190,7 +190,7 @@ internal static class ProbeTests
 
     // A fresh fake device per step. Simulate a manual baseline even after the
     // competing services have stopped. Never instantiate a real board here.
-    private sealed class CurveFan : ProbeChannel
+    private class CurveFan : ProbeChannel
     {
         internal string Fault;
         internal bool Automatic;
@@ -253,6 +253,93 @@ internal static class ProbeTests
             if (Fault == "late pipe") Time += 1700;
             if (Fault == "hot GPU") return "target 95 40 855";
             return "target " + (Duty - 5) + " 40 500";
+        }
+    }
+
+    // Replay the manual SYS_FAN1 observation. Duty returns to 26% at release,
+    // but the tach can still read 2043 RPM three seconds later. Keep the raw
+    // register report separate so it cannot count as a second timed sample.
+    private sealed class LaggingFan : CurveFan
+    {
+        internal long ReleasedAt, InspectedAt = -1;
+        internal long LastPoll = -1;
+        internal bool Regular = true;
+        private int polls;
+
+        internal override void Release()
+        {
+            base.Release();
+            ReleasedAt = Now;
+        }
+        private int Rpm()
+        {
+            if (Active) return 1237;
+            if (Releases == 0) return 966;
+            long ms = Now - ReleasedAt;
+            if (Fault == "stuck high") return 2043;
+            if (Fault == "last sample only") return ms < 15000 ? 2043 : 966;
+            if (Fault == "first dip" && polls == 1) return 966;
+            if (ms >= 8000) return 966;
+            // At 7.5 s the tach is still just outside the baseline tolerance.
+            return 2043 - (int)Math.Max(0, ms - 3000) / 5;
+        }
+        internal override FanReading Read()
+        {
+            if (Releases > 0)
+            {
+                Regular &= polls == 0 ? Now - ReleasedAt <= 500 : Now - LastPoll == 500;
+                LastPoll = Now;
+                polls++;
+            }
+            return new FanReading(Rpm(), Duty, 50, 42);
+        }
+        internal override FanState Inspect()
+        {
+            if (Releases == 0) return base.Inspect();
+            InspectedAt = Now;
+            int rpm = Fault == "bad final report" ? 2043 : Rpm();
+            return new FanState(true, (int)Math.Round(Duty * 2.55), new FanReading(rpm, Duty, 50, 42));
+        }
+    }
+
+    private static void Recovery()
+    {
+        Action<string> log = delegate {};
+        Func<bool> keep = () => false;
+        foreach (bool follow in new[] { false, true })
+        foreach (string fault in new[] { "slow decay", "first dip", "stuck high", "last sample only", "bad final report" })
+        {
+            string name = (follow ? "curve " : "pulse ") + fault;
+            string scenario = follow ? "slow decay" : fault;
+            LaggingFan f = null;
+            using (var e = new CurveEngine(true, () => f = new LaggingFan { Fault = scenario },
+                line => line == null ? "curve1 demo mix 50" : f.Estimate(line)))
+            {
+                Assert(e.Check(keep, log).Ok && f.Starts == 0, name + " baseline");
+                var result = e.Test(keep, log);
+                if (follow)
+                {
+                    Assert(result.Ok, name + " prerequisite pulse");
+                    scenario = fault;
+                    result = e.Control(() => f.Cancel(), log);
+                }
+                bool timeout = fault == "stuck high" || fault == "last sample only";
+                Assert(result.Ok == (!timeout && fault != "bad final report"), name + " " + result.Summary);
+                Assert(f.Starts == 1 && f.Releases == 1 && f.Applied == (follow ? 8 : 0) &&
+                    f.ReleasedAt - f.StartTime == (follow ? 8500 : 3000), name + " unchanged release deadline");
+                long elapsed = f.Now - f.ReleasedAt;
+                Assert(timeout ? elapsed >= 14500 && elapsed <= 15500 : elapsed == 8500, name + " observation time");
+                Assert(f.Regular && f.LastPoll == f.Now, name + " poll spacing");
+                Assert(f.InspectedAt == f.Now, name + " independent final report");
+                if (timeout)
+                    Assert(result.Summary.Contains("转速") &&
+                        (result.Summary.Contains("请核实") || result.Summary.Contains("检查")), name + " warning");
+                if (!result.Ok)
+                {
+                    var failed = f;
+                    Assert(!e.Control(keep, log).Ok && f == failed, name + " failed recovery disarms");
+                }
+            }
         }
     }
 
@@ -321,6 +408,7 @@ internal static class ProbeTests
         InitialControl();
         Mapping();
         Curves();
+        Recovery();
         var read = new Fake();
         Assert(read.Test(false).Ok && read.Pulses == 0 && read.Releases == 0, "preflight never writes");
         var success = new Fake();

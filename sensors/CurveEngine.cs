@@ -233,17 +233,10 @@ internal sealed class CurveEngine : IDisposable
 
         // Even on stop or a broken pipe, get independent evidence of restoration.
         FanReading? lastReading = null;
+        bool stable = false;
         try
         {
-            FanReading r = fan.Read();
-            for (int i = 0; i < 6 && !Probe.Settled(original.Feedback, r); i++)
-            {
-                progress("已请求恢复，正在核对原模式和转速…\r\n" + r);
-                fan.Wait(500);
-                r = fan.Read();
-            }
-            r.Check(true);
-            lastReading = r;
+            stable = Probe.ObserveRecovery(fan, original, true, progress, out lastReading);
         }
         catch (Exception ex) { issue = issue ?? ex.Message; }
         try
@@ -253,8 +246,10 @@ internal sealed class CurveEngine : IDisposable
             if (released && original.Manual == after.Manual && original.Command == after.Command &&
                 lastReading.HasValue && Probe.Settled(lastReading.Value, after.Feedback) && (!after.Manual || Math.Abs(after.Command / 2.55 - after.Feedback.Duty) <= 2))
             {
+                if (!stable || !Probe.Settled(original.Feedback, after.Feedback))
+                    return new ProbeResult(false, "原" + Mode(original) + "模式与指令已回读，转速或输出未确认稳定，请核实。\r\n"
+                        + after.Feedback + (issue == null ? "" : "\r\n" + issue));
                 string result = "已恢复原" + Mode(original) + "模式，原指令已回读。\r\n" + after.Feedback;
-                if (!Probe.Settled(original.Feedback, after.Feedback)) issue = issue ?? "转速或输出与接管前偏差较大，请核实。";
                 return new ProbeResult(issue == null, issue == null ? result : issue + "\r\n" + result);
             }
         }
@@ -274,7 +269,8 @@ internal sealed class CurveEngine : IDisposable
         private double Rpm()
         {
             double goal = 967 + (duty - 26) * 12;
-            return initial + (goal - initial) * Math.Min(1.0, (Now - changed) / 1500.0);
+            // Exercise a coast-down longer than the old three-second window.
+            return initial + (goal - initial) * Math.Min(1.0, (Now - changed) / (active ? 1500.0 : 6500.0));
         }
         private void Set(bool enabled, int value)
         {

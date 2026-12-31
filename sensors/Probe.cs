@@ -64,6 +64,8 @@ internal abstract class ProbeChannel : IDisposable
 internal static class Probe
 {
     internal const int Duration = 3000;
+    private const int RecoveryMs = 15000;
+    internal const string RecoveryLabel = "正在核对恢复";
     internal const string Warning = "无法核实自动模式恢复。请停止测试，检查转速，必要时重启并核对 BIOS。";
 
     internal static ProbeResult Run(bool demo, int header, bool pulse, Func<bool> cancelled, Action<string> progress)
@@ -184,20 +186,11 @@ internal static class Probe
         catch (Exception e) { issue = e.Message; }
 
         // Do not infer firmware ownership from the library's local ControlMode.
-        bool restored = false, consistent = false;
+        bool restored = false, consistent = false, stable = false;
         FanReading? end = null;
         try
         {
-            for (int n = 0; n < 7; n++)
-            {
-                var sample = Sample(channel);
-                end = sample;
-                // Cancellation ends the pulse immediately. Keep observing the
-                // released fan for a bounded coast-down even after a stop.
-                if (Settled(baseline, sample) || n == 6) break;
-                progress("已请求恢复，等待转速回落…\r\n" + sample);
-                channel.Wait(500);
-            }
+            stable = ObserveRecovery(channel, state, false, progress, out end);
         }
         catch (Exception e) { issue = issue ?? e.Message; }
 
@@ -205,25 +198,54 @@ internal static class Probe
         {
             // Inspect even after a failed sensor update or a cancelled pulse.
             var after = channel.Inspect();
+            after.Feedback.Check();
             restored = after.Command == state.Command && after.Manual == state.Manual;
-            consistent = end.HasValue && Settled(after.Feedback, end.Value);
+            consistent = end.HasValue && Settled(after.Feedback, end.Value) &&
+                (!after.Manual || Math.Abs(after.Command / 2.55 - after.Feedback.Duty) <= 2);
             if (!consistent) issue = issue ?? "释放后的报告与读数不一致，请检查转速。";
             end = after.Feedback;
         }
         catch (Exception e) { issue = issue ?? e.Message; }
 
         bool response = peak >= baseline.Rpm + Math.Max(100, baseline.Rpm / 10);
-        bool settled = consistent && end.HasValue && Settled(baseline, end.Value);
+        bool settled = stable && consistent && end.HasValue && Settled(baseline, end.Value);
         bool verified = released && restored && settled;
         string mode = state.Manual ? "手动" : "自动";
         string summary = String.Format("试转前   {0} RPM   ·   {1}%\r\n试转中   {2}\r\n释放后   {3}\r\n{4}",
             baseline.Rpm, baseline.Duty, peak == 0 ? "未观察到满速反馈" : peak + " RPM 峰值",
             end.HasValue ? end.Value.Rpm + " RPM   ·   " + end.Value.Duty + "%" : "未取得反馈",
             !released || !restored ? Warning.Replace("自动", mode) : settled ? mode + "模式与原指令已回读，转速已回落到基线附近。"
-                : mode + "模式与原指令已回读，转速或输出尚未回到基线附近，请核实。");
+                : mode + "模式与原指令已回读，转速或输出未确认稳定，请核实。");
         if (issue != null) summary += "\r\n" + issue;
         else if (!response) summary += "\r\n未观察到明确的转速上升，请核对接口。";
         return new ProbeResult(verified && response && issue == null, summary);
+    }
+
+    // Only called after Release. A tachometer can still report rising RPM
+    // several seconds after PWM has returned to the initial value.
+    internal static bool ObserveRecovery(ProbeChannel channel, FanState original, bool monitoring,
+        Action<string> progress, out FanReading? last)
+    {
+        last = null;
+        long start = channel.Now;
+        int consecutive = 0;
+        while (channel.Now - start <= RecoveryMs)
+        {
+            var sample = channel.Read();
+            sample.Check(monitoring);
+            last = sample;
+            long elapsed = channel.Now - start;
+            if (elapsed > RecoveryMs) break;
+            bool matches = Settled(original.Feedback, sample) &&
+                (!original.Manual || Math.Abs(original.Command / 2.55 - sample.Duty) <= 2);
+            consecutive = matches ? consecutive + 1 : 0;
+            if (consecutive >= 2) return true;
+            progress(String.Format("{0}  ·  {1:0.0} / 15 秒  ·  只读\r\n原转速 {2} RPM  ·  原输出 {3}%\r\n当前 {4}",
+                RecoveryLabel, elapsed / 1000.0, original.Feedback.Rpm, original.Feedback.Duty, sample));
+            if (channel.Now - start + 500 > RecoveryMs) break;
+            channel.Wait(500);
+        }
+        return false;
     }
 
     internal static bool Settled(FanReading before, FanReading after)

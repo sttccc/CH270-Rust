@@ -233,7 +233,12 @@ internal sealed class ProbeDialog : Form
             {
                 var result = Probe.Run(demo, channel, pulse, Cancelled, delegate(string message)
                 {
-                    BeginInvoke((Action)delegate { details.Text = message; });
+                    BeginInvoke((Action)delegate
+                    {
+                        if (message.StartsWith(Probe.RecoveryLabel, StringComparison.Ordinal))
+                            stage.Text = header.Text + "  ·  " + Probe.RecoveryLabel;
+                        details.Text = message;
+                    });
                 });
                 ok = result.Ok;
                 summary = result.Summary;
