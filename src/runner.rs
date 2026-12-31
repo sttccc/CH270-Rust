@@ -1,4 +1,5 @@
 use crate::{
+    curves::{History, Input},
     display::{self, Frame, Screen},
     model::{Hardware, Mode, Page, SensorConfig, Settings, Snapshot, Source, Target},
     sensors::Sensors,
@@ -140,10 +141,15 @@ enum Command {
     Stop,
 }
 
+const HISTORY_INPUTS: [(Input, Target); 2] =
+    [(Input::Cpu, Target::CpuTemp), (Input::Gpu, Target::GpuTemp)];
+
 // Changes to the requested source and publishing a completed frame use
 // the same short lock. No driver, USB or child-process call holds it.
 #[derive(Default)]
 struct Published {
+    history: History,
+    history_sources: [Option<Source>; HISTORY_INPUTS.len()],
     current: Status,
     captured: Option<SystemTime>,
     last_success: [Option<SystemTime>; Hardware::ALL.len()],
@@ -154,6 +160,18 @@ struct Published {
 
 impl Published {
     fn publish(&mut self, mut current: Status, captured: SystemTime) {
+        // Remember each provider across missing frames and unrelated settings
+        // changes. An automatic switch must not join two different sources.
+        for ((input, target), last) in HISTORY_INPUTS.into_iter().zip(&mut self.history_sources) {
+            if let Some(source) = current.snapshot.group(target.hardware()).source {
+                if last.is_some_and(|previous| previous != source) {
+                    self.history.invalidate(input);
+                }
+                *last = Some(source);
+            }
+        }
+        let (cpu, gpu) = current.snapshot.curve_temperatures();
+        self.history.push(captured, cpu, gpu);
         // Only accepted frames advance the clock. Unrequested storage has
         // neither a source nor an issue and keeps its previous observation.
         for (g, last) in current
@@ -192,9 +210,14 @@ impl Published {
         }
         self.current.clone()
     }
-    fn clear(&mut self) {
+    fn clear_frame(&mut self) {
         self.current = Status::default();
         self.captured = None;
+    }
+    fn clear(&mut self) {
+        self.clear_frame();
+        self.history = History::default();
+        self.history_sources = Default::default();
     }
     fn change(&mut self, s: &Settings) {
         if self.fan != s.fan {
@@ -207,18 +230,29 @@ impl Published {
         {
             // A different route or measurement invalidates only its own
             // history, even when another group is currently offline.
+            let route_changed =
+                |h| self.sensors.routes.get(&h).copied().unwrap_or(self.source) != s.source_for(h);
+            let binding_changed = |target: &Target| {
+                self.sensors.bindings.get(target) != s.sensors.bindings.get(target)
+            };
             for h in Hardware::ALL {
-                let old = self.sensors.routes.get(&h).copied().unwrap_or(self.source);
-                if old != s.source_for(h) {
+                if route_changed(h) {
                     self.last_success[h as usize] = None;
                 }
             }
             for target in Target::ALL {
-                if self.sensors.bindings.get(target) != s.sensors.bindings.get(target) {
+                if binding_changed(target) {
                     self.last_success[target.hardware() as usize] = None;
                 }
             }
-            self.clear();
+            for ((input, target), last) in HISTORY_INPUTS.into_iter().zip(&mut self.history_sources)
+            {
+                if route_changed(target.hardware()) || binding_changed(&target) {
+                    self.history.invalidate(input);
+                    *last = None;
+                }
+            }
+            self.clear_frame();
             self.source = s.source;
             self.sensors = s.sensors.clone();
         } else {
@@ -339,6 +373,11 @@ impl Worker {
     }
     pub fn status(&self) -> Status {
         self.status.lock().unwrap().get(SystemTime::now())
+    }
+    /// Keep the live legend and chart in sync even if a sample arrives mid-poll.
+    pub fn status_with_history(&self) -> (Status, History) {
+        let published = self.status.lock().unwrap();
+        (published.get(SystemTime::now()), published.history.clone())
     }
 }
 
@@ -523,5 +562,118 @@ mod tests {
         s.source = Source::Hwinfo;
         published.change(&s);
         assert_eq!(published.last_success, [None, t, None, None, None, None]);
+    }
+
+    fn readings(cpu: Source, gpu: Source) -> Status {
+        let mut frame = Status::default();
+        frame.snapshot.groups[Hardware::Cpu as usize].source = Some(cpu);
+        frame.snapshot.groups[Hardware::Gpu as usize].source = Some(gpu);
+        frame.snapshot.cpu = Some(crate::model::Metrics {
+            temp_c: 42.,
+            ..Default::default()
+        });
+        frame.snapshot.gpu = Some(crate::model::Metrics {
+            temp_c: 57.,
+            ..Default::default()
+        });
+        frame
+    }
+
+    #[test]
+    fn temperature_history_only_tracks_relevant_settings() {
+        let mut published = Published::default();
+        let mut settings = Settings::default();
+        let t = SystemTime::UNIX_EPOCH;
+        published.publish(readings(Source::PawnIo, Source::Nvml), t);
+        settings
+            .sensors
+            .routes
+            .insert(Hardware::Fans, Source::PawnIo);
+        settings
+            .sensors
+            .bindings
+            .insert(Target::CpuPower, "power".into());
+        settings
+            .sensors
+            .bindings
+            .insert(Target::GpuHotspot, "hotspot".into());
+        published.change(&settings);
+        assert_eq!(published.get(t), Status::default());
+        assert_eq!(
+            published.history.recent(t).next(),
+            Some((0, Some(42.), Some(57.)))
+        );
+
+        settings
+            .sensors
+            .bindings
+            .insert(Target::CpuTemp, "die".into());
+        published.change(&settings);
+        assert_eq!(
+            published.history.recent(t).next(),
+            Some((0, None, Some(57.)))
+        );
+
+        let now = t + Duration::from_secs(1);
+        published.publish(readings(Source::PawnIo, Source::Nvml), now);
+        settings
+            .sensors
+            .routes
+            .insert(Hardware::Gpu, Source::Hwinfo);
+        published.change(&settings);
+        assert_eq!(
+            published.history.recent(now).collect::<Vec<_>>(),
+            [(0, Some(42.), None)]
+        );
+    }
+
+    #[test]
+    fn auto_switches_invalidate_only_the_changed_trace_even_after_a_gap() {
+        let mut published = Published::default();
+        let t = SystemTime::UNIX_EPOCH;
+        published.publish(readings(Source::PawnIo, Source::Nvml), t);
+        let next = t + Duration::from_secs(1);
+        published.publish(readings(Source::Hwinfo, Source::Nvml), next);
+        assert_eq!(
+            published.history.recent(next).next(),
+            Some((1, None, Some(57.)))
+        );
+
+        published.publish(Status::default(), next + Duration::from_secs(1));
+        let now = next + Duration::from_secs(2);
+        published.publish(readings(Source::Hwinfo, Source::PawnIo), now);
+        assert_eq!(
+            published.history.recent(now).collect::<Vec<_>>(),
+            [(2, Some(42.), None), (0, Some(42.), Some(57.))]
+        );
+    }
+
+    #[test]
+    fn paired_status_and_history_drop_old_data_on_clock_reversal_and_resume() {
+        let (changes, _commands) = mpsc::channel();
+        let worker = Worker {
+            changes,
+            storage: Arc::default(),
+            preview_stop: None,
+            status: Arc::default(),
+            handle: None,
+        };
+        let now = SystemTime::now();
+        let frame = readings(Source::PawnIo, Source::Nvml);
+        {
+            let mut published = worker.status.lock().unwrap();
+            published.publish(frame.clone(), now + Duration::from_secs(2));
+            published.publish(frame.clone(), now);
+        }
+        let (latest, chart) = worker.status_with_history();
+        assert_eq!(latest, frame);
+        assert_eq!(
+            chart.recent(now).collect::<Vec<_>>(),
+            [(0, Some(42.), Some(57.))]
+        );
+        worker.resume();
+        let (latest, chart) = worker.status_with_history();
+        assert_eq!(latest, Status::default());
+        assert_eq!(chart.recent(now).count(), 0);
     }
 }

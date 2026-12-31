@@ -1,11 +1,13 @@
 use super::*;
 
-const PANELS: [Panel; 9] = [
+const PANELS: [Panel; 11] = [
     Panel::Closed,
     Panel::View,
     Panel::Base,
     Panel::Dynamics,
     Panel::Fans,
+    Panel::Curves,
+    Panel::History,
     Panel::General,
     Panel::Sources,
     Panel::Points,
@@ -47,6 +49,43 @@ fn only_three_top_level_actions_and_no_overlapping_controls() {
             }
         }
     }
+}
+
+#[test]
+fn curves_have_one_tab_with_a_roundtrip_to_history() {
+    let mut tabs = SectionTabs::default();
+    for panel in PANELS {
+        assert_eq!(tabs.navigate(panel, CURVES_TAB), Some(Panel::Curves));
+        assert_eq!(
+            panel.shortcut(VK_F7, false),
+            Some(panel.toggle(Panel::Curves))
+        );
+        for button in BUTTONS {
+            match button.id {
+                CURVES_TAB => assert_eq!(button.visible(panel), panel.chassis()),
+                CURVE_CUSTOM | CURVE_LIVE..=CURVE_HISTORY => {
+                    assert_eq!(button.visible(panel), panel == Panel::Curves)
+                }
+                CURVE_BACK..=CURVE_NEXT => {
+                    assert_eq!(button.visible(panel), panel == Panel::History)
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(
+        tabs.navigate(Panel::Curves, CURVE_HISTORY),
+        Some(Panel::History)
+    );
+    tabs.remember(Panel::History);
+    assert_eq!(
+        tabs.navigate(Panel::History, CURVE_BACK),
+        Some(Panel::Curves)
+    );
+    assert_eq!(
+        tabs.navigate(Panel::Closed, OPEN_CHASSIS),
+        Some(Panel::Curves)
+    );
 }
 
 #[test]

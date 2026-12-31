@@ -141,6 +141,8 @@ pub struct Settings {
     pub sensors: SensorConfig,
     pub quality: Quality,
     pub dynamics: Dynamics,
+    /// One shared preview profile. It never selects a physical control.
+    pub curves: crate::curves::Curves,
     #[serde(skip_serializing_if = "HardwareNames::is_empty")]
     pub names: HardwareNames,
 }
@@ -158,6 +160,7 @@ impl Default for Settings {
             sensors: SensorConfig::default(),
             quality: Quality::default(),
             dynamics: Dynamics::default(),
+            curves: Default::default(),
             names: HardwareNames::default(),
         }
     }
@@ -172,6 +175,9 @@ impl Settings {
         // Serde ignores v0.1's obsolete interval. An empty fan in that
         // version meant the user had explicitly selected frequency only.
         let mut s: Self = serde_json::from_slice(bytes)?;
+        if !s.curves.valid() {
+            return Err(io::Error::other("预演曲线的温度节点或百分比无效"));
+        }
         if s.source == Source::Nvml || !s.sensors.valid() {
             return Err(io::Error::other("配置中的数据来源或测点设置无效"));
         }
@@ -423,13 +429,27 @@ pub struct DiskDetail {
     pub write_mb_s: Option<f32>,
 }
 
+/// A board control exposed by LHM. Neither its label nor its position in
+/// this list establishes a relationship to a tachometer or a physical fan.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FanControlInfo {
+    pub id: String,
+    pub name: String,
+    /// Reported control value, never an RPM estimate or a software target.
+    pub percent: Option<f32>,
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Snapshot {
     pub points: Vec<Point>,
     pub groups: [GroupStatus; 6],
     pub cpu: Option<Metrics>,
     pub gpu: Option<Metrics>,
+    /// Resolved once per routed sample. A missing temperature in a resolved
+    /// pair is authoritative, including when an explicit binding went away.
+    pub curve_inputs: Option<(Option<f32>, Option<f32>)>,
     pub fans: BTreeMap<String, u16>,
+    pub controls: Vec<FanControlInfo>,
     pub cpu_detail: CpuDetail,
     pub gpu_detail: GpuDetail,
     pub board: BoardDetail,
@@ -438,6 +458,13 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// CPU and GPU preview inputs in Celsius, independent of USB page readiness.
+    /// Unrouted fixtures can still supply their ordinary complete metrics.
+    pub fn curve_temperatures(&self) -> (Option<f32>, Option<f32>) {
+        self.curve_inputs
+            .unwrap_or_else(|| (self.cpu.map(|m| m.temp_c), self.gpu.map(|m| m.temp_c)))
+    }
+
     pub fn disk_index(&self, key: &DiskKey) -> Option<usize> {
         let mut hits = self
             .disks
@@ -493,6 +520,19 @@ mod tests {
     fn temperature_conversion_precedes_display_truncation() {
         assert_eq!(Unit::C.display(50.86), 50);
         assert_eq!(Unit::F.display(50.86), 123);
+    }
+
+    #[test]
+    fn legacy_settings_load_without_a_curve_and_new_profiles_roundtrip() {
+        let mut settings =
+            Settings::decode(br#"{"fan":"System 2","dynamics":{"airflow":true}}"#).unwrap();
+        assert_eq!(settings.curves, crate::curves::Curves::default());
+        settings.curves.fixed = 73;
+        settings.curves.mode = crate::curves::Mode::Fixed;
+        let bytes = serde_json::to_vec(&settings).unwrap();
+        assert_eq!(Settings::decode(&bytes).unwrap(), settings);
+        assert!(Settings::decode(br#"{"curves":{"fixed":101}}"#).is_err());
+        assert!(Settings::decode(br#"{"curves":{"gpu":[]}}"#).is_err());
     }
     #[test]
     fn fixed_field_survives_sensor_changes_and_mode_switches() {

@@ -63,6 +63,14 @@ impl Reply {
                 }
                 let _ = writeln!(dst, "  {kind} {label} = {value}");
             }
+            for c in &d.controls {
+                let _ = write!(dst, "  Control {} ({}) = ", c.name, c.id);
+                if let Some(duty) = c.percent {
+                    let _ = writeln!(dst, "{duty:.1} %");
+                } else {
+                    dst.push_str("--\n");
+                }
+            }
         }
     }
 }
@@ -176,7 +184,7 @@ impl Collector {
         }
         let s = snapshot(&data.devices);
         // The caller can still use separate board, RAM, disk or fan groups.
-        if s.cpu.is_none() && s.gpu.is_none() && s.points.is_empty() {
+        if s.cpu.is_none() && s.gpu.is_none() && s.points.is_empty() && s.controls.is_empty() {
             return Err(io::Error::other(if !data.admin {
                 "请以管理员身份运行以读取 PawnIO".to_string()
             } else if !data.errors.is_empty() {

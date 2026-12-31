@@ -174,8 +174,7 @@ fn decode(b: &[u8], now: u64) -> io::Result<Snapshot> {
             devices.push(Device {
                 kind: kind.into(),
                 name,
-                instance: None,
-                readings: vec![],
+                ..Default::default()
             });
             devices.len() - 1
         });

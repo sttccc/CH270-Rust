@@ -89,6 +89,7 @@ fn template(title: &str) -> Vec<u32> {
 }
 
 struct Prompt {
+    numeric: bool,
     original: Vec<u16>,
     current: Vec<u16>,
     cue: Vec<u16>,
@@ -120,6 +121,10 @@ unsafe extern "system" fn procedure(dialog: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 let state = &*(lp as *const Prompt);
                 SetWindowLongPtrW(dialog, GWLP_USERDATA, lp);
                 SetDlgItemTextW(dialog, ORIGINAL, state.original.as_ptr());
+                if state.numeric {
+                    SetDlgItemTextW(dialog, CLEAR, w!("清空"));
+                    SetDlgItemTextW(dialog, IDOK, w!("确定"));
+                }
                 SendDlgItemMessageW(dialog, EDIT, EM_SETLIMITTEXT, 2 * LIMIT, 0);
                 SendDlgItemMessageW(
                     dialog,
@@ -195,6 +200,7 @@ pub(super) fn prompt(hwnd: HWND, original: &str, current: &str) -> Option<String
         current,
         "输入测点别名",
         HELP,
+        false,
     )
 }
 
@@ -217,18 +223,21 @@ pub(super) fn hardware(
         current,
         "输入硬件显示名称",
         help,
+        false,
     )
 }
-fn show_prompt(
+pub(super) fn show_prompt(
     hwnd: HWND,
     title: &str,
     original: &str,
     current: &str,
     cue: &str,
     help: &'static str,
+    numeric: bool,
 ) -> Option<String> {
     let template = template(title);
     let state = Prompt {
+        numeric,
         original: wide(original),
         cue: wide(cue),
         help,

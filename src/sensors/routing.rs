@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::{GroupStatus, Hardware, MemoryDetail};
+use crate::model::{GroupStatus, Hardware, MemoryDetail, Target};
 use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
 
 fn service_error(source: Source, error: &io::Error) -> String {
@@ -13,6 +13,45 @@ fn service_error(source: Source, error: &io::Error) -> String {
         (_, io::ErrorKind::PermissionDenied) => format!("没有权限读取 {} 数据", source.label()),
         _ => error.to_string(),
     }
+}
+
+// Resolve against the chosen source's unaliased points once, never on a
+// rendering tick. Do not manufacture complete USB metrics from a temperature.
+fn curve_temperature(snap: &Snapshot, settings: &Settings, target: Target) -> Option<f32> {
+    let hardware = target.hardware();
+    if let Some(id) = settings.sensors.bindings.get(&target) {
+        // Display bindings may fall back to automatic matching on failure.
+        // Preview must instead go blank if the requested point cannot be found.
+        let mut matches = snap.points_for(hardware).filter(|p| &p.id == id);
+        let p = matches.next()?;
+        return (matches.next().is_none() && target.accepts(p)).then_some(p.value as f32);
+    }
+    let (complete, labels) = match target {
+        Target::CpuTemp if snap.group(hardware).source == Some(Source::DeepCool) => {
+            (snap.cpu, &["CPU Temperature"][..])
+        }
+        Target::CpuTemp => (snap.cpu, metrics::CPU_TEMPERATURES),
+        Target::GpuTemp => (snap.gpu, metrics::GPU_TEMPERATURES),
+        _ => return None,
+    };
+    if let Some(m) = complete {
+        return Some(m.temp_c);
+    }
+    for &label in labels {
+        // Individual core extrema are not a substitute for package temperature.
+        if label == "Core Max" {
+            continue;
+        }
+        let mut matches = snap
+            .points_for(hardware)
+            .filter(|p| p.kind == target.kind() && p.name.eq_ignore_ascii_case(label));
+        if let Some(p) = matches.next() {
+            // Do not skip an ambiguous preferred channel in favour of another.
+            return (matches.next().is_none() && target.accepts(p) && p.value != 0.)
+                .then_some(p.value as f32);
+        }
+    }
+    None
 }
 
 // A provider is read at most once per tick. Coherence is per group: e.g.
@@ -35,7 +74,7 @@ pub(super) fn resolve(
     ] {
         let mut wanted = Hardware::ALL.map(|h| {
             let requested = settings.source_for(h);
-            best[h as usize] < 2
+            best[h as usize] < 3
                 && (h != Hardware::Storage || storage)
                 && h.supports(source)
                 && (requested == source || requested == Source::Auto)
@@ -107,8 +146,13 @@ pub(super) fn resolve(
                     _ => false,
                 };
             let score = if ready {
-                2
+                3
             } else if partial {
+                2
+            } else if h == Hardware::Fans && source == Source::PawnIo && !frame.controls.is_empty()
+            {
+                // Inventory alone never outranks a usable RPM observation,
+                // even when the selected CPU header is missing.
                 1
             } else {
                 0
@@ -153,7 +197,14 @@ pub(super) fn resolve(
                 }
                 Hardware::Memory => result.memory = std::mem::take(&mut frame.memory),
                 Hardware::Board => result.board = std::mem::take(&mut frame.board),
-                Hardware::Fans => result.fans = std::mem::take(&mut frame.fans),
+                Hardware::Fans => {
+                    result.fans = std::mem::take(&mut frame.fans);
+                    result.controls = if source == Source::PawnIo {
+                        std::mem::take(&mut frame.controls)
+                    } else {
+                        Vec::new()
+                    };
+                }
                 Hardware::Storage => result.disks = std::mem::take(&mut frame.disks),
             }
         }
@@ -179,6 +230,10 @@ pub(super) fn resolve(
             .cmp(&(b.hardware, &b.device, b.kind, &b.name, &b.id))
     });
     settings.sensors.apply(&mut result);
+    result.curve_inputs = Some((
+        curve_temperature(&result, settings, Target::CpuTemp),
+        curve_temperature(&result, settings, Target::GpuTemp),
+    ));
     if settings.page() == Page::CpuClock && result.cpu.is_some_and(|m| m.mhz > 0) {
         result.groups[Hardware::Cpu as usize].issue = None;
     }
@@ -188,7 +243,7 @@ pub(super) fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{CpuField, DiskDetail, Kind, Metrics, Target};
+    use crate::model::{CpuField, DiskDetail, Kind, Metrics};
 
     fn cpu(watts: f64) -> metrics::Device {
         metrics::Device {
@@ -202,6 +257,156 @@ mod tests {
             ],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn curve_temperatures_use_selected_package_and_gpu_points_without_filling_usb_fields() {
+        let settings = Settings {
+            source: Source::PawnIo,
+            ..Default::default()
+        };
+        let mut devices: Vec<metrics::Device> = serde_json::from_str(
+            r#"[
+              {"name":"CPU","kind":"Cpu","readings":[
+                  ["Temperature","CPU Package",42],["Temperature","Core (Tctl/Tdie)",44.5],
+                  ["Temperature","Core Max",71],["Temperature","Core 1",65]]},
+              {"name":"GPU","kind":"Gpu","readings":[
+                  ["Temperature","GPU Hot Spot",94],["Temperature","GPU Core",61.25],
+                  ["Temperature","GPU Memory Junction Temperature",75]]},
+              {"name":"Board","kind":"SuperIO","readings":[["Temperature","CPU",54]]}
+            ]"#,
+        )
+        .unwrap();
+        let sample = |devices: &[metrics::Device]| {
+            resolve(&settings, false, None, |_| Ok(metrics::snapshot(devices)))
+        };
+        let snap = sample(&devices);
+        assert_eq!(snap.curve_temperatures(), (Some(44.5), Some(61.25)));
+        assert!(snap.cpu.is_none() && snap.gpu.is_none());
+        assert_eq!(Page::select(&settings, &snap), Page::Off);
+        assert!(snap.group(Hardware::Gpu).issue.is_some());
+        devices[0].readings.drain(..2);
+        devices[1].readings.remove(1);
+        let snap = sample(&devices);
+        assert_eq!(snap.board.cpu_c, Some(54.));
+        assert_eq!(snap.curve_temperatures(), (None, None));
+    }
+
+    #[test]
+    fn curve_temperatures_reject_ambiguous_preferred_labels_and_invalid_zeroes() {
+        let settings = Settings {
+            source: Source::PawnIo,
+            ..Default::default()
+        };
+        let mut partial = cpu(3100.);
+        for duplicate in ["CPU Package", "cpu package"] {
+            partial
+                .readings
+                .push(("Temperature".into(), duplicate.into(), 51.));
+            let snap = resolve(&settings, false, None, |_| {
+                Ok(metrics::snapshot(std::slice::from_ref(&partial)))
+            });
+            assert_eq!(snap.curve_temperatures().0, None);
+            partial.readings.pop();
+        }
+        partial.readings[0].2 = 0.;
+        let snap = resolve(&settings, false, None, |_| {
+            Ok(metrics::snapshot(std::slice::from_ref(&partial)))
+        });
+        assert_eq!(snap.curve_temperatures().0, None);
+    }
+
+    #[test]
+    fn curve_temperature_bindings_stay_strict_even_when_the_display_falls_back() {
+        let mut settings = Settings {
+            source: Source::PawnIo,
+            ..Default::default()
+        };
+        let sample = |s: &Settings, watts, copies| {
+            resolve(s, false, None, |_| {
+                let mut d = cpu(watts);
+                for _ in 0..copies {
+                    d.readings
+                        .push(("Temperature".into(), "Custom Die".into(), 63.25));
+                }
+                Ok(metrics::snapshot(&[d]))
+            })
+        };
+        let first = sample(&settings, 36., 1);
+        assert_eq!(first.curve_temperatures().0, Some(44.));
+        let id = first
+            .points
+            .iter()
+            .find(|p| p.name == "Custom Die")
+            .unwrap()
+            .id
+            .clone();
+        settings.sensors.bindings.insert(Target::CpuTemp, id);
+        let partial = sample(&settings, 3100., 1);
+        assert!(partial.cpu.is_none());
+        assert_eq!(partial.curve_temperatures().0, Some(63.25));
+        let complete = sample(&settings, 36., 1);
+        assert_eq!(complete.cpu.unwrap().temp_c, 63.25);
+        assert_eq!(complete.curve_temperatures().0, Some(63.25));
+        for copies in [0, 2] {
+            let snap = sample(&settings, 36., copies);
+            assert_eq!(snap.cpu.unwrap().temp_c, 44.);
+            assert_eq!(snap.curve_temperatures().0, None);
+        }
+        settings.source = Source::Hwinfo;
+        let other = sample(&settings, 36., 1);
+        assert_eq!(other.cpu.unwrap().temp_c, 44.);
+        assert_eq!(other.curve_temperatures().0, None);
+    }
+
+    #[test]
+    fn board_controls_stay_with_the_selected_pawnio_fan_group() {
+        let inventory = || Snapshot {
+            controls: vec![crate::model::FanControlInfo {
+                id: "/lpc/test/0/control/1".into(),
+                name: "CPU".into(),
+                percent: None,
+            }],
+            ..Default::default()
+        };
+        let mut settings = Settings {
+            source: Source::PawnIo,
+            ..Default::default()
+        };
+        let snap = resolve(&settings, false, None, |_| Ok(inventory()));
+        assert!(snap.fans.is_empty());
+        assert_eq!(snap.controls.len(), 1);
+        assert!(snap.group(Hardware::Fans).issue.is_some());
+
+        settings.sensors.routes.insert(Hardware::Fans, Source::Auto);
+        for (pawn_rpm, other_rpm) in [(None, "System 1"), (Some("System 1"), "CPU")] {
+            let snap = resolve(&settings, false, None, |source| {
+                let mut frame = inventory();
+                match source {
+                    Source::PawnIo => {
+                        if let Some(fan) = pawn_rpm {
+                            frame.fans.insert(fan.into(), 700);
+                        }
+                    }
+                    Source::Hwinfo => {
+                        frame.fans.insert(other_rpm.into(), 800);
+                    }
+                    _ => return Ok(Snapshot::default()),
+                }
+                Ok(frame)
+            });
+            assert_eq!(snap.group(Hardware::Fans).source, Some(Source::Hwinfo));
+            assert!(snap.controls.is_empty());
+        }
+
+        let snap = resolve(&settings, false, None, |source| {
+            assert_eq!(source, Source::PawnIo);
+            let mut frame = inventory();
+            frame.fans.insert("CPU".into(), 0);
+            Ok(frame)
+        });
+        assert_eq!(snap.group(Hardware::Fans).source, Some(Source::PawnIo));
+        assert_eq!(snap.controls, inventory().controls);
     }
 
     #[test]

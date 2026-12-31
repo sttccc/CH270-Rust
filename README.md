@@ -1,18 +1,20 @@
 # CH270 Rust
 
-**v0.5.12 · Windows 10 / 11 x64**　[English](#english)
+**v0.5.13 本地开发预览 · Windows 10 / 11 x64**　[English](#english)
 
 **GitHub 正式版 v0.5.12**　[下载 ZIP](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.12/CH270-Rust-v0.5.12-Windows-x64.zip) · [SHA-256 校验文件](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.12/CH270-Rust-v0.5.12-Windows-x64.zip.sha256) · [发布说明](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.12)
 
 CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显底座控制软件。你可以让实体底座一直显示 CPU 温度和风扇转速，同时在电脑上转动 3D 机箱，点开显卡看功耗，或翻到主板背面查看硬盘温度。
 
-**解压 ZIP 后运行 `ch270.exe`。** 可以使用 PawnIO、HWiNFO 或已有的 DeepCool 传感器服务，NVIDIA 显卡还可单独使用 NVML。升级时请从托盘退出旧版。只想看 3D 界面时，可运行 `.\ch270.exe --preview` 与旧版并行，不写屏、不保存设置、不更新登录任务。
+**正式版解压后运行 `ch270.exe`。** 可以使用 PawnIO、HWiNFO 或已有的 DeepCool 传感器服务，NVIDIA 显卡还可单独使用 NVML。升级时请从托盘退出旧版。只想看 3D 界面时，可运行 `.\ch270.exe --preview` 与旧版并行，不写屏、不保存设置、不更新登录任务。
+
+**想试用风扇曲线？** v0.5.13 尚未正式发布。请用本地开发包或[从源码构建](#从源码构建)，运行 `.\ch270.exe --preview` 后按 `F7` 打开[风扇曲线预演](#风扇曲线预演)。v0.5.12 正式包没有此入口。正常运行和只读预览都不会调节实体风扇。
 
 ![CH270 Rust v0.5.12 开启主界面气流后的整机视图，青绿色标示进风，浅橙色标示排风](docs/images/CH270-home-airflow.png)
 
 ### 从 v0.5.9 升级到 v0.5.12
 
-本次正式版一并收录 v0.5.10 的导航改进和 v0.5.11 的预览与采集改进。上图已开启 **视图 → 主界面气流**，默认关闭。使用过同版本预览包且启用了 PawnIO 登录启动的用户，请先查看[同版本升级步骤](#登录启动)。
+v0.5.12 正式版一并收录 v0.5.10 的导航改进和 v0.5.11 的预览与采集改进。上图已开启 **视图 → 主界面气流**，默认关闭。使用过同版本预览包且启用了 PawnIO 登录启动的用户，请先查看[同版本升级步骤](#登录启动)。
 
 - **在主界面看气流。** 打开后，转动整机、切换俯视或左视、拆解机箱时，薄雾会跟随对应扇口和鳍片出口。前景硬件会挡住后方的薄雾。
 - **点风扇看风向。** 在[机箱 → 风扇布局](#风扇布局)中点模型或列表，默认只在选中的机箱风扇附近显示薄雾。切换正反叶或翻转安装后，薄雾和进排风标记同步变向。
@@ -52,6 +54,7 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 | --- | --- | --- |
 | [视图](docs/images/CH270-view.png) | 俯视、左视、硬件标注、主界面气流、拆解视图、重置视角、画质 | — |
 | 机箱 | 在[动态监测](docs/images/CH270-dynamics.png)切换温度着色、风扇动画和转速绑定，在[风扇布局](docs/images/CH270-fans.png)调整安装位置、风向和接口 | `F3` 打开动态监测 |
+| 机箱 → [风扇调控](#风扇曲线预演) | 预演目标占空比、对照实测转速、查看温度趋势与候选通道（v0.5.13 开发预览） | `F7` |
 | 设置 → [常规](docs/images/CH270-general.png) | 选择全局来源、打开安装选项、检查权限、管理登录启动或退出程序 | `Ctrl+,` |
 | 设置 → [硬件来源](docs/images/CH270-sources.png) | 为六类硬件分别选源，查看各组实际来源和异常提示 | — |
 | 设置 → [测点管理](docs/images/CH270-points.png) | 查看读数、修改别名、绑定测点 | `F5` |
@@ -67,6 +70,18 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显�
 - **返回机箱。** 点击详情右上角的 × 直接回到进入前的整机视角。按 `Esc` 则逐级返回，例如从显卡 PCB 回到整卡，再回到机箱。
 
 从 v0.5.4 升级后，数据来源和登录启动都在「设置」里。点击模型底座只调整数显。
+
+## 风扇曲线预演
+
+在 **v0.5.13 本地开发预览** 中按 `F7`，或打开 **机箱 → 风扇调控**。目标占空比是按曲线算出的百分比，供比较散热方案使用。程序不向风扇控制器发送指令。
+
+1. **选择温度输入。**「实时」跟随传感器。没有读数也能试「待机」「游戏」「CPU 渲染」，或在「自定义」输入 CPU、GPU 两个整数温度，例如 `65，72`（各 20–100 °C）。模拟数据仅用于曲线计算。
+2. **选择模式。** 默认「混合取高」分别算出 CPU 和 GPU 的需求，取较大的百分比。试用默认曲线时，「游戏」由 GPU 主导，目标 78%，「CPU 渲染」由 CPU 主导，目标 87%。缺少任一路温度时，混合目标显示 `--`。也可以选「仅 CPU」「仅 GPU」，或用「固定」直接指定百分比。
+3. **编辑曲线。** 混合模式下先选 CPU 或 GPU 曲线。点击空白处加点，拖动调整，右键删点，双击节点或点「精确输入」输入温度和占空比，例如 `65，55`。每条曲线保留 2–12 个节点，温度须递增且在 20–100 °C 内，占空比为 0–100%。固定模式可上下拖动。点「恢复默认」可重置草稿。
+4. **对照实测。** 在「实测转速对照」中选一个主板接口查看 RPM。打开「趋势与通道」可看近 5 分钟的真实温度，缺测处留空。若风扇组实际使用 PawnIO 并具备管理员权限，还可查看主板报告的候选控制通道和百分比。名称相似不代表对应同一把风扇，能读取也不保证可写。
+5. **保留调整。** 正常运行时点「保存曲线」保存两条曲线、模式和固定值。用 `--preview` 启动时仅能「暂存曲线」，退出后丢弃。模拟场景和对照接口不会写入设置。
+
+曲线和趋势统一使用摄氏度。若在 `F5` 手动绑定过温度测点，测点离线时该路实时预演会留空。可在「测点管理」检查绑定。
 
 ## 硬件名称管理
 
@@ -314,10 +329,13 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 | v0.5.10 · 随 v0.5.12 发布 | 整机风扇定位、同级设置标签、硬件详情与来源及测点互相直达。可在单扇详情中直接选择其他风扇。 |
 | v0.5.11 · 随 v0.5.12 发布 | 预览按程序路径复用，关闭预览释放连接，分组显示采集异常和最近成功时间，复用未变化的数显图像。 |
 | [v0.5.12 · 正式版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.12) | 新增可单独开关的主界面气流、随视角遮挡的局部薄雾、模型选扇和布局页转速绑定。合入 v0.5.10 和 v0.5.11 的改进。 |
+| v0.5.13 · 本地开发预览 | 曲线预演、实测转速对照、近 5 分钟温度趋势和候选控制通道。尚未正式发布。 |
 
-后续先完善 v0.5.x 的硬件兼容性和交互，再规划 v0.6.0。
+下一步计划验证单个主板风扇接口的调速和故障回退，详见[开发路线](ROADMAP.md)。
 
 ## 开始使用
+
+以下为 **v0.5.12 正式版** 的安装步骤。只试用 v0.5.13 曲线时，直接在开发包目录运行 `.\ch270.exe --preview` 即可，无需退出原控制程序。
 
 1. 下载 `CH270-Rust-v0.5.12-Windows-x64.zip` 和同名 `.zip.sha256` 文件。在下载目录打开 PowerShell，运行 `Get-FileHash .\CH270-Rust-v0.5.12-Windows-x64.zip -Algorithm SHA256`，将结果与校验文件首列对照，大小写不影响比较。核对一致后解压到固定目录。从旧版升级时，先从托盘退出旧版，点主窗口 × 只会收进托盘。采集模块需要 .NET Framework 4.7.2 或更高版本。
 2. 如正在运行 DeepCool 桌面程序，请从托盘退出它。无需卸载或停服务。若原厂软件同时负责调速，先确认退出它不会影响你的调速方案。
@@ -423,7 +441,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 .\build.ps1 -Package
 ```
 
-构建结果位于 `dist\preview\CH270-Rust-v0.5.12-Windows-x64\`。使用 `-Package` 时，`CH270-Rust-v0.5.12-Windows-x64.zip` 及其 `.sha256` 文件会生成在 `dist\packages\`。[GitHub Actions](https://github.com/sttccc/CH270-Rust/actions/workflows/windows.yml) 会对主分支、拉取请求和 `v*` 标签执行格式检查、Clippy、单元测试与打包。云端任务不写入硬件，正式的下载文件请从 Releases 获取。
+当前源码的构建结果位于 `dist\preview\CH270-Rust-v0.5.13-Windows-x64\`。使用 `-Package` 时，`CH270-Rust-v0.5.13-Windows-x64.zip` 及其 `.sha256` 文件会生成在 `dist\packages\`。[GitHub Actions](https://github.com/sttccc/CH270-Rust/actions/workflows/windows.yml) 会对主分支、拉取请求和 `v*` 标签执行格式检查、Clippy、单元测试与打包。云端任务不写入硬件，正式的下载文件请从 Releases 获取。
 
 - 主程序使用 Rust 2024、MSVC x64 工具链和 Windows SDK。sensors/Collector.cs 使用 .NET Framework 自带的 x64 C# 编译器构建。采集子进程只接受读取请求，通过标准输入输出和 Rust 传输数据。用 `build.ps1` 构建会把采集模块、所需 DLL 和校验清单嵌入主程序。直接使用 `cargo build` 的开发版不含 PawnIO 采集组件，不能注册管理员登录任务。
 - 有完整依赖缓存时可加 `-Offline`。`sensors/packages.json` 列出了每个 NuGet 包的版本、文件及 SHA-256。第三方许可与源码说明随包附在 licenses 目录。
@@ -447,7 +465,15 @@ CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGI
 
 Verify the ZIP against the SHA-256 file and extract it to a permanent folder. Exit the old controller from the tray before starting `ch270.exe`. To try the new UI alongside an older installation, run `.\ch270.exe --preview` in PowerShell. Preview mode leaves the display, saved settings and startup entry unchanged.
 
-### Changes since v0.5.9
+### Fan curve preview in the local v0.5.13 build
+
+This development build has not been released. Use a local build with `.\ch270.exe --preview` and press `F7` to open **机箱 → 风扇调控**. The stable v0.5.12 download does not include this page.
+
+Compare live temperatures with idle, gaming, CPU rendering or custom inputs. The default mode calculates CPU and GPU demand separately and takes the higher percentage. Both temperatures must be available. CPU-only, GPU-only and fixed duty modes are also available. Each curve accepts 2–12 points at 20–100 °C and 0–100% duty. Click to add, drag to adjust, double-click to edit precisely or right-click to delete.
+
+Compare the estimate with measured RPM or open **趋势与通道** for five minutes of real temperatures and any candidate motherboard controls reported through PawnIO. Readings do not establish fan wiring or write support. **保存曲线** saves the profile in normal mode. **暂存曲线** keeps it in memory until the preview exits. Neither mode writes fan controls.
+
+### Changes in v0.5.12 since v0.5.9
 
 The v0.5.12 release includes the navigation changes from v0.5.10 and the preview and sensor improvements from v0.5.11.
 

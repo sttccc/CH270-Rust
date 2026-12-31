@@ -12,6 +12,7 @@ const SELECT: Area = (750, 99, 123, 32);
 pub(in crate::ui) const MENU_ORIGIN: (i32, i32) = (SELECT.0, SELECT.1 + SELECT.3);
 const SOURCE: Area = (RIGHT - 106, 452, 106, 30);
 const BIND: Area = (X, 486, W, 37);
+const CURVES: Area = (X, 547, 164, 39);
 const CONFIG: Area = (785, 547, 130, 39);
 const FACES: [Area; 2] = [(164, 605, 130, 37), (294, 605, 130, 37)];
 const STEPS: [(Area, &str, Action); 3] = [
@@ -55,6 +56,8 @@ pub(super) fn hit(drive: Drive, outside: bool, x: i32, y: i32) -> Option<Action>
         Action::Sources(Hardware::Fans)
     } else if adjustable && inside(BIND, x, y) {
         Action::FanBinding
+    } else if adjustable && inside(CURVES, x, y) {
+        Action::FanCurves
     } else if drive.slot().is_some() && inside(CONFIG, x, y) {
         Action::FanConfigure
     } else {
@@ -543,6 +546,7 @@ impl Canvas {
             if slot.is_some() {
                 self.fan_button(CONFIG, "风扇配置", TEAL, BACK);
             }
+            self.fan_button(CURVES, "风扇调控  ·  预演", TINT, TEAL);
             let note = if snap.fans.is_empty() {
                 "暂未读到风扇接口，请检查风扇采集来源。"
             } else if current.is_some() && n.is_none() {
@@ -556,7 +560,7 @@ impl Canvas {
             } else {
                 "更改绑定只影响显示，不调节实际转速。"
             };
-            self.wrap(X, 540, if slot.is_some() { 168 } else { W }, 60, note, SOFT);
+            self.text((X, 587, W, 24), note, 12, false, SOFT, DT_LEFT);
         }
         self.block(X, 613, W, 1, 0, RULE);
         for (area, label, action) in STEPS {
@@ -624,6 +628,14 @@ mod tests {
                 button(840, 566),
                 Some(if drive.slot().is_some() {
                     Action::FanConfigure
+                } else {
+                    Action::Body
+                })
+            );
+            assert_eq!(
+                button(672, 564),
+                Some(if editable {
+                    Action::FanCurves
                 } else {
                     Action::Body
                 })

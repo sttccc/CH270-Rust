@@ -1,5 +1,6 @@
 pub mod bridge;
 pub mod chassis;
+pub mod curves;
 pub mod display;
 pub mod model;
 pub mod runner;

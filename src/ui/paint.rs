@@ -4,6 +4,8 @@ use windows_sys::Win32::UI::Controls::{ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT,
 
 use ch270::chassis::Drive;
 use twin::Part;
+pub(super) mod curve_monitor;
+mod curve_plot;
 mod fan_info;
 pub(super) use fan_info::MENU_ORIGIN as FAN_MENU_ORIGIN;
 mod airflow;
@@ -103,6 +105,7 @@ impl Surface {
                     dpi,
                     dib,
                     fonts: Default::default(),
+                    plot: Default::default(),
                     hints: Default::default(),
                 },
                 bitmap,
@@ -142,6 +145,7 @@ impl Drop for Surface {
 struct Canvas {
     dc: HDC,
     dib: Option<(*mut u32, i32, i32)>,
+    plot: RefCell<Option<curve_plot::PlotCache>>,
     dpi: u32,
     hints: RefCell<Vec<(RECT, String)>>,
     fonts: RefCell<std::collections::HashMap<(i32, bool, bool), HFONT>>,
@@ -281,6 +285,9 @@ impl Canvas {
     }
 
     fn window(&self, a: &App) {
+        if a.panel != Panel::Curves {
+            self.plot.borrow_mut().take();
+        }
         // The model fills the entire centre of the client area.
         self.block(0, 0, WIDTH + 2, twin::TOP, 0, BACK);
         self.block(0, HEIGHT - 52, WIDTH + 2, 54, 0, BACK);
@@ -348,6 +355,12 @@ impl Canvas {
                 Panel::Base => self.base(a),
                 Panel::Fans => self.fan_layout(a),
                 Panel::Dynamics => self.dynamics(a),
+                Panel::Curves => self.curve_plot(a),
+                Panel::History => {
+                    self.chassis_tabs("只读监测");
+                    self.curve_monitor(a);
+                    self.block(500, 671, 408, 1, 0, RULE);
+                }
                 Panel::Closed | Panel::View => unreachable!(),
             }
         } else {
@@ -1342,7 +1355,7 @@ impl Canvas {
         match b.id {
             NAME_FIRST..=NAME_LAST => self.name_button(b, app, pressed),
             OPEN_VIEW | OPEN_CHASSIS | OPEN_GENERAL => self.nav_button(b, selected, pressed),
-            MONITOR | EDIT_LAYOUT | GENERAL_TAB..=POINTS_TAB | OPEN_NAMES => {
+            MONITOR | EDIT_LAYOUT | CURVES_TAB | GENERAL_TAB..=POINTS_TAB | OPEN_NAMES => {
                 self.tab_button(b, selected, pressed)
             }
             GROUP_FIRST..=GROUP_LAST | POINT_FIRST..=POINT_LAST => {
@@ -1368,6 +1381,8 @@ impl Canvas {
                 );
             }
             LAYOUT_HEADER => self.layout_header(b, app, pressed, dim),
+            CURVE_RPM => self.curve_rpm(app, pressed),
+            CURVE_LINE_CPU | CURVE_LINE_GPU => self.curve_line_button(b, selected, dim, pressed),
             OPEN_BASE | OPEN_DETAIL => {
                 let (label, key) = match b.id {
                     OPEN_BASE => (b.text, "F2"),
@@ -1565,7 +1580,9 @@ impl Canvas {
                 );
             }
             _ => {
-                let label = if b.id == CLOCK_OR_POWER && app.settings.mode == Mode::Psu {
+                let label = if b.id == CURVE_SAVE && app.preview {
+                    "暂存曲线"
+                } else if b.id == CLOCK_OR_POWER && app.settings.mode == Mode::Psu {
                     "功率  W"
                 } else {
                     b.text

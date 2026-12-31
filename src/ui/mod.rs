@@ -1,5 +1,7 @@
 //! Windows UI. The UI thread owns controls and menus. All device and pipe I/O
 //! takes place on a separate worker, including when the window is in the tray.
+mod curve_ui;
+use curve_ui::*;
 mod instance;
 mod name_tips;
 mod names;
@@ -136,6 +138,8 @@ enum Panel {
     Base,
     Dynamics,
     Fans,
+    Curves,
+    History,
     General,
     Sources,
     Points,
@@ -150,7 +154,10 @@ impl Panel {
         )
     }
     fn chassis(self) -> bool {
-        matches!(self, Self::Dynamics | Self::Fans)
+        matches!(
+            self,
+            Self::Dynamics | Self::Fans | Self::Curves | Self::History
+        )
     }
 
     // The view menu floats over the current camera, including an inspector.
@@ -174,6 +181,7 @@ impl Panel {
             VK_F3 => Self::Dynamics,
             VK_F5 => Self::Points,
             VK_F6 => Self::Names,
+            VK_F7 => Self::Curves,
             VK_OEM_COMMA if ctrl => Self::General,
             _ => return None,
         }))
@@ -230,7 +238,11 @@ impl Default for SectionTabs {
 impl SectionTabs {
     fn remember(&mut self, panel: Panel) {
         if panel.chassis() {
-            self.chassis = panel;
+            self.chassis = if panel == Panel::History {
+                Panel::Curves
+            } else {
+                panel
+            };
         } else if panel.settings() {
             self.settings = panel;
         }
@@ -243,6 +255,8 @@ impl SectionTabs {
             OPEN_CHASSIS => self.chassis,
             MONITOR => Panel::Dynamics,
             EDIT_LAYOUT => Panel::Fans,
+            CURVES_TAB | CURVE_BACK => Panel::Curves,
+            CURVE_HISTORY => Panel::History,
             OPEN_GENERAL if current.settings() => Panel::Closed,
             OPEN_GENERAL => self.settings,
             GENERAL_TAB => Panel::General,
@@ -297,7 +311,9 @@ impl Button {
             GENERAL_TAB..=POINTS_TAB | OPEN_NAMES => panel.settings(),
             GROUP_FIRST..=ROUTE_LAST => panel == Panel::Sources,
             FILTER_FIRST..=CLEAR_BINDINGS => panel == Panel::Points,
-            MONITOR | EDIT_LAYOUT => panel.chassis(),
+            MONITOR | EDIT_LAYOUT | CURVES_TAB => panel.chassis(),
+            CURVE_CUSTOM | CURVE_LIVE..=CURVE_HISTORY => panel == Panel::Curves,
+            CURVE_BACK..=CURVE_NEXT => panel == Panel::History,
             SPIN | THERMAL | HEADER_FIRST..=HEADER_LAST => panel == Panel::Dynamics,
             SIDE_120..=MOUNT_FLIPPED => panel == Panel::Fans,
             _ => false,
@@ -386,8 +402,29 @@ const BUTTONS: &[Button] = &[
     button(NAME_NEXT, "下一页", 826, 585, 82, 32),
     button(RESET_NAMES, "恢复全部默认", 500, 683, 130, 38),
     button(RENAME_FAN, "改名", 720, 465, 64, 36),
-    button(MONITOR, "动态监测", 500, 92, 104, 44),
-    button(EDIT_LAYOUT, "风扇布局", 612, 92, 104, 44),
+    button(MONITOR, "动态监测", 500, 92, 88, 44),
+    button(EDIT_LAYOUT, "风扇布局", 591, 92, 88, 44),
+    button(CURVES_TAB, "风扇调控", 682, 92, 88, 44),
+    button(CURVE_LIVE, "实时", 500, 154, 70, 32),
+    button(CURVE_IDLE, "待机", 577, 154, 70, 32),
+    button(CURVE_GAME, "游戏", 654, 154, 70, 32),
+    button(CURVE_RENDER, "CPU 渲染", 731, 154, 96, 32),
+    button(CURVE_CUSTOM, "自定义", 834, 154, 74, 32),
+    button(CURVE_MIX, "混合取高", 500, 281, 112, 32),
+    button(CURVE_CPU, "仅 CPU", 620, 281, 92, 32),
+    button(CURVE_GPU, "仅 GPU", 720, 281, 92, 32),
+    button(CURVE_FIXED, "固定", 820, 281, 88, 32),
+    button(CURVE_LINE_CPU, "CPU 曲线", 500, 326, 96, 29),
+    button(CURVE_LINE_GPU, "GPU 曲线", 604, 326, 96, 29),
+    button(CURVE_EDIT, "精确输入", 714, 554, 100, 32),
+    button(CURVE_DELETE, "删点", 822, 554, 86, 32),
+    button(CURVE_RPM, "实测转速对照", 500, 600, 408, 39),
+    button(CURVE_HISTORY, "趋势与通道", 500, 683, 112, 38),
+    button(CURVE_RESET, "恢复默认", 620, 683, 96, 38),
+    button(CURVE_SAVE, "保存曲线", 724, 683, 98, 38),
+    button(CURVE_BACK, "返回曲线", 500, 683, 112, 38),
+    button(CURVE_PREV, "上一页", 630, 683, 92, 38),
+    button(CURVE_NEXT, "下一页", 730, 683, 92, 38),
     button(THERMAL, "温度着色", 856, 147, 52, 34),
     button(SPIN, "风扇动画", 856, 288, 52, 34),
     button(HEADER_FIRST, "顶部左侧风扇接口", 616, 394, 292, 35),
@@ -423,6 +460,7 @@ struct App {
     tabs: SectionTabs,
     points: Selection,
     names: NameList,
+    curve: Editor,
     fan_slot: FanSlot,
     all_flows: bool,
     flow_motion: paint::FlowMotion,
@@ -477,6 +515,7 @@ impl App {
             NAME_FIRST..=RESET_NAMES => self.names.enabled(id, &self.settings),
             RENAME_FAN => d.fans.installed(self.fan_slot),
             OPEN_DETAIL => self.panel != Panel::Fans || d.fans.installed(self.fan_slot),
+            CURVE_LIVE..=CURVE_NEXT => self.curve.enabled(id, self),
             AUTO => !self.preview,
             ADMIN => !self.preview && !self.admin,
             _ => true,
@@ -499,6 +538,8 @@ impl App {
             NAME_COMPONENTS..=NAME_DISKS => self.names.selected(id),
             MONITOR => self.panel == Panel::Dynamics,
             EDIT_LAYOUT => self.panel == Panel::Fans,
+            CURVES_TAB => matches!(self.panel, Panel::Curves | Panel::History),
+            CURVE_CUSTOM | CURVE_LIVE..=CURVE_NEXT => self.curve.selected(id),
             ALL_FLOWS => self.all_flows,
             HOME_AIRFLOW => s.dynamics.airflow,
             SIDE_120 => layout.side == SideSize::Mm120,
@@ -605,6 +646,7 @@ impl App {
                 && self.settings.dynamics == s.dynamics
                 && self.settings.sensors.aliases == s.sensors.aliases
                 && self.settings.names == s.names
+                && self.settings.curves == s.curves
             {
                 if self.settings.source != s.source || self.settings.sensors != s.sensors {
                     self.status = Status::default();
@@ -842,6 +884,9 @@ fn refresh(hwnd: HWND) {
                 continue;
             }
             let enabled = with_app(|a| a.enabled(b.id));
+            if b.id == CURVE_SAVE && with_app(|a| a.preview) {
+                SetWindowTextW(btn, w!("暂存曲线"));
+            }
             if b.id == INSTALL {
                 let installed = with_app(|a| a.settings.dynamics.fans.installed(a.fan_slot));
                 SetWindowTextW(
@@ -934,7 +979,9 @@ fn navigate(hwnd: HWND, next: Panel, target: Option<twin::Target>) {
             a.view.clear_fan_hover();
             let context = match a.panel {
                 Panel::Closed | Panel::View => inspector::group_for(a.view.selected),
-                Panel::Fans | Panel::Dynamics => Some(Hardware::Fans),
+                Panel::Fans | Panel::Dynamics | Panel::Curves | Panel::History => {
+                    Some(Hardware::Fans)
+                }
                 Panel::Sources | Panel::Points => Some(a.points.hardware),
                 Panel::Names if a.names.selected(NAME_FANS) => Some(Hardware::Fans),
                 Panel::Names if a.names.selected(NAME_DISKS) => Some(Hardware::Storage),
@@ -953,6 +1000,15 @@ fn navigate(hwnd: HWND, next: Panel, target: Option<twin::Target>) {
                     a.view.fan_editor(None);
                 }
                 a.view.panel(next.sheet(), PANEL.left / 2);
+            }
+            if next == Panel::History {
+                a.curve.page = 0;
+                (a.status, a.curve.history) = a.worker.status_with_history();
+            } else if a.panel == Panel::History {
+                a.curve.history = Default::default();
+            }
+            if a.panel == Panel::Curves {
+                a.curve.last_click = None;
             }
             a.panel = next;
             a.tabs.remember(next);
@@ -981,6 +1037,7 @@ fn navigate(hwnd: HWND, next: Panel, target: Option<twin::Target>) {
                 Panel::View => GetDlgItem(hwnd, TOP_VIEW as i32),
                 Panel::Dynamics => GetDlgItem(hwnd, MONITOR as i32),
                 Panel::Fans => GetDlgItem(hwnd, EDIT_LAYOUT as i32),
+                Panel::Curves | Panel::History => GetDlgItem(hwnd, CURVES_TAB as i32),
                 Panel::General => GetDlgItem(hwnd, GENERAL_TAB as i32),
                 Panel::Sources => GetDlgItem(hwnd, SOURCES_TAB as i32),
                 Panel::Points => GetDlgItem(hwnd, POINTS_TAB as i32),
@@ -1072,6 +1129,7 @@ fn command(hwnd: HWND, id: usize) {
         return;
     }
     match id {
+        CURVE_CUSTOM | CURVE_LIVE..=CURVE_NEXT => curve_ui::curve_command(hwnd, id),
         ALL_FLOWS => {
             change_app(|a| {
                 if a.panel == Panel::Fans {
@@ -1210,9 +1268,18 @@ fn sync_scene(hwnd: HWND) {
 
 fn poll(hwnd: HWND) {
     let (redraw, fan_changed, moving) = change_app(|a| {
-        let current = a.worker.status();
+        let show_history = a.panel == Panel::History
+            && unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 };
+        let current = if show_history {
+            let (current, history) = a.worker.status_with_history();
+            a.curve.history = history;
+            a.curve.clamp_page(current.snapshot.controls.len());
+            current
+        } else {
+            a.worker.status()
+        };
         let fan_changed = current.snapshot.fans != a.status.snapshot.fans;
-        let redraw = current != a.status;
+        let redraw = current != a.status || show_history;
         // Storage is polled on demand. Keep the last selection across empty
         // frames and tab changes without ever using its index as a slot.
         if !a.status.snapshot.disks.is_empty() {
@@ -1265,6 +1332,7 @@ fn poll(hwnd: HWND) {
             }
         }
         if redraw && IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
+            curve_ui::refresh_live(hwnd);
             if with_app(|a| a.panel == Panel::Names) {
                 for b in BUTTONS
                     .iter()
@@ -1449,6 +1517,20 @@ fn inspect_action(hwnd: HWND, action: Action) {
                     }
                 });
             }
+            Action::FanCurves => {
+                change_app(|a| {
+                    a.curve.rpm = if drive == ch270::chassis::Drive::Cpu {
+                        Some(a.settings.fan.clone())
+                    } else {
+                        drive
+                            .slot()
+                            .and_then(|s| a.settings.dynamics.header(s))
+                            .cloned()
+                    };
+                });
+                show_panel(hwnd, Panel::Curves);
+                return;
+            }
             Action::FanConfigure => {
                 if let Some(slot) = drive.slot() {
                     change_app(|a| a.fan_slot = slot);
@@ -1523,6 +1605,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             WM_ERASEBKGND => return 1,
             WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
                 let (x, y) = pointer(hwnd, lp, false);
+                if with_app(|a| a.panel == Panel::Curves)
+                    && curve_ui::down(hwnd, x, y + twin::TOP, msg)
+                {
+                    return 0;
+                }
                 if on_layout_model(x, y) && with_app(|a| a.panel == Panel::Fans) {
                     if !with_app(|a| a.view.dragging()) {
                         SetCapture(hwnd);
@@ -1553,6 +1640,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     SetCapture(hwnd);
                     change_app(|a| a.view.down(x, y, msg == WM_RBUTTONDOWN));
                 }
+            }
+            WM_MOUSEMOVE | WM_LBUTTONUP if with_app(|a| a.curve.dragging()) => {
+                let (x, y) = pointer(hwnd, lp, false);
+                curve_ui::drag(hwnd, x, y + twin::TOP, msg == WM_LBUTTONUP);
+                return 0;
             }
             WM_MOUSEMOVE if with_app(|a| a.view.dragging()) => {
                 let (x, y) = pointer(hwnd, lp, false);
@@ -1632,7 +1724,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 }
             }
             WM_CAPTURECHANGED => {
-                change_app(|a| a.view.cancel());
+                change_app(|a| {
+                    a.view.cancel();
+                    a.curve.end_drag();
+                });
                 InvalidateRect(hwnd, null(), 0);
             }
             WM_MOUSEWHEEL => {
@@ -1667,7 +1762,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 ScreenToClient(hwnd, &mut p);
                 let (x, y) = model_position(p, scale(hwnd));
                 let cursor = with_app(|a| {
-                    if a.panel == Panel::Fans && on_layout_model(x, y) {
+                    if a.panel == Panel::Curves && curve_ui::in_plot(x, y + twin::TOP) {
+                        IDC_CROSS
+                    } else if a.panel == Panel::Fans && on_layout_model(x, y) {
                         if a.layout_pick(x, y).is_some() {
                             IDC_HAND
                         } else if a.view.editor_background(x, y) {
@@ -1936,6 +2033,7 @@ pub fn run() -> io::Result<()> {
             tabs: SectionTabs::default(),
             points: Selection::default(),
             names: NameList::default(),
+            curve: Editor::new(&settings),
             fan_slot: FanSlot::SideUpper,
             all_flows: false,
             flow_motion: Default::default(),
@@ -2013,6 +2111,11 @@ pub fn run() -> io::Result<()> {
                 if msg.lParam & (1 << 30) == 0 {
                     show_panel(hwnd, panel);
                 }
+            } else if msg.message == WM_KEYDOWN
+                && with_app(|a| a.panel == Panel::Curves)
+                && curve_ui::key(hwnd, msg.wParam as u16)
+            {
+                continue;
             } else if msg.message == WM_KEYDOWN && msg.wParam == VK_F4 as usize {
                 if msg.lParam & (1 << 30) == 0 {
                     command(hwnd, OPEN_DETAIL);

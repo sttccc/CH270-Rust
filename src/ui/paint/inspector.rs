@@ -26,6 +26,7 @@ pub(in crate::ui) enum Action {
     SelectFan,
     FanFlip,
     FanConfigure,
+    FanCurves,
     FanBinding,
     FanRename,
     Body,

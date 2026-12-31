@@ -28,7 +28,7 @@ fn valid(kind: Kind, value: f64) -> bool {
     }
 }
 
-fn safe_label(name: &str) -> bool {
+pub(super) fn safe_label(name: &str) -> bool {
     !name.is_empty()
         && name.chars().count() <= 128
         && !name.chars().any(char::is_control)

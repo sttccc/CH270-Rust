@@ -31,16 +31,40 @@ internal static class Collector
         catch (Exception) { return null; }
     }
 
+    // Enumerate candidate outputs only. A Control value is independent of
+    // the similarly named Fan sensor and may be unavailable in automatic mode.
+    private static void ReadBoardControl(ISensor sensor, List<object> controls, List<string> errors)
+    {
+        try
+        {
+            if (sensor.Control == null || sensor.Identifier == null || String.IsNullOrWhiteSpace(sensor.Name)) return;
+            float? value = sensor.Value;
+            controls.Add(new {
+                id = sensor.Identifier.ToString(),
+                name = sensor.Name,
+                percent = value >= 0 && value <= 100 ? value : null
+            });
+        }
+        catch (Exception ex) { errors.Add("Control " + ex.GetType().Name); }
+    }
+
     private static void ReadDevice(IHardware hw, List<object> devices, List<string> errors)
     {
         try
         {
             hw.Update();
             var rows = new List<object>();
+            var controls = new List<object>();
             foreach (ISensor s in hw.Sensors)
             {
                 switch (s.SensorType)
                 {
+                    case SensorType.Control:
+                        if (hw.HardwareType == HardwareType.Motherboard ||
+                            hw.HardwareType == HardwareType.SuperIO ||
+                            hw.HardwareType == HardwareType.EmbeddedController)
+                            ReadBoardControl(s, controls, errors);
+                        break;
                     case SensorType.Temperature:
                     case SensorType.Power:
                     case SensorType.Load:
@@ -66,8 +90,8 @@ internal static class Collector
                         break;
                 }
             }
-            if (rows.Count > 0)
-                devices.Add(new { kind = hw.HardwareType.ToString(), name = hw.Name, instance = StorageId(hw), readings = rows });
+            if (rows.Count > 0 || controls.Count > 0)
+                devices.Add(new { kind = hw.HardwareType.ToString(), name = hw.Name, instance = StorageId(hw), readings = rows, controls });
         }
         catch (Exception ex)
         {

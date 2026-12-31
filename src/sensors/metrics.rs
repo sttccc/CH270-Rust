@@ -1,12 +1,26 @@
 //! Translate original sensor labels, never display aliases or historical peaks.
 use crate::model::{
-    CpuDetail, DiskDetail, DiskKey, GpuDetail, Hardware, Metrics, Snapshot, four_digits,
+    CpuDetail, DiskDetail, DiskKey, FanControlInfo, GpuDetail, Hardware, Metrics, Snapshot,
+    four_digits,
 };
 use serde::Deserialize;
 
 #[path = "points.rs"]
 mod points;
 pub(crate) use points::Points;
+
+pub(super) const CPU_TEMPERATURES: &[&str] = &[
+    "CPU (Tctl/Tdie)",
+    "Core (Tctl/Tdie)",
+    "CPU Package",
+    "Core (Tdie)",
+    "CPU (Tdie)",
+    "CPU Die (average)",
+    "Core Max",
+    "Core (Tctl)",
+];
+pub(super) const GPU_TEMPERATURES: &[&str] =
+    &["GPU Temperature", "GPU Core", "GPU Temperature (Edge)"];
 
 #[derive(Default, Deserialize)]
 pub(super) struct Device {
@@ -15,6 +29,8 @@ pub(super) struct Device {
     #[serde(default)]
     pub instance: Option<String>,
     pub readings: Vec<(String, String, f64)>,
+    #[serde(default)]
+    pub controls: Vec<FanControlInfo>,
 }
 
 impl Device {
@@ -110,19 +126,7 @@ impl Device {
     fn metrics(&self, cpu: bool) -> Option<Metrics> {
         let (temp, watts, usage, clock) = if cpu {
             (
-                self.value(
-                    "Temperature",
-                    &[
-                        "CPU (Tctl/Tdie)",
-                        "Core (Tctl/Tdie)",
-                        "CPU Package",
-                        "Core (Tdie)",
-                        "CPU (Tdie)",
-                        "CPU Die (average)",
-                        "Core Max",
-                        "Core (Tctl)",
-                    ],
-                )?,
+                self.value("Temperature", CPU_TEMPERATURES)?,
                 self.watts(true)?,
                 self.value(
                     "Load",
@@ -138,10 +142,7 @@ impl Device {
             )
         } else {
             (
-                self.value(
-                    "Temperature",
-                    &["GPU Temperature", "GPU Core", "GPU Temperature (Edge)"],
-                )?,
+                self.value("Temperature", GPU_TEMPERATURES)?,
                 self.watts(false)?,
                 self.value(
                     "Load",
@@ -283,6 +284,7 @@ fn fan_name(name: &str) -> String {
 
 pub(super) fn snapshot(devices: &[Device]) -> Snapshot {
     let mut out = Snapshot::default();
+    let mut controls = std::collections::BTreeMap::new();
     let mut points = Points::default();
     let (mut cpu, mut gpu) = (None, None);
     let mut discrete = false;
@@ -374,6 +376,14 @@ pub(super) fn snapshot(devices: &[Device]) -> Snapshot {
                 points.device(d, Hardware::Storage, false);
             }
             "Motherboard" | "SuperIO" | "EmbeddedController" => {
+                for control in &d.controls {
+                    // A duplicate identifier is ambiguous even if labels or
+                    // reported values differ. Do not assign a synthetic index.
+                    controls
+                        .entry(&control.id)
+                        .and_modify(|entry| *entry = None)
+                        .or_insert(Some(control));
+                }
                 points.device(d, Hardware::Board, false);
                 let board = &mut out.board;
                 let cpu = d
@@ -445,6 +455,19 @@ pub(super) fn snapshot(devices: &[Device]) -> Snapshot {
             points.device(d, group, ambiguous);
         }
     }
+    for control in controls.into_values().flatten() {
+        if !points::safe_label(&control.id)
+            || control.id.trim().is_empty()
+            || !points::safe_label(control.name.trim())
+        {
+            continue;
+        }
+        out.controls.push(FanControlInfo {
+            id: control.id.clone(),
+            name: control.name.trim().into(),
+            percent: control.percent.filter(|v| (0.0..=100.0).contains(v)),
+        });
+    }
     out.points = points.finish();
     out
 }
@@ -452,6 +475,43 @@ pub(super) fn snapshot(devices: &[Device]) -> Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn board_controls_have_independent_identifiers_and_optional_duty() {
+        let mut devices: Vec<Device> = serde_json::from_str(
+            r#"[
+              {"kind":"SuperIO","name":"Board","readings":[["Fan","System Fan #1",980]],
+               "controls":[
+                  {"id":"/lpc/test/0/control/3","name":"System Fan #1","percent":null},
+                  {"id":"/lpc/test/0/control/0","name":"System Fan #1","percent":0},
+                  {"id":"/lpc/test/0/control/1","name":"CPU Fan","percent":41.5},
+                  {"id":"/lpc/test/0/control/2","name":"Fan","percent":105},
+                  {"id":"","name":"Missing ID","percent":80},
+                  {"id":"duplicate","name":"A","percent":40}
+              ]},
+              {"kind":"EmbeddedController","name":"EC","readings":[],
+               "controls":[{"id":"duplicate","name":"B","percent":30}]},
+              {"kind":"GpuNvidia","name":"GPU","readings":[],
+               "controls":[{"id":"gpu","name":"GPU Fan","percent":70}]}
+            ]"#,
+        )
+        .unwrap();
+        let snap = snapshot(&devices);
+        assert_eq!(snap.fans.len(), 1);
+        assert_eq!(snap.fans["System 1"], 980);
+        assert_eq!(snap.points_for(Hardware::Fans).count(), 1);
+        assert_eq!(snap.controls.len(), 4);
+        assert_eq!(snap.controls[0].id, "/lpc/test/0/control/0");
+        assert_eq!(snap.controls[0].name, snap.controls[3].name);
+        assert_eq!(snap.controls[0].percent, Some(0.));
+        assert_eq!(snap.controls[1].percent, Some(41.5));
+        assert_eq!(snap.controls[2].percent, None);
+        assert_eq!(snap.controls[3].percent, None);
+        devices[0].controls.reverse();
+        devices.reverse();
+        assert_eq!(snapshot(&devices).controls, snap.controls);
+    }
+
     #[test]
     fn ryzen_dual_ccd_and_mainboard_channels_remain_independent() {
         let mut devices: Vec<Device> = serde_json::from_str(

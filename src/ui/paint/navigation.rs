@@ -98,8 +98,8 @@ impl Canvas {
     }
 
     pub(super) fn chassis_tabs(&self, badge: &str) {
-        self.block(740, 100, 115, 25, 7, TINT);
-        self.text((740, 100, 115, 25), badge, 13, true, TEAL, DT_CENTER);
+        self.block(774, 100, 85, 25, 7, TINT);
+        self.text((774, 100, 85, 25), badge, 12, true, TEAL, DT_CENTER);
         self.block(866, 102, 1, 20, 0, RULE);
         self.block(500, 140, 408, 1, 0, RULE);
     }
