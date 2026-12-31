@@ -31,6 +31,10 @@ pub(super) const CURVE_NEXT: usize = 230;
 pub(super) const RESPONSE_FIRST: usize = 231;
 pub(super) const RESPONSE_LAST: usize = 234;
 pub(super) const RESPONSE_CUSTOM: usize = 235;
+pub(super) const TEMP_MINUS: usize = 236;
+pub(super) const TEMP_PLUS: usize = 237;
+pub(super) const DUTY_MINUS: usize = 238;
+pub(super) const DUTY_PLUS: usize = 239;
 pub(super) const RESPONSE_MINUS: usize = 242;
 pub(super) const RESPONSE_END: usize = 253;
 pub(super) const FAN_LOGIN: usize = 240;
@@ -41,10 +45,10 @@ pub(super) const HEADERS: [(&str, &str); 4] = [
     ("SYS_FAN2", "System 2"),
     ("SYS_FAN4", "System 4"),
 ];
-pub(super) const X0: i32 = 539;
-pub(super) const X1: i32 = 894;
-pub(super) const Y0: i32 = 365;
-pub(super) const Y1: i32 = 470;
+pub(super) const X0: i32 = 90;
+pub(super) const X1: i32 = 638;
+pub(super) const Y0: i32 = 300;
+pub(super) const Y1: i32 = 573;
 const SOURCES: [FanInput; 3] = [FanInput::Cpu, FanInput::Gpu, FanInput::Max];
 
 struct Session {
@@ -85,8 +89,11 @@ pub(super) fn position(p: Node) -> (i32, i32) {
         Y1 - (i32::from(p.duty) * (Y1 - Y0) + 50) / 100,
     )
 }
+pub(super) fn conditional(id: usize) -> bool {
+    matches!(id, CURVE_CPU..=MIN_PLUS | RESPONSE_FIRST..=RESPONSE_LAST | RESPONSE_MINUS..=RESPONSE_END)
+}
 pub(super) fn in_plot(x: i32, y: i32) -> bool {
-    (X0 - 6..=X1 + 6).contains(&x) && (Y0 - 6..=Y1 + 6).contains(&y)
+    (X0 - 10..=X1 + 10).contains(&x) && (Y0 - 10..=Y1 + 10).contains(&y)
 }
 fn node_at(x: i32, y: i32) -> Node {
     Node {
@@ -173,7 +180,7 @@ impl Editor {
     pub fn visible(&self, id: usize) -> bool {
         match id {
             RESPONSE_MINUS..=RESPONSE_END => self.response_open,
-            MIN_MINUS..=CURVE_DELETE => !self.response_open,
+            CURVE_CPU..=MIN_PLUS | RESPONSE_FIRST..=RESPONSE_LAST => !self.response_open,
             _ => true,
         }
     }
@@ -228,13 +235,13 @@ impl Editor {
         } else if self.fixed().is_some() {
             "上下拖动水平线设置固定输出，仅在本次调速生效。"
         } else if self.response_open {
-            "每轮约 1 秒。收起后可继续编辑曲线，保存后生效。"
+            "曲线和响应参数可同时编辑。按 Esc 收起参数。"
         } else if self.dirty() {
             "有改动尚未应用。保存后按新曲线调速。"
         } else if self.login == FanLogin::Unavailable && !self.open() {
             "如需登录接管，在设置中开启 PawnIO 管理员登录启动。"
         } else {
-            "拖动调节，单击加点，右键删点，方向键微调。"
+            "拖动节点调整曲线，单击空白加点，右键删点。选中后可用方向键微调。"
         }
     }
     pub fn enabled(&self, id: usize, a: &App) -> bool {
@@ -260,6 +267,7 @@ impl Editor {
                 self.fixed().is_none() && self.adjusted(id) != self.response()
             }
             CURVE_FIXED => self.all_active() && ready,
+            TEMP_MINUS..=DUTY_PLUS => self.adjusted_point(id) != self.point(),
             CURVE_DELETE => self.fixed().is_none() && self.line().len() > 2,
             MIN_MINUS => self.minimum() > 1,
             MIN_PLUS => self.minimum() < 100,
@@ -334,6 +342,7 @@ impl Editor {
                 self.draft.curves.minimum[i] = low;
                 self.draft.fixed[i] = self.fixed().map(|d| d.max(low));
             }
+            TEMP_MINUS..=DUTY_PLUS => self.set_point(self.adjusted_point(id)),
             CURVE_DELETE => self.delete(),
             CURVE_RESET => {
                 self.draft = self.saved.clone();
@@ -344,13 +353,43 @@ impl Editor {
             _ => {}
         }
     }
-    fn set_point(&mut self, mut p: Node) {
+    pub fn point(&self) -> Node {
+        let mut node = self.line()[self.index];
+        if let Some(fixed) = self.fixed() {
+            node.duty = fixed;
+        }
+        node
+    }
+    fn adjusted_point(&self, id: usize) -> Node {
+        let mut p = self.point();
+        match id {
+            TEMP_MINUS => p.temp -= 1,
+            TEMP_PLUS => p.temp += 1,
+            DUTY_MINUS => p.duty -= 1,
+            DUTY_PLUS => p.duty += 1,
+            _ => {}
+        }
+        self.constrain(p)
+    }
+    fn set_point(&mut self, p: Node) {
+        let p = self.constrain(p);
         self.message = "";
         if self.fixed().is_some() {
-            self.draft.fixed[self.lane] = Some(p.duty.max(self.minimum()));
-            return;
+            self.draft.fixed[self.lane] = Some(p.duty);
+        } else {
+            self.draft.curves.line_mut(self.lane)[self.index] = p;
         }
+    }
+    fn constrain(&self, mut p: Node) -> Node {
         let line = self.line();
+        if self.fixed().is_some() {
+            return Node {
+                temp: line[self.index].temp,
+                duty: p.duty.clamp(self.minimum(), 100),
+            };
+        }
+        p.temp = p.temp.clamp(20, 100);
+        p.duty = p.duty.clamp(1, 100);
         if self.index > 0 {
             let prev = line[self.index - 1];
             p.temp = p.temp.max(prev.temp + 1);
@@ -360,7 +399,19 @@ impl Editor {
             p.temp = p.temp.min(next.temp - 1);
             p.duty = p.duty.min(next.duty);
         }
-        self.draft.curves.line_mut(self.lane)[self.index] = p;
+        p
+    }
+    pub fn near_node(&self, x: i32, y: i32) -> Option<(usize, i32, i32)> {
+        self.line()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &node)| {
+                let (px, py) = position(node);
+                let dist = (px - x).pow(2) + (py - y).pow(2);
+                (dist <= 14 * 14).then_some((dist, i, px, py))
+            })
+            .min()
+            .map(|(_, i, px, py)| (i, px, py))
     }
     fn press(&mut self, x: i32, y: i32, right: bool) {
         self.drag = None;
@@ -373,16 +424,7 @@ impl Editor {
             }
             return;
         }
-        let nearest = self
-            .line()
-            .iter()
-            .enumerate()
-            .map(|(i, &node)| {
-                let (px, py) = position(node);
-                ((px - x).pow(2) + (py - y).pow(2), i, px, py)
-            })
-            .min();
-        if let Some((0..=100, index, px, py)) = nearest {
+        if let Some((index, px, py)) = self.near_node(x, y) {
             self.index = index;
             if right {
                 self.delete()
@@ -453,11 +495,45 @@ pub(super) fn curve_command(hwnd: HWND, id: usize) {
         FAN_LOGIN | FAN_DIRECT | CURVE_SAVE => login::command(hwnd, id),
         _ => change_app(|a| a.curve.action(id)),
     }
-    refresh(hwnd);
+    if matches!(id, TEMP_MINUS..=DUTY_PLUS | CURVE_DELETE) {
+        refresh_edit(hwnd);
+    } else {
+        refresh(hwnd);
+    }
+}
+
+// A node edit cannot change sources, button titles or unrelated pages.
+pub(super) fn refresh_edit(hwnd: HWND) {
+    unsafe {
+        let dpi = scale(hwnd);
+        let edit = RECT {
+            left: px(dpi, 32),
+            top: px(dpi, 238),
+            right: px(dpi, 928),
+            bottom: px(dpi, 684),
+        };
+        InvalidateRect(hwnd, &edit, 0);
+        for id in [
+            TEMP_MINUS,
+            TEMP_PLUS,
+            DUTY_MINUS,
+            DUTY_PLUS,
+            CURVE_DELETE,
+            CURVE_RESET,
+            CURVE_SAVE,
+        ] {
+            let button = GetDlgItem(hwnd, id as i32);
+            let enabled = with_app(|a| a.enabled(id));
+            if (IsWindowEnabled(button) != 0) != enabled {
+                EnableWindow(button, enabled as i32);
+                InvalidateRect(button, null(), 0);
+            }
+        }
+    }
 }
 pub(super) fn refresh_live(hwnd: HWND) {
     let panel = with_app(|a| a.panel);
-    if !matches!(panel, Panel::FanControl | Panel::History) {
+    if !panel.full_width() {
         return;
     }
     for b in BUTTONS
@@ -480,7 +556,7 @@ pub(super) fn refresh_live(hwnd: HWND) {
     }
 }
 pub(super) fn down(hwnd: HWND, x: i32, y: i32, msg: u32) -> bool {
-    if !in_plot(x, y) || with_app(|a| a.curve.response_open) {
+    if !in_plot(x, y) {
         return false;
     }
     change_app(|a| a.curve.press(x, y, msg == WM_RBUTTONDOWN));
@@ -490,48 +566,47 @@ pub(super) fn down(hwnd: HWND, x: i32, y: i32, msg: u32) -> bool {
             SetCapture(hwnd);
         }
     }
-    refresh(hwnd);
+    refresh_edit(hwnd);
     true
 }
 pub(super) fn drag(hwnd: HWND, x: i32, y: i32, finish: bool) {
-    change_app(|a| {
+    let changed = change_app(|a| {
+        let previous = a.curve.point();
         a.curve.motion(x, y);
         if finish {
             a.curve.end_drag();
         }
+        a.curve.point() != previous
     });
     unsafe {
         if finish {
             ReleaseCapture();
-            refresh(hwnd);
-        } else {
-            InvalidateRect(hwnd, null(), 0);
+            refresh_edit(hwnd);
+        } else if changed {
+            let dpi = scale(hwnd);
+            let area = RECT {
+                left: px(dpi, 32),
+                top: px(dpi, 238),
+                right: px(dpi, 668),
+                bottom: px(dpi, 658),
+            };
+            InvalidateRect(hwnd, &area, 0);
         }
     }
 }
 pub(super) fn key(hwnd: HWND, vk: u16) -> bool {
-    if unsafe { GetFocus() } != hwnd || with_app(|a| a.curve.dragging() || a.curve.response_open) {
+    if unsafe { GetFocus() } != hwnd || with_app(|a| a.curve.dragging()) {
         return false;
     }
-    match vk {
-        VK_DELETE => curve_command(hwnd, CURVE_DELETE),
-        VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN => {
-            change_app(|a| {
-                let c = &mut a.curve;
-                let mut p = c.line()[c.index];
-                p.duty = c.fixed().unwrap_or(p.duty);
-                match vk {
-                    VK_LEFT => p.temp = p.temp.saturating_sub(1).max(20),
-                    VK_RIGHT => p.temp = (p.temp + 1).min(100),
-                    VK_UP => p.duty = (p.duty + 1).min(100),
-                    _ => p.duty = p.duty.saturating_sub(1).max(1),
-                }
-                c.set_point(p);
-            });
-            refresh(hwnd);
-        }
+    let id = match vk {
+        VK_DELETE => CURVE_DELETE,
+        VK_LEFT => TEMP_MINUS,
+        VK_RIGHT => TEMP_PLUS,
+        VK_UP => DUTY_PLUS,
+        VK_DOWN => DUTY_MINUS,
         _ => return false,
-    }
+    };
+    curve_command(hwnd, id);
     true
 }
 
@@ -598,6 +673,42 @@ mod tests {
         assert!(!c.response_open && expected.curves == c.draft.curves);
         c.action(CURVE_RESET);
         assert!(c.selected(RESPONSE_LAST) && !c.dirty());
+    }
+    #[test]
+    fn wide_graph_uses_the_same_limits_for_drag_buttons_and_arrows() {
+        let mut c = Editor::new(true);
+        c.action(RESPONSE_CUSTOM);
+        let old = c.point();
+        let (x, y) = position(old);
+        c.press(x + 12, y, false);
+        assert!(c.dragging() && !c.dirty());
+        c.motion(x + 12, y);
+        c.end_drag();
+        assert_eq!(c.point(), old);
+        c.action(TEMP_PLUS);
+        c.action(DUTY_PLUS);
+        assert_eq!(
+            c.point(),
+            Node {
+                temp: old.temp + 1,
+                duty: old.duty + 1
+            }
+        );
+        for _ in 0..100 {
+            c.action(TEMP_PLUS);
+            c.action(DUTY_PLUS);
+        }
+        assert_eq!(c.point().temp + 1, c.line()[1].temp);
+        assert_eq!(c.point().duty, c.line()[1].duty);
+        assert!(c.response_open);
+        c.action(CURVE_FIXED);
+        let fixed = c.point();
+        c.action(TEMP_MINUS);
+        assert_eq!(c.point(), fixed);
+        for _ in 0..101 {
+            c.action(DUTY_MINUS);
+        }
+        assert_eq!(c.fixed(), Some(c.minimum()));
     }
     #[test]
     fn graph_roundtrips_every_editable_value() {

@@ -33,6 +33,7 @@ use std::{
     cell::RefCell,
     env, io,
     ptr::{null, null_mut},
+    sync::Arc,
 };
 use windows_sys::{
     Win32::{
@@ -77,6 +78,8 @@ const TRAY: u32 = WM_APP + 1;
 const OPEN: u32 = WM_APP + 2;
 const ANIMATION: usize = 3;
 const FAN_HOVER: usize = 4;
+const RELEASE_DEVICE: usize = 5;
+const DEVICE_GRACE_MS: u32 = 5_000;
 const SHOW: usize = 100;
 const POWER: usize = 101;
 const CPU: usize = 102;
@@ -166,7 +169,13 @@ impl Panel {
         !matches!(self, Self::Closed | Self::View)
     }
 
+    fn full_width(self) -> bool {
+        matches!(self, Self::FanControl | Self::History)
+    }
     fn contains(self, x: i32, y: i32) -> bool {
+        if self.full_width() {
+            return (0..WIDTH).contains(&x) && (0..HEIGHT).contains(&y);
+        }
         let rect = if self == Self::View { VIEW_MENU } else { PANEL };
         (rect.left..rect.right).contains(&x) && (rect.top..rect.bottom).contains(&y)
     }
@@ -302,7 +311,8 @@ impl Button {
             | QUALITY_ECO..=QUALITY_HIGH => panel == Panel::View,
             OPEN_BASE => !panel.sheet(),
             OPEN_DETAIL => matches!(panel, Panel::Fans | Panel::Sources | Panel::Points),
-            CLOSE_PANEL | DONE => panel.sheet(),
+            CLOSE_PANEL => panel.sheet(),
+            DONE => panel.sheet() && !panel.full_width(),
             POWER..=CLOCK_OR_POWER => panel == Panel::Base,
             AUTO..=SETUP => panel == Panel::General,
             NAME_COMPONENTS..=RESET_NAMES => panel == Panel::Names,
@@ -311,9 +321,9 @@ impl Button {
             GROUP_FIRST..=ROUTE_LAST => panel == Panel::Sources,
             FILTER_FIRST..=CLEAR_BINDINGS => panel == Panel::Points,
             MONITOR | EDIT_LAYOUT | CURVES_TAB => panel.chassis(),
-            FAN_FIRST..=FAN_HISTORY
-            | RESPONSE_FIRST..=RESPONSE_CUSTOM
-            | FAN_LOGIN..=RESPONSE_END => panel == Panel::FanControl,
+            FAN_FIRST..=FAN_HISTORY | RESPONSE_FIRST..=DUTY_PLUS | FAN_LOGIN..=RESPONSE_END => {
+                panel == Panel::FanControl
+            }
             CURVE_BACK..=CURVE_NEXT => panel == Panel::History,
             SPIN | THERMAL | HEADER_FIRST..=HEADER_LAST => panel == Panel::Dynamics,
             SIDE_120..=MOUNT_FLIPPED => panel == Panel::Fans,
@@ -406,42 +416,46 @@ const BUTTONS: &[Button] = &[
     button(MONITOR, "动态监测", 500, 92, 88, 44),
     button(EDIT_LAYOUT, "风扇布局", 591, 92, 88, 44),
     button(CURVES_TAB, "风扇调控", 682, 92, 88, 44),
-    button(FAN_FIRST, "CPU_FAN", 500, 151, 200, 55),
-    button(215, "SYS_FAN1", 708, 151, 200, 55),
-    button(216, "SYS_FAN2", 500, 213, 200, 55),
-    button(FAN_LAST, "SYS_FAN4", 708, 213, 200, 55),
-    button(CURVE_CPU, "CPU", 500, 302, 85, 32),
-    button(CURVE_GPU, "GPU", 592, 302, 84, 32),
-    button(CURVE_MIX, "两者取高", 683, 302, 116, 32),
-    button(CURVE_FIXED, "固定", 806, 302, 102, 32),
-    button(MIN_MINUS, "−", 542, 501, 32, 30),
-    button(MIN_PLUS, "+", 627, 501, 32, 30),
-    button(CURVE_DELETE, "删点", 849, 501, 59, 30),
-    button(RESPONSE_FIRST, "即时", 564, 537, 58, 31),
-    button(232, "灵敏", 628, 537, 58, 31),
-    button(233, "均衡", 692, 537, 58, 31),
-    button(RESPONSE_LAST, "静音", 756, 537, 58, 31),
-    button(RESPONSE_CUSTOM, "自定义", 820, 537, 88, 31),
-    button(RESPONSE_MINUS, "−", 500, 366, 32, 33),
-    button(243, "+", 668, 366, 32, 33),
-    button(244, "−", 708, 366, 32, 33),
-    button(245, "+", 876, 366, 32, 33),
-    button(246, "−", 500, 411, 32, 33),
-    button(247, "+", 668, 411, 32, 33),
-    button(248, "−", 708, 411, 32, 33),
-    button(249, "+", 876, 411, 32, 33),
-    button(250, "−", 500, 456, 32, 33),
-    button(251, "+", 668, 456, 32, 33),
-    button(252, "−", 708, 456, 32, 33),
-    button(RESPONSE_END, "+", 876, 456, 32, 33),
-    button(FAN_DIRECT, "开始调速", 500, 606, 200, 43),
-    button(FAN_LOGIN, "登录接管", 708, 606, 200, 43),
-    button(FAN_HISTORY, "趋势", 500, 683, 75, 38),
-    button(CURVE_RESET, "撤销", 583, 683, 77, 38),
-    button(CURVE_SAVE, "保存曲线", 668, 683, 154, 38),
-    button(CURVE_BACK, "返回调控", 500, 683, 110, 38),
-    button(CURVE_PREV, "上页", 618, 683, 98, 38),
-    button(CURVE_NEXT, "下页", 724, 683, 98, 38),
+    button(FAN_FIRST, "CPU_FAN", 32, 156, 215, 68),
+    button(215, "SYS_FAN1", 259, 156, 215, 68),
+    button(216, "SYS_FAN2", 486, 156, 215, 68),
+    button(FAN_LAST, "SYS_FAN4", 713, 156, 215, 68),
+    button(TEMP_MINUS, "−", 131, 612, 32, 32),
+    button(TEMP_PLUS, "+", 236, 612, 32, 32),
+    button(DUTY_MINUS, "−", 370, 612, 32, 32),
+    button(DUTY_PLUS, "+", 475, 612, 32, 32),
+    button(CURVE_DELETE, "删除节点", 536, 612, 104, 32),
+    button(CURVE_CPU, "CPU", 702, 280, 100, 35),
+    button(CURVE_GPU, "GPU", 810, 280, 100, 35),
+    button(CURVE_MIX, "两者取高", 702, 323, 100, 35),
+    button(CURVE_FIXED, "固定输出", 810, 323, 100, 35),
+    button(MIN_MINUS, "−", 782, 378, 32, 32),
+    button(MIN_PLUS, "+", 878, 378, 32, 32),
+    button(RESPONSE_FIRST, "即时", 702, 469, 100, 35),
+    button(232, "灵敏", 810, 469, 100, 35),
+    button(233, "均衡", 702, 512, 100, 35),
+    button(RESPONSE_LAST, "静音", 810, 512, 100, 35),
+    button(RESPONSE_MINUS, "−", 782, 287, 32, 32),
+    button(243, "+", 878, 287, 32, 32),
+    button(244, "−", 782, 332, 32, 32),
+    button(245, "+", 878, 332, 32, 32),
+    button(246, "−", 782, 377, 32, 32),
+    button(247, "+", 878, 377, 32, 32),
+    button(248, "−", 782, 422, 32, 32),
+    button(249, "+", 878, 422, 32, 32),
+    button(250, "−", 782, 467, 32, 32),
+    button(251, "+", 878, 467, 32, 32),
+    button(252, "−", 782, 512, 32, 32),
+    button(RESPONSE_END, "+", 878, 512, 32, 32),
+    button(RESPONSE_CUSTOM, "自定义", 702, 600, 208, 38),
+    button(FAN_DIRECT, "开始调速", 32, 695, 144, 39),
+    button(FAN_LOGIN, "登录接管", 188, 695, 152, 39),
+    button(FAN_HISTORY, "温度趋势", 352, 695, 112, 39),
+    button(CURVE_RESET, "撤销", 672, 695, 100, 39),
+    button(CURVE_SAVE, "保存曲线", 784, 695, 144, 39),
+    button(CURVE_BACK, "返回调控", 32, 695, 144, 39),
+    button(CURVE_PREV, "上页", 716, 695, 100, 39),
+    button(CURVE_NEXT, "下页", 828, 695, 100, 39),
     button(THERMAL, "温度着色", 856, 147, 52, 34),
     button(SPIN, "风扇动画", 856, 288, 52, 34),
     button(HEADER_FIRST, "顶部左侧风扇接口", 616, 394, 292, 35),
@@ -482,7 +496,7 @@ struct App {
     all_flows: bool,
     flow_motion: paint::FlowMotion,
     settings: Settings,
-    status: Status,
+    status: Arc<Status>,
     worker: Worker,
     startup: startup::State,
     preview: bool,
@@ -532,7 +546,7 @@ impl App {
             NAME_FIRST..=RESET_NAMES => self.names.enabled(id, &self.settings),
             RENAME_FAN => d.fans.installed(self.fan_slot),
             OPEN_DETAIL => self.panel != Panel::Fans || d.fans.installed(self.fan_slot),
-            FAN_FIRST..=RESPONSE_CUSTOM | FAN_LOGIN..=RESPONSE_END => self.curve.enabled(id, self),
+            FAN_FIRST..=RESPONSE_END => self.curve.enabled(id, self),
             AUTO => !self.preview,
             ADMIN => !self.preview && !self.admin,
             _ => true,
@@ -556,7 +570,7 @@ impl App {
             MONITOR => self.panel == Panel::Dynamics,
             EDIT_LAYOUT => self.panel == Panel::Fans,
             CURVES_TAB => matches!(self.panel, Panel::FanControl | Panel::History),
-            FAN_FIRST..=RESPONSE_CUSTOM | FAN_LOGIN..=RESPONSE_END => self.curve.selected(id),
+            FAN_FIRST..=RESPONSE_END => self.curve.selected(id),
             ALL_FLOWS => self.all_flows,
             HOME_AIRFLOW => s.dynamics.airflow,
             SIDE_120 => layout.side == SideSize::Mm120,
@@ -666,9 +680,12 @@ impl App {
                 && self.settings.curves == s.curves
             {
                 if self.settings.source != s.source || self.settings.sensors != s.sensors {
-                    self.status = Status::default();
+                    self.status = Arc::default();
                 } else {
-                    self.status.page = Page::select(&s, &self.status.snapshot);
+                    let page = Page::select(&s, &self.status.snapshot);
+                    if page != self.status.page {
+                        Arc::make_mut(&mut self.status).page = page;
+                    }
                 }
                 self.worker.update(&s);
             }
@@ -901,7 +918,7 @@ fn refresh(hwnd: HWND) {
                 continue;
             }
             let enabled = with_app(|a| a.enabled(b.id));
-            if matches!(b.id, RESPONSE_MINUS..=RESPONSE_END | MIN_MINUS..=CURVE_DELETE) {
+            if curve_ui::conditional(b.id) {
                 let shown = with_app(|a| a.panel == Panel::FanControl && a.curve.visible(b.id));
                 ShowWindow(btn, if shown { SW_SHOWNA } else { SW_HIDE });
             }
@@ -1026,9 +1043,19 @@ fn navigate(hwnd: HWND, next: Panel, target: Option<twin::Target>) {
                 }
                 a.view.panel(next.sheet(), PANEL.left / 2);
             }
+            if next.full_width() && !a.panel.full_width() {
+                KillTimer(hwnd, FAN_HOVER);
+                KillTimer(hwnd, ANIMATION);
+                a.view.suspend();
+                SetTimer(hwnd, RELEASE_DEVICE, DEVICE_GRACE_MS, None);
+                a.flow_motion.pause();
+                a.worker.watch_storage(false);
+            } else if a.panel.full_width() && !next.full_width() {
+                a.view.finish_motion();
+            }
             if next == Panel::History {
                 a.curve.page = 0;
-                (a.status, a.curve.history) = a.worker.status_with_history();
+                (a.status, a.curve.history) = a.worker.shared_status_with_history();
             } else if a.panel == Panel::History {
                 a.curve.history = Default::default();
             }
@@ -1168,7 +1195,7 @@ fn command(hwnd: HWND, id: usize) {
         return;
     }
     match id {
-        FAN_FIRST..=RESPONSE_CUSTOM | FAN_LOGIN..=RESPONSE_END => curve_ui::curve_command(hwnd, id),
+        FAN_FIRST..=RESPONSE_END => curve_ui::curve_command(hwnd, id),
         ALL_FLOWS => {
             change_app(|a| {
                 if a.panel == Panel::Fans {
@@ -1277,6 +1304,11 @@ fn command(hwnd: HWND, id: usize) {
 fn sync_scene(hwnd: HWND) {
     let visible = unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 };
     let changed = change_app(|a| {
+        // These pages own the whole client area. No model, hit testing or
+        // storage observation is needed until a 3D page is visible again.
+        if a.panel.full_width() {
+            return false;
+        }
         let was_moving = (a.view.spinning(), a.view.pulsing(), a.flow_motion.moving());
         a.view
             .fan_editor((a.panel == Panel::Fans).then_some(a.fan_slot));
@@ -1312,13 +1344,16 @@ fn poll(hwnd: HWND) {
         let show_history = a.panel == Panel::History
             && unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 };
         let current = if show_history {
-            let (current, history) = a.worker.status_with_history();
+            let (current, history) = a.worker.shared_status_with_history();
             a.curve.history = history;
             a.curve.clamp_page(current.snapshot.controls.len());
             current
         } else {
-            a.worker.status()
+            a.worker.shared_status()
         };
+        if Arc::ptr_eq(&current, &a.status) {
+            return (show_history || session_changed, false, false);
+        }
         let fan_changed = current.snapshot.fans != a.status.snapshot.fans;
         let redraw = current != a.status || show_history || session_changed;
         // Storage is polled on demand. Keep the last selection across empty
@@ -1412,6 +1447,10 @@ fn motion_enabled() -> bool {
 // from interactive camera moves, and stop drawing entirely in the tray.
 fn schedule_motion(hwnd: HWND) {
     unsafe {
+        if with_app(|a| a.panel.full_width()) {
+            KillTimer(hwnd, ANIMATION);
+            return;
+        }
         let (camera, fans, pulse, airflow, gpu) = with_app(|a| {
             (
                 a.view.animating(),
@@ -1448,6 +1487,7 @@ fn suspend_view(hwnd: HWND) {
     unsafe {
         KillTimer(hwnd, ANIMATION);
         KillTimer(hwnd, FAN_HOVER);
+        SetTimer(hwnd, RELEASE_DEVICE, DEVICE_GRACE_MS, None);
     }
     change_app(|a| {
         a.worker.watch_storage(false);
@@ -1654,9 +1694,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             WM_ERASEBKGND => return 1,
             WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
                 let (x, y) = pointer(hwnd, lp, false);
-                if with_app(|a| a.panel == Panel::FanControl)
-                    && curve_ui::down(hwnd, x, y + twin::TOP, msg)
-                {
+                let panel = with_app(|a| a.panel);
+                if panel.full_width() {
+                    if panel == Panel::FanControl {
+                        curve_ui::down(hwnd, x, y + twin::TOP, msg);
+                    }
                     return 0;
                 }
                 if on_layout_model(x, y) && with_app(|a| a.panel == Panel::Fans) {
@@ -1773,11 +1815,17 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 }
             }
             WM_CAPTURECHANGED => {
-                change_app(|a| {
+                let lost_drag = change_app(|a| {
+                    let lost_drag = a.curve.dragging();
                     a.view.cancel();
                     a.curve.end_drag();
+                    lost_drag
                 });
-                InvalidateRect(hwnd, null(), 0);
+                if lost_drag {
+                    curve_ui::refresh_edit(hwnd);
+                } else if !with_app(|a| a.panel.full_width()) {
+                    InvalidateRect(hwnd, null(), 0);
+                }
             }
             WM_MOUSEWHEEL => {
                 let (x, y) = pointer(hwnd, lp, true);
@@ -1811,11 +1859,14 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 ScreenToClient(hwnd, &mut p);
                 let (x, y) = model_position(p, scale(hwnd));
                 let cursor = with_app(|a| {
-                    if a.panel == Panel::FanControl
-                        && !a.curve.response_open
-                        && curve_ui::in_plot(x, y + twin::TOP)
-                    {
-                        IDC_CROSS
+                    if a.panel == Panel::FanControl && curve_ui::in_plot(x, y + twin::TOP) {
+                        if a.curve.fixed().is_some() {
+                            IDC_SIZENS
+                        } else if a.curve.near_node(x, y + twin::TOP).is_some() {
+                            IDC_SIZEALL
+                        } else {
+                            IDC_CROSS
+                        }
                     } else if a.panel == Panel::Fans && on_layout_model(x, y) {
                         if a.layout_pick(x, y).is_some() {
                             IDC_HAND
@@ -1894,6 +1945,21 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 if lp == 0 || IsWindowVisible(lp as HWND) != 0 {
                     command(hwnd, wp & 0xffff);
                 }
+            }
+            WM_TIMER
+                if matches!(wp, ANIMATION | FAN_HOVER) && with_app(|a| a.panel.full_width()) =>
+            {
+                return 0;
+            }
+            WM_TIMER if wp == RELEASE_DEVICE => {
+                KillTimer(hwnd, RELEASE_DEVICE);
+                if IsWindowVisible(hwnd) == 0
+                    || IsIconic(hwnd) != 0
+                    || with_app(|a| a.panel.full_width())
+                {
+                    change_app(|a| a.view.release_idle_device());
+                }
+                return 0;
             }
             WM_TIMER if wp == FAN_HOVER => {
                 if !change_app(|a| a.view.hover_tick(std::time::Instant::now())) {
@@ -1992,6 +2058,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 curve_ui::cancel();
                 tips(name_tips::NameTips::clear);
                 KillTimer(hwnd, 1);
+                KillTimer(hwnd, RELEASE_DEVICE);
                 KillTimer(hwnd, ANIMATION);
                 KillTimer(hwnd, FAN_HOVER);
                 tray::remove(hwnd);
@@ -2096,7 +2163,7 @@ pub fn run() -> io::Result<()> {
             flow_motion: Default::default(),
             worker: Worker::for_app(settings.clone(), preview),
             settings,
-            status: Status::default(),
+            status: Arc::default(),
             startup: startup::state(),
             preview,
             admin: elevated(),
@@ -2190,7 +2257,9 @@ pub fn run() -> io::Result<()> {
                 if msg.lParam & (1 << 30) != 0 {
                     continue;
                 }
-                if with_app(|a| a.panel == Panel::History) {
+                if with_app(|a| a.panel == Panel::FanControl && a.curve.response_open) {
+                    curve_ui::curve_command(hwnd, RESPONSE_CUSTOM);
+                } else if with_app(|a| a.panel == Panel::History) {
                     show_panel(hwnd, Panel::FanControl);
                 } else if with_app(|a| a.panel != Panel::Closed) {
                     show_panel(hwnd, Panel::Closed);

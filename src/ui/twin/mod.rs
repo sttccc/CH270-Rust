@@ -267,6 +267,14 @@ impl View {
         *cache = Cache::default();
         cache.device = device.filter(|d| d.trim());
     }
+    /// Short tab switches reuse the trimmed device. Drop it after a sustained
+    /// pause so that the driver can reclaim its remaining allocations.
+    pub fn release_idle_device(&mut self) {
+        let cache = self.cache.get_mut();
+        if cache.renderer.is_none() {
+            cache.device = None;
+        }
+    }
     pub fn angle(&self) -> Angle {
         self.camera.angle
     }

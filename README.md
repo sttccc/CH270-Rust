@@ -10,7 +10,7 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方 Windows
 
 ![CH270 Rust v0.6.2 主窗口操作演示](docs/images/CH270-tour.webp)
 
-动图、[完整 MP4](https://github.com/sttccc/CH270-Rust/releases/download/v0.6.2/CH270-Rust-v0.6.2-demo.mp4) 和新版截图均用 v0.6.2 程序离线录制，读数为示例。3D 模型按参考装机绘制，尺寸和位置为近似值。ZIP 附使用说明、可编辑的 GLB 模型和第三方许可。
+动图、[完整 MP4](https://github.com/sttccc/CH270-Rust/releases/download/v0.6.2/CH270-Rust-v0.6.2-demo.mp4) 和其余截图来自 v0.6.2，调控页和温度趋势截图来自 v0.6.4。读数均为离线示例。3D 模型按参考装机绘制，尺寸和位置为近似值。ZIP 附使用说明、可编辑的 GLB 模型和第三方许可。
 
 ## 开始使用
 
@@ -26,16 +26,18 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方 Windows
 
 **接管前请核对硬件和散热条件。** 当前仅支持 MSI MPG B850M EDGE TI MAX WIFI（MS-7E92）上的 NCT6687DR 控制器，需要管理员权限和 PawnIO。CPU_FAN 应连接 CPU 散热风扇，三路 SYS_FAN 各接独立机箱风扇。请勿将水泵、分线器或集线器接入受控接口。先退出其他调速软件，确认没有后台服务同时调速。占空比过低可能导致风扇停转。
 
-![F7 风扇调控页，四路卡片与温度曲线，使用示例读数](docs/images/CH270-control.png)
+![F7 风扇调控页，四路风扇与全宽温度曲线，使用示例读数](docs/images/CH270-control-wide.png)
+
+[拖动曲线节点](docs/images/CH270-control-drag.png) · [响应灵敏度](docs/images/CH270-response.png) · [温度趋势](docs/images/CH270-history.png)
 
 1. **选择温度。** 点一张卡片，选 CPU、GPU 或「两者取高」。CPU_FAN 默认跟随 CPU，机箱风扇默认用两个温度中较高的一个查询各自的曲线。使用 GPU 或「两者取高」需有 NVIDIA NVML 温度读数。
-2. **调整曲线。** 横轴是温度（°C），纵轴是占空比（%）。拖动节点，或选中后用方向键微调。点空白处加点，右键点节点删除。按风扇能稳定运转的范围设置最低占空比。
-3. **保存并运行。** 空闲时点「保存曲线」或点「开始调速」并按提示确认。运行中改好曲线后点「保存并应用」。运行中如需临时固定输出，选「固定」，上下拖动水平线设置占空比，再点「保存并应用」。RPM 显示实际转速，点「趋势」查看近期温度。
+2. **调整曲线。** 横轴是温度（°C），纵轴是占空比（%）。拖动节点时查看温度和占空比，选中后用方向键或图下方的加减按钮微调。点空白处加点，右键点节点删除。按风扇能稳定运转的范围设置最低占空比。
+3. **保存并运行。** 空闲时点「保存曲线」或点「开始调速」并按提示确认。运行中改好曲线后点「保存并应用」。运行中如需临时固定输出，选「固定输出」，上下拖动水平线设置占空比，再点「保存并应用」。RPM 显示实际转速，点「温度趋势」查看近期温度。
 4. **停止并检查。** 主窗口点 × 会收进托盘并继续调速。要结束控制，在 `F7` 或托盘点「停止并恢复」，等程序核对接管前的模式和指令。若恢复未确认，请检查实际散热和主板控制状态，避免强制结束程序。
 
 锁屏、挂起或反馈异常时，程序会尝试恢复接管前的模式和指令。若接管前处于手动模式，恢复后仍是手动模式。强退、驱动阻塞或掉电时无法保证恢复。
 
-### 响应灵敏度（v0.6.3 本地版）
+### 响应灵敏度
 
 在 `F7` 点风扇卡片，逐路选预设或「自定义」，运行中点「保存并应用」。旧曲线和下限保留，未设置响应时 CPU_FAN 用「均衡」，机箱风扇用「静音」。想减少短时升温带来的转速波动，可先试「静音」。实测温度仍显示当前读数，调速温度用于查曲线。
 
@@ -240,7 +242,7 @@ v0.5.8 将 CPU 温度提示集中到散热器的通风孔点阵和饰条，显�
 
 在[单扇详情](#单扇详情)中滚动滚轮放大模型，可以近看叶尖、轮毂和进风口的曲面。使用 GPU 的均衡或精细档时，默认窗口在 100% 至 200% 的系统缩放下，拖动、惯性转动和静止均使用 2 × 2 超采样。顶板和侧板按网线覆盖面积绘制，减少斜视时的闪烁。窗口像素过多或显存分配失败时，回退到原生分辨率并平滑边缘。连续点选硬件时，镜头沿当前运动方向平滑转向新目标。
 
-视角固定且只有扇叶转动时，显卡只重绘风扇及其附近的阴影区域，只将变化区域传回内存。软件渲染会缓存机箱与背景，使用原生分辨率。叶片静止且画面未变时复用上一帧，温度颜色、布局或视角变化时重新绘制。最小化或收进托盘后释放模型和画面缓冲，保留可复用的显卡连接，继续采集和刷新底座。
+视角固定且只有扇叶转动时，显卡只重绘风扇及其附近的阴影区域，只将变化区域传回内存。软件渲染会缓存机箱与背景，使用原生分辨率。叶片静止且画面未变时复用上一帧，温度颜色、布局或视角变化时重新绘制。最小化或收进托盘后释放模型和画面缓冲，继续采集和刷新底座。v0.6.4在调控和趋势页也暂停 3D 渲染，连续 5 秒未使用 3D 视图时释放空闲的显卡连接。
 
 如显卡不支持 Direct3D 11 功能级别 11_0，或渲染设备失效，窗口会切换为 **软件渲染**。可用 `--software` 强制本次启动使用软件渲染。此选项与“显示模式”中的 GPU 页相互独立。GPU 页用于选择底座显示的传感器数据。
 
@@ -403,6 +405,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 | v0.6.0 · 开发版 | 数显和四路调速合并，各路独立设置温度来源、曲线和下限，支持临时固定输出和恢复核对。 |
 | v0.6.1 · 开发版 | 按已确认的四路曲线登录接管，可从托盘停止并恢复。 |
 | [v0.6.2 · 正式版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.6.2) | 在主窗口按 `F7` 编辑四路曲线，查看转速和趋势，启停调速或管理登录接管。 |
+| v0.6.4 · 本地版 | 全宽曲线编辑、节点微调与双栏趋势。调控和趋势页暂停 3D 渲染。 |
 | v0.6.3 · 本地版 | 四路独立调整响应灵敏度，分开显示实测温度和调速温度，取消软件高温强制满速。 |
 
 后续验证计划见[开发路线](ROADMAP.md)。
@@ -419,7 +422,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 .\build.ps1 -Package
 ```
 
-当前源码的构建结果位于 `dist\preview\CH270-Rust-v0.6.3-Windows-x64\`。使用 `-Package` 时，`CH270-Rust-v0.6.3-Windows-x64.zip` 及其 `.sha256` 文件会生成在 `dist\packages\`。[GitHub Actions](https://github.com/sttccc/CH270-Rust/actions/workflows/windows.yml) 会对主分支、拉取请求和 `v*` 标签执行格式检查、Clippy、单元测试与打包。云端任务不写入硬件，正式的下载文件请从 Releases 获取。
+当前源码的构建结果位于 `dist\preview\CH270-Rust-v0.6.4-Windows-x64\`。使用 `-Package` 时，`CH270-Rust-v0.6.4-Windows-x64.zip` 及其 `.sha256` 文件会生成在 `dist\packages\`。[GitHub Actions](https://github.com/sttccc/CH270-Rust/actions/workflows/windows.yml) 会对主分支、拉取请求和 `v*` 标签执行格式检查、Clippy、单元测试与打包。云端任务不写入硬件，正式的下载文件请从 Releases 获取。
 
 - 主程序使用 Rust 2024、MSVC x64 工具链和 Windows SDK。sensors/Collector.cs 使用 .NET Framework 自带的 x64 C# 编译器构建。监测时，采集子进程通过标准输入输出与 Rust 交换读数。启用四路调速后，后台助手另行执行硬件核对、调速和恢复。用 `build.ps1` 构建会把采集模块、所需 DLL 和校验清单嵌入主程序。直接使用 `cargo build` 的开发版不含 PawnIO 采集组件，不能注册管理员登录任务。
 - 有完整依赖缓存时可加 `-Offline`。`sensors/packages.json` 列出了每个 NuGet 包的版本、文件及 SHA-256。第三方许可与源码说明随包附在 licenses 目录。
@@ -447,7 +450,7 @@ CH270 Rust is an unofficial controller for one DeepCool CH270 DIGITAL case displ
 
 **Optional fan control (`F7`)** requires PawnIO, administrator privileges and the MS-7E92 motherboard with an NCT6687DR controller. Starting control affects **all four headers at once**. Connect the CPU cooler to CPU_FAN and independent case fans to SYS_FAN1, SYS_FAN2 and SYS_FAN4. SYS_FAN3 is disabled and PUMP_SYS is read-only. Stop other fan controllers first and verify a stable minimum duty for each fan. Low duty can stall a fan. GPU-based curves require NVIDIA NVML temperatures.
 
-**Local build v0.6.3** adds per-fan response settings in `F7`. Existing curves default to Balanced for CPU_FAN and Quiet for case fans. The app no longer forces full speed at high temperatures. Check the upper end of each curve and monitor temperatures under load, especially with fixed duty.
+**Local build v0.6.4** expands the curve editor across the window. Select a point and use the arrow keys or the +/− buttons to fine-tune it. The model pauses while the editor or temperature history is visible. Each fan keeps its own response settings. Existing curves default to Balanced for CPU_FAN and Quiet for case fans. The app no longer forces full speed at high temperatures. Check the upper end of each curve and monitor temperatures under load, especially with fixed duty.
 
 Use **停止并恢复** in `F7` or the tray and confirm restoration before exiting or changing wiring. The app attempts to restore the previous mode and command on lock, suspend or lost feedback. Forced termination, driver stalls or power loss can prevent restoration. Automatic control at sign-in requires a separate opt-in in the installed app and uses saved curves. Fixed outputs apply to the current control session only.
 

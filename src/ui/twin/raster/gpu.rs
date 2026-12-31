@@ -1422,6 +1422,25 @@ mod tests {
 
     #[test]
     #[ignore = "requires a real D3D11 adapter, no sensors or HID"]
+    fn idle_device_reopens_without_losing_picking() {
+        let mut view = crate::ui::twin::View::new(true);
+        for _ in 0..3 {
+            view.draw(WIDTH as usize, HEIGHT as usize, None, None, |image| {
+                assert_eq!(image.pick(430, 537, false), Part::Display);
+            });
+            assert!(view.using_gpu());
+            // A delayed timer arriving on an active scene is harmless.
+            view.release_idle_device();
+            assert!(view.cache.borrow().device.is_some());
+            view.suspend();
+            view.release_idle_device();
+            let cache = view.cache.borrow();
+            assert!(cache.device.is_none() && cache.renderer.is_none());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a real D3D11 adapter, no sensors or HID"]
     fn hardware_matches_software() -> Result<()> {
         // Exercise the full constant buffer, including the last case-fan
         // channel and the independent PSU illustration.

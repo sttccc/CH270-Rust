@@ -150,7 +150,7 @@ const HISTORY_INPUTS: [(Input, Target); 2] =
 struct Published {
     history: History,
     history_sources: [Option<Source>; HISTORY_INPUTS.len()],
-    current: Status,
+    current: Arc<Status>,
     captured: Option<SystemTime>,
     last_success: [Option<SystemTime>; Hardware::ALL.len()],
     source: Source,
@@ -189,11 +189,11 @@ impl Published {
                 *last = Some(captured);
             }
         }
-        self.current = current;
+        self.current = Arc::new(current);
         self.captured = Some(captured);
     }
 
-    fn get(&self, now: SystemTime) -> Status {
+    fn get(&self, now: SystemTime) -> Arc<Status> {
         if self.captured.is_some_and(|t| interrupted(t, now)) {
             let mut stale = Status {
                 output: Output::Unavailable("采集已中断，暂时隐藏过期读数".into()),
@@ -206,12 +206,12 @@ impl Published {
                     group.last_success = self.last_success[i].filter(|&t| t <= now);
                 }
             }
-            return stale;
+            return Arc::new(stale);
         }
-        self.current.clone()
+        Arc::clone(&self.current)
     }
     fn clear_frame(&mut self) {
-        self.current = Status::default();
+        self.current = Arc::default();
         self.captured = None;
     }
     fn clear(&mut self) {
@@ -256,7 +256,10 @@ impl Published {
             self.source = s.source;
             self.sensors = s.sensors.clone();
         } else {
-            self.current.page = Page::select(s, &self.current.snapshot);
+            let page = Page::select(s, &self.current.snapshot);
+            if self.current.page != page {
+                Arc::make_mut(&mut self.current).page = page;
+            }
         }
     }
 }
@@ -386,10 +389,19 @@ impl Worker {
         let _ = self.changes.send(Command::Resume);
     }
     pub fn status(&self) -> Status {
+        Arc::unwrap_or_clone(self.shared_status())
+    }
+    /// Polling twice between captures shares all point data. Check freshness
+    /// on every poll, including while the collector is blocked.
+    pub fn shared_status(&self) -> Arc<Status> {
         self.status.lock().unwrap().get(SystemTime::now())
     }
-    /// Keep the live legend and chart in sync even if a sample arrives mid-poll.
     pub fn status_with_history(&self) -> (Status, History) {
+        let (current, history) = self.shared_status_with_history();
+        (Arc::unwrap_or_clone(current), history)
+    }
+    /// Keep the live legend and chart in sync even if a sample arrives mid-poll.
+    pub fn shared_status_with_history(&self) -> (Arc<Status>, History) {
         let published = self.status.lock().unwrap();
         (published.get(SystemTime::now()), published.history.clone())
     }
@@ -415,7 +427,7 @@ mod tests {
     fn old_samples_expire_even_if_a_driver_blocks_and_source_changes_clear_immediately() {
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(500);
         let mut published = Published {
-            current: Status {
+            current: Arc::new(Status {
                 snapshot: Snapshot {
                     cpu: Some(crate::model::Metrics {
                         watts: 36,
@@ -426,7 +438,7 @@ mod tests {
                 active: Some(Source::PawnIo),
                 output: Output::Active,
                 ..Default::default()
-            },
+            }),
             captured: Some(now),
             source: Source::Auto,
             sensors: SensorConfig::default(),
@@ -451,24 +463,24 @@ mod tests {
             source: Source::Hwinfo,
             ..Default::default()
         });
-        assert_eq!(published.get(now), Status::default());
+        assert_eq!(*published.get(now), Status::default());
     }
     #[test]
     fn changing_a_route_or_binding_invalidates_old_points_but_not_a_rename() {
         use crate::model::{Hardware, Target};
         let mut s = Settings::default();
         let mut published = Published::default();
-        published.current.active = Some(Source::DeepCool);
+        Arc::make_mut(&mut published.current).active = Some(Source::DeepCool);
         s.sensors.aliases.insert("A".into(), "CPU".into());
         published.change(&s);
         assert_eq!(published.current.active, Some(Source::DeepCool));
         s.sensors.routes.insert(Hardware::Gpu, Source::Nvml);
         published.change(&s);
-        assert_eq!(published.current, Status::default());
-        published.current.active = Some(Source::Nvml);
+        assert_eq!(*published.current, Status::default());
+        Arc::make_mut(&mut published.current).active = Some(Source::Nvml);
         s.sensors.bindings.insert(Target::GpuLoad, "B".into());
         published.change(&s);
-        assert_eq!(published.current, Status::default());
+        assert_eq!(*published.current, Status::default());
     }
     #[test]
     fn normal_ticks_keep_history_but_sleep_and_clock_adjustments_reset_it() {
@@ -499,7 +511,7 @@ mod tests {
         let t1 = t + Duration::from_secs(1);
         published.publish(good.clone(), t1);
         // Identical healthy frames should not trigger a repaint.
-        assert_eq!(published.current, good);
+        assert_eq!(*published.current, good);
         let t2 = t1 + Duration::from_secs(1);
         published.publish(partial, t2);
         assert_eq!(
@@ -542,7 +554,7 @@ mod tests {
             Some(t2)
         );
         published.publish(good.clone(), t + Duration::from_secs(61));
-        assert_eq!(published.current, good);
+        assert_eq!(*published.current, good);
         published.publish(failure, t); // clock moved backwards
         assert!(
             published
@@ -594,6 +606,40 @@ mod tests {
     }
 
     #[test]
+    fn polls_share_a_frame_until_an_actual_change_and_preserve_previous_readers() {
+        let mut settings = Settings::default();
+        let worker = Worker::for_app(settings.clone(), true);
+        let mut frame = readings(Source::PawnIo, Source::Nvml);
+        frame.page = Page::CpuFan;
+        let now = SystemTime::now();
+        worker.status.lock().unwrap().publish(frame, now);
+        let first = worker.shared_status();
+        let (same, chart) = worker.shared_status_with_history();
+        assert!(Arc::ptr_eq(&first, &same));
+        assert_eq!(chart.recent(now).next(), Some((0, Some(42.), Some(57.))));
+        let mut owned = worker.status();
+        owned.snapshot.cpu = None;
+        assert!(first.snapshot.cpu.is_some());
+        assert_ne!(owned, *first);
+
+        settings.sensors.aliases.insert("A".into(), "CPU".into());
+        worker.update(&settings);
+        assert!(Arc::ptr_eq(&first, &worker.shared_status()));
+        settings.enabled = false;
+        worker.update(&settings);
+        let off = worker.shared_status();
+        assert!(!Arc::ptr_eq(&first, &off));
+        assert_eq!(off.page, Page::Off);
+        assert_eq!(first.page, Page::CpuFan);
+
+        worker.resume();
+        let (cleared, chart) = worker.shared_status_with_history();
+        assert_eq!(*cleared, Status::default());
+        assert_eq!(chart.recent(now).count(), 0);
+        assert!(off.snapshot.cpu.is_some());
+    }
+
+    #[test]
     fn temperature_history_only_tracks_relevant_settings() {
         let mut published = Published::default();
         let mut settings = Settings::default();
@@ -612,7 +658,7 @@ mod tests {
             .bindings
             .insert(Target::GpuHotspot, "hotspot".into());
         published.change(&settings);
-        assert_eq!(published.get(t), Status::default());
+        assert_eq!(*published.get(t), Status::default());
         assert_eq!(
             published.history.recent(t).next(),
             Some((0, Some(42.), Some(57.)))

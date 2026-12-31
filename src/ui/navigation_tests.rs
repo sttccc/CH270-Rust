@@ -20,8 +20,27 @@ fn only_three_top_level_actions_and_no_overlapping_controls() {
         assert!(!BUTTONS[..idx].iter().any(|b| b.id == button.id));
         assert!(PANELS.iter().any(|&p| button.visible(p)), "{}", button.text);
     }
-    for panel in PANELS {
-        let visible: Vec<_> = BUTTONS.iter().filter(|b| b.visible(panel)).collect();
+    for (panel, custom) in PANELS
+        .into_iter()
+        .map(|p| (p, false))
+        .chain([(Panel::FanControl, true)])
+    {
+        let mut c = Editor::new(true);
+        c.response_open = custom;
+        let visible: Vec<_> = BUTTONS
+            .iter()
+            .filter(|b| b.visible(panel) && c.visible(b.id))
+            .collect();
+        if panel == Panel::FanControl {
+            for b in &visible {
+                assert!(
+                    b.x + b.w < X0 - 10 || b.x > X1 + 10 || b.y + b.h < Y0 - 10 || b.y > Y1 + 10,
+                    "Control covers plot: {}",
+                    b.text
+                );
+            }
+            assert!(panel.contains(X0, Y0) && panel.contains(X1, Y1));
+        }
         if panel == Panel::Fans {
             // The layout always uses the whole case. Face selection lives
             // in the separate single-fan inspector.
@@ -57,7 +76,7 @@ fn four_controls_and_graph_share_one_page() {
     for panel in PANELS {
         assert_eq!(tabs.navigate(panel, CURVES_TAB), Some(Panel::FanControl));
         for b in BUTTONS {
-            if matches!(b.id, FAN_FIRST..=FAN_HISTORY | RESPONSE_FIRST..=RESPONSE_CUSTOM | FAN_LOGIN..=RESPONSE_END)
+            if matches!(b.id, FAN_FIRST..=FAN_HISTORY | RESPONSE_FIRST..=DUTY_PLUS | FAN_LOGIN..=RESPONSE_END)
             {
                 assert_eq!(b.visible(panel), panel == Panel::FanControl);
                 if b.id != FAN_HISTORY {

@@ -306,6 +306,10 @@ impl Canvas {
             DT_LEFT,
         );
 
+        if a.panel.full_width() {
+            self.fan_page(a);
+            return;
+        }
         let w = self.s(twin::WIDTH) as usize;
         let h = (self.s(twin::TOP + twin::HEIGHT) - self.s(twin::TOP)) as usize;
         a.view.draw(
@@ -356,12 +360,7 @@ impl Canvas {
                 Panel::Base => self.base(a),
                 Panel::Fans => self.fan_layout(a),
                 Panel::Dynamics => self.dynamics(a),
-                Panel::FanControl => self.fan_control(a),
-                Panel::History => {
-                    self.chassis_tabs("趋势");
-                    self.curve_monitor(a);
-                    self.block(500, 671, 408, 1, 0, RULE);
-                }
+                Panel::FanControl | Panel::History => unreachable!(),
                 Panel::Closed | Panel::View => unreachable!(),
             }
         } else {
@@ -1345,6 +1344,10 @@ impl Canvas {
             }
         } else if pressed {
             (0x9deedc, INK)
+        } else if b.id == CURVE_SAVE {
+            (TEAL, BACK)
+        } else if b.id == FAN_DIRECT && app.curve.open() {
+            (0xfff1ea, 0xa34e1d)
         } else if b.id == DONE {
             (ACCENT, 0x062f2a)
         } else if selected {
@@ -1595,7 +1598,7 @@ impl Canvas {
                 } else {
                     14
                 };
-                if selected && !dim {
+                if selected && !dim && b.id != CURVE_SAVE {
                     self.block(0, 0, b.w, b.h, 7, if tool { 0xa6eddd } else { ACCENT });
                     self.block(1, 1, b.w - 2, b.h - 2, 6, fill);
                 } else {

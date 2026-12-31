@@ -7,23 +7,27 @@ const GPU_INK: u32 = 0x7051bf;
 impl Canvas {
     pub(super) fn curve_monitor(&self, a: &App) {
         let snap = &a.status.snapshot;
+        self.block(32, 156, 438, 498, 14, BACK);
+        self.block(486, 156, 442, 498, 14, BACK);
+        self.text((52, 170, 240, 32), "温度趋势（°C）", 18, true, INK, DT_LEFT);
+        self.text((312, 170, 138, 32), "近 5 分钟", 14, false, SOFT, DT_RIGHT);
+        self.text((506, 170, 166, 32), "主板控制通道", 18, true, INK, DT_LEFT);
+        self.block(52, 211, 398, 1, 0, RULE);
+        self.block(506, 211, 402, 1, 0, RULE);
+
         let (cpu, gpu) = snap.curve_temperatures();
-        self.text((500, 150, 148, 32), "近 5 分钟温度", 16, true, INK, DT_LEFT);
-        for (x, label, color, value) in [(663, "CPU", TEAL, cpu), (790, "GPU", GPU_INK, gpu)] {
-            self.block(x, 162, 8, 8, 4, color);
+        for (x, label, color, tint, value) in [
+            (52, "CPU", TEAL, TINT, cpu),
+            (256, "GPU", GPU_INK, 0xf3f0fe, gpu),
+        ] {
+            self.block(x, 224, 194, 48, 9, tint);
+            self.block(x + 14, 244, 8, 8, 4, color);
+            self.text((x + 30, 224, 48, 48), label, 14, true, color, DT_LEFT);
             let temp = value.map_or_else(|| "--".into(), |m| format!("{m:.1} °C"));
-            self.text(
-                (x + 15, 150, 103, 32),
-                &format!("{label}  {temp}"),
-                14,
-                true,
-                color,
-                DT_LEFT,
-            );
+            self.text((x + 80, 224, 100, 48), &temp, 18, true, color, DT_RIGHT);
         }
         self.temperature_history(&a.curve.history);
-        self.block(500, 395, 408, 1, 0, RULE);
-        self.text((500, 400, 160, 34), "主板控制通道", 16, true, INK, DT_LEFT);
+
         let fans = snap.group(Hardware::Fans);
         let controls = &snap.controls;
         if controls.is_empty() {
@@ -36,16 +40,16 @@ impl Canvas {
                 Source::label,
             );
             self.text(
-                (660, 400, 248, 34),
+                (674, 170, 234, 32),
                 &format!("风扇来源  ·  {src}"),
                 13,
                 false,
                 SOFT,
                 DT_RIGHT,
             );
-            self.block(500, 439, 408, 183, 10, FILL);
+            self.block(506, 224, 402, 376, 10, FILL);
             self.text(
-                (516, 472, 376, 40),
+                (526, 352, 362, 40),
                 "暂无可显示的控制通道",
                 16,
                 true,
@@ -62,12 +66,12 @@ impl Canvas {
                 }
                 None => "正在等待主板读数。读取控制通道需要 PawnIO 和管理员权限。",
             };
-            self.wrap(530, 522, 348, 78, help, SOFT);
+            self.wrap(534, 406, 346, 86, help, SOFT);
         } else {
             let pages = controls.len().div_ceil(PER_PAGE);
             let page = a.curve.page.min(pages - 1);
             self.text(
-                (660, 400, 248, 34),
+                (674, 170, 234, 32),
                 &format!(
                     "PawnIO  ·  {} 路     {} / {} 页",
                     controls.len(),
@@ -85,18 +89,18 @@ impl Canvas {
                 .take(PER_PAGE)
                 .enumerate()
             {
-                let y = 437 + i as i32 * 32;
-                self.block(500, y, 408, 30, 6, FILL);
-                self.name_text((510, y, 132, 30), &ch.name, 13, true, INK, DT_LEFT);
-                self.name_text((648, y, 186, 30), &ch.id, 12, false, SOFT, DT_LEFT);
+                let y = 224 + i as i32 * 64;
+                self.block(506, y, 402, 56, 9, FILL);
+                self.name_text((520, y + 4, 276, 26), &ch.name, 15, true, INK, DT_LEFT);
+                self.name_text((520, y + 29, 276, 22), &ch.id, 12, false, SOFT, DT_LEFT);
                 let value = ch
                     .percent
                     .map_or_else(|| "--".into(), |p| format!("{p:.1}%"));
-                self.text((836, y, 62, 30), &value, 14, true, TEAL, DT_RIGHT);
+                self.text((804, y, 90, 56), &value, 17, true, TEAL, DT_RIGHT);
             }
         }
         self.text(
-            (500, 629, 408, 19),
+            (506, 609, 402, 30),
             if controls.is_empty() {
                 "查看通道和编辑曲线不会改变风扇转速。"
             } else {
@@ -128,9 +132,9 @@ impl Canvas {
             }
         }
         if !any {
-            self.block(500, 190, 408, 192, 10, FILL);
+            self.block(52, 288, 398, 346, 10, FILL);
             self.text(
-                (512, 268, 384, 36),
+                (66, 443, 370, 36),
                 "等待 CPU 或 GPU 温度读数",
                 14,
                 false,
@@ -140,13 +144,13 @@ impl Canvas {
             return;
         }
 
-        let x = |age: u32| 890 - (age as i32 * 336 + 150) / 300;
-        let y = |t: f32| 351 - ((t - low as f32) * 148. / (high - low) as f32).round() as i32;
-        for tick in (low..=high).step_by(if high - low > 125 { 50 } else { 25 }) {
+        let x = |age: u32| 432 - (age as i32 * 346 + 150) / 300;
+        let y = |t: f32| 594 - ((t - low as f32) * 296. / (high - low) as f32).round() as i32;
+        for tick in (low..=high).step_by(25) {
             let row = y(tick as f32);
             self.text(
-                (500, row - 11, 45, 22),
-                &format!("{tick} °C"),
+                (52, row - 11, 26, 22),
+                &tick.to_string(),
                 12,
                 false,
                 SOFT,
@@ -162,9 +166,17 @@ impl Canvas {
             (60, "1 分钟"),
             (0, "现在"),
         ] {
+            self.block(
+                x(age),
+                y(high as f32),
+                1,
+                y(low as f32) - y(high as f32),
+                0,
+                FILL,
+            );
             let width = if age == 0 { 36 } else { 54 };
             self.text(
-                (x(age) - width / 2, 357, width, 24),
+                (x(age) - width / 2, 606, width, 24),
                 label,
                 12,
                 false,
