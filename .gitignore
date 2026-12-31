@@ -8,6 +8,8 @@
 ch270-report-*.txt
 /CH270-licenses-v*/
 settings.json
+fan-control.json
+manual-curves.json
 .env
 .env.*
 *.pdb

@@ -66,7 +66,7 @@ try {
     $screens = @(
         'CH270.png', 'CH270-studio.png', 'CH270-closeup.png', 'CH270-tour.webp', 'CH270-settings.png', 'CH270-general.png', 'CH270-names.png',
         'CH270-sources.png', 'CH270-points.png', 'CH270-view.png', 'CH270-home-airflow.png', 'CH270-dynamics.png',
-        'CH270-card.png', 'CH270-fan-detail.png', 'CH270-gpu.png', 'CH270-pcb.png', 'CH270-cpu.png', 'CH270-lid.png',
+        'CH270-control.png', 'CH270-card.png', 'CH270-fan-detail.png', 'CH270-gpu.png', 'CH270-pcb.png', 'CH270-cpu.png', 'CH270-lid.png',
         'CH270-intake.png', 'CH270-fans.png', 'CH270-side-120.png', 'CH270-side-140.png',
         'CH270-board.png', 'CH270-board-rear.png', 'CH270-exploded.png', 'CH270-top.png', 'CH270-left.png'
     ) | ForEach-Object { "docs\images\$_" }
