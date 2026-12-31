@@ -51,7 +51,7 @@ internal abstract class ManualBank : IDisposable
 internal sealed class ManualEngine : IDisposable
 {
     private readonly Func<int,bool,ManualBank> open;
-    private readonly bool demo;
+    private readonly bool demo, integrated;
     private readonly int[] falling=new int[4];
     private readonly string[] tokens=new string[4];
     private ManualTarget[] approved;
@@ -69,9 +69,11 @@ internal sealed class ManualEngine : IDisposable
 
     internal ManualEngine(Func<int, ManualBank> create, Func<string,string> pipe)
         : this((mask,package)=>create(mask),pipe,false) {}
-    internal ManualEngine(Func<int,bool,ManualBank> create, Func<string,string> pipe,bool simulation)
+    internal ManualEngine(Func<int,bool,ManualBank> create, Func<string,string> pipe,bool simulation,
+        bool integrated = false)
     {
         demo=simulation;
+        this.integrated=integrated;
         open = create;
         exchange = pipe;
     }
@@ -287,10 +289,46 @@ internal sealed class ManualEngine : IDisposable
     // saving a graph cannot change this array.
     internal void Apply(int slot, ManualTarget value)
     {
+        if (integrated) throw new InvalidOperationException("集成调速需要一次提交四路方案。");
         if (slot < 0 || slot >= 4 || value == null) throw new ArgumentOutOfRangeException("slot");
         var previous=Volatile.Read(ref targets[slot]);
         if (previous==null || previous.Source!=value.Source || !value.Valid) return;
         Interlocked.CompareExchange(ref targets[slot],value,previous);
+    }
+
+    private sealed class ParentStop : OperationCanceledException {}
+
+    // Only a running integrated session may change sources or switch between
+    // curves and fixed duty. Parse all four first, preserving unchanged plans
+    // by identity so repeated updates do not force unnecessary apply cycles.
+    private static ManualTarget[] ParseUpdate(string text, ManualTarget[] current)
+    {
+        string[] fields=text.Split(' ');
+        if(fields.Length!=4) throw new InvalidDataException("需要完整的四路调速方案。");
+        var update=new ManualTarget[4];
+        for(int i=0;i<4;i++)
+        {
+            string token=fields[i];
+            if(current[i]==null) throw Error(i,"缺少当前方案。");
+            if(current[i].Token==token) update[i]=current[i];
+            else if(token.Contains("@"))
+            {
+                var curve=ManualCurve.Decode(token);
+                curve.Automatic=true;
+                update[i]=curve.Target;
+            }
+            else
+            {
+                string[] pair=token.Split(':');
+                int floor,duty;
+                if(pair.Length!=2 || !Int32.TryParse(pair[0],out floor) || !Int32.TryParse(pair[1],out duty) ||
+                    floor<1 || duty<floor || duty>100)
+                    throw Error(i,"固定输出或下限无效。");
+                update[i]=new ManualTarget(floor,duty);
+            }
+            if(!update[i].Valid || update[i].Token!=token) throw Error(i,"调速方案无效。");
+        }
+        return update;
     }
 
     // Recompute and check the Rust response independently. A damaged message,
@@ -304,6 +342,17 @@ internal sealed class ManualEngine : IDisposable
         string request=String.Format(CultureInfo.InvariantCulture,"{0} {1} {2} {3} {4}",
             op,cpu,system,synthetic,String.Join(" ",pieces));
         string message=exchange(request);
+        ManualTarget[] update=null;
+        if(integrated && (op=="direct" || op=="next" || op=="apply"))
+        {
+            if(message=="stop") throw new ParentStop();
+            int split=message.IndexOf("|set ",StringComparison.Ordinal);
+            if(split>=0 && op!="direct")
+            {
+                update=ParseUpdate(message.Substring(split+5),current);
+                message=message.Substring(0,split);
+            }
+        }
         if(message=="error gpu")
             throw new InvalidDataException("GPU 温度不可用。请检查 NVIDIA 驱动，或在停止后改选 CPU 温度。");
         if(message=="error curve") throw new InvalidDataException("请检查节点，升温时输出不能下降。");
@@ -352,6 +401,9 @@ internal sealed class ManualEngine : IDisposable
             frame.Plans[i]=t.Token;
             frame.Protecting|=hot;
         }
+        // One worker owns integrated targets. Publish only after validating
+        // this tick's outputs. The following tick will use a fresh sample.
+        if(update!=null) Array.Copy(update,targets,4);
         return output;
     }
 
@@ -482,6 +534,15 @@ internal sealed class ManualEngine : IDisposable
                 Limits(stop,(int)remaining);
                 ConfirmDirect(baseline,stop);
                 Ready(stop);
+                if (integrated)
+                {
+                    // The parent may have received stop/exit during hardware
+                    // rebinding. A commit never extends the original budget.
+                    string commit=exchange("commit");
+                    if (commit=="stop") throw new ParentStop();
+                    if (commit!="go") throw new InvalidDataException("主程序未确认接管，未写入风扇。");
+                    CheckStop(stop);
+                }
             }
             if (initialClock.Now-ready>=1500) throw new TimeoutException("首次请求已过期。");
             progress(direct ? "正在按曲线接管，等待主板确认实际输出…" : "正在接管，等待主板确认满速指令和实际输出…");
@@ -561,6 +622,7 @@ internal sealed class ManualEngine : IDisposable
                 first = false;
             }
         }
+        catch (ParentStop) { /* orderly stop, including before the first write */ }
         catch (OperationCanceledException e) { if (!stop()) issue = e.Message; }
         catch (Exception e) { issue = e.Message; }
         finally
@@ -582,7 +644,7 @@ internal sealed class ManualEngine : IDisposable
                 }
             }
         }
-        if (touched.Count==0) return new ProbeResult(false,"未接管。"+issue);
+        if (touched.Count==0) return new ProbeResult(integrated && issue==null,"未接管。"+issue);
         return new ProbeResult(issue==null, issue==null ? restored : issue+"\r\n"+restored);
     }
 

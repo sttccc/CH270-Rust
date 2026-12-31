@@ -1,18 +1,16 @@
 //! The four positions are fixed on both sides of this private pipe:
 //! CPU_FAN, SYS_FAN1, SYS_FAN2, SYS_FAN4. Neither the pump nor the vacant
 //! connector has a slot. The parent cannot select or open a physical output.
-use super::{
-    fan_regulator::{Controller, Source, parse_curve},
-    nvml::Nvml,
-};
+use super::fan_regulator::Source;
+#[cfg(test)]
+use super::fan_regulator::{Controller, parse_curve};
 use crate::{curves::Point, model::Settings};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::{self, BufRead, BufReader, Write},
+    io::{self, Write},
     os::windows::fs::MetadataExt,
     path::Path,
-    process::Command,
 };
 
 fn default_sources() -> [Source; 4] {
@@ -20,11 +18,11 @@ fn default_sources() -> [Source; 4] {
 }
 
 /// Coordinates, sensors and user-set lower limits only, never consent or active targets.
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Profiles {
-    source: [Source; 4],
-    minimum: [u8; 4],
+pub struct Profiles {
+    pub source: [Source; 4],
+    pub minimum: [u8; 4],
     cpu_fan: Vec<Point>,
     sys_fan1: Vec<Point>,
     sys_fan2: Vec<Point>,
@@ -53,13 +51,35 @@ impl Default for Profiles {
 }
 
 impl Profiles {
-    fn lines(&self) -> [&[Point]; 4] {
+    /// CPU_FAN, SYS_FAN1, SYS_FAN2, SYS_FAN4 in helper order.
+    pub fn lines(&self) -> [&[Point]; 4] {
         [
             &self.cpu_fan,
             &self.sys_fan1,
             &self.sys_fan2,
             &self.sys_fan4,
         ]
+    }
+
+    pub fn line_mut(&mut self, slot: usize) -> &mut Vec<Point> {
+        match slot {
+            0 => &mut self.cpu_fan,
+            1 => &mut self.sys_fan1,
+            2 => &mut self.sys_fan2,
+            3 => &mut self.sys_fan4,
+            _ => panic!("unknown control slot {slot}"),
+        }
+    }
+
+    /// Import legacy drafts for editing. Starting control always performs
+    /// the stricter monotonicity check, even when the user asks for a fixed output.
+    pub fn load() -> io::Result<Self> {
+        Self::load_or_import(&Settings::path()?.with_file_name("fan-control.json"))
+    }
+
+    pub fn save_current(&self) -> io::Result<()> {
+        self.validate()?;
+        self.save(&Settings::path()?.with_file_name("fan-control.json"))
     }
 
     fn valid(&self) -> bool {
@@ -75,8 +95,14 @@ impl Profiles {
 
     pub(super) fn approved(bytes: &[u8]) -> io::Result<Self> {
         let p: Self = serde_json::from_slice(bytes)?;
-        if !p.valid()
-            || p.lines()
+        p.validate()?;
+        Ok(p)
+    }
+
+    pub fn validate(&self) -> io::Result<()> {
+        if !self.valid()
+            || self
+                .lines()
                 .iter()
                 .any(|line| line.windows(2).any(|w| w[0].duty > w[1].duty))
         {
@@ -84,10 +110,10 @@ impl Profiles {
                 "请先保存四路有效的自动曲线。升温时节点占空比不能下降。",
             ));
         }
-        Ok(p)
+        Ok(())
     }
 
-    fn encode(&self) -> String {
+    pub(super) fn encode(&self) -> String {
         self.lines()
             .iter()
             .zip(self.minimum)
@@ -104,6 +130,7 @@ impl Profiles {
             .join(" ")
     }
 
+    #[cfg(test)]
     fn parse(s: &str) -> Option<Self> {
         let mut fields = s.split(' ');
         let mut minimum = [0; 4];
@@ -195,87 +222,6 @@ impl Profiles {
         }
         result
     }
-}
-
-pub(super) fn run(
-    mut cmd: Command,
-    demo: bool,
-    monitor: &super::FanMonitor,
-    approved: Option<Profiles>,
-) -> io::Result<()> {
-    let path = if demo {
-        None
-    } else {
-        Some(Settings::path()?.with_file_name("fan-control.json"))
-    };
-    let direct = approved.is_some();
-    let loaded = match approved {
-        Some(plans) => Ok(plans),
-        None => path
-            .as_deref()
-            .map_or_else(|| Ok(Profiles::default()), Profiles::load_or_import),
-    };
-    let valid = loaded.is_ok();
-    let profiles = loaded.unwrap_or_default();
-    let mut child = cmd.spawn()?;
-    let _attached = monitor.attach(child.id());
-    let result = (|| -> io::Result<()> {
-        let mut tx = child.stdin.take().expect("manual input");
-        let reader = BufReader::new(child.stdout.take().expect("manual output"));
-        let mut control = if direct {
-            Controller::for_login(profiles.encode())
-        } else {
-            Controller::default()
-        };
-        let mut nvml = Nvml::default();
-        writeln!(
-            tx,
-            "manual2 {} {} {}",
-            if demo { "demo" } else { "real" },
-            if direct {
-                "login"
-            } else if valid {
-                "ok"
-            } else {
-                "invalid"
-            },
-            profiles.encode()
-        )?;
-        for line in reader.lines() {
-            let line = line?;
-            let reply = if line.len() > 512 || !line.is_ascii() {
-                "error".into()
-            } else if let Some(s) = line.strip_prefix("save ") {
-                match (control.idle(), valid, Profiles::parse(s), path.as_deref()) {
-                    (true, true, Some(p), Some(dest)) if p.save(dest).is_ok() => "saved",
-                    (true, true, Some(_), None) => "temporary",
-                    _ => "error",
-                }
-                .to_owned()
-            } else {
-                control
-                    .handle(&line, demo, || nvml.temperature_tenths())
-                    .unwrap_or_else(|e| format!("error {e}"))
-            };
-            writeln!(tx, "{reply}")?;
-            monitor.update(if reply.starts_with("outputs ") {
-                control.frame
-            } else {
-                None
-            });
-        }
-        Ok(())
-    })();
-    // EOF or a bad exchange will also tell the board worker to release.
-    let status = child.wait()?;
-    if !status.success() || result.is_err() {
-        return Err(io::Error::other(if demo {
-            "多路调速模拟已中断。"
-        } else {
-            "多路调速窗口异常退出，请核对各路转速和原模式。"
-        }));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

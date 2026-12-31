@@ -170,8 +170,6 @@ impl Canvas {
             "按 F2 选择 CPU 风扇，F3 分配机箱风扇"
         } else if a.panel == Panel::Points && h == Hardware::Storage {
             "在硬盘详情页指定 M.2 插槽"
-        } else if a.preview {
-            "只读预览  ·  更改仅本次有效"
         } else if a.panel == Panel::Sources {
             "选择一行，再单独指定来源"
         } else {

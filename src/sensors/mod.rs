@@ -1,9 +1,11 @@
 //! Resolve each physical group independently, sharing a provider read within a tick.
+#[cfg(test)]
 mod curve_link;
 mod fan_login;
 mod fan_regulator;
 mod fan_session;
 mod hwinfo;
+mod integrated;
 mod manual_link;
 pub(crate) mod metrics;
 mod nvml;
@@ -12,7 +14,8 @@ mod routing;
 pub use crate::runtime::verify_bundle;
 pub use fan_login::FanLogin;
 pub use fan_regulator::{FanDemand, FanFrame, Source as FanInput};
-pub use fan_session::{FanMonitor, FanSession};
+pub use fan_session::FanMonitor;
+pub use manual_link::Profiles as FanProfiles;
 pub use pawnio::installed as pawnio_installed;
 
 pub fn hwinfo_available() -> bool {

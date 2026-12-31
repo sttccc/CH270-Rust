@@ -159,11 +159,24 @@ impl Controller {
         self.plans.is_none()
     }
 
+    #[cfg(test)]
     pub(super) fn handle(
         &mut self,
         request: &str,
         demo: bool,
         read_gpu: impl FnOnce() -> Option<u16>,
+    ) -> Result<String, &'static str> {
+        self.exchange(request, demo, read_gpu, None)
+    }
+
+    /// Only the integrated worker may change a running source or switch
+    /// fixed/automatic. It must echo the complete previously accepted plan.
+    pub(super) fn exchange(
+        &mut self,
+        request: &str,
+        demo: bool,
+        read_gpu: impl FnOnce() -> Option<u16>,
+        expected_update: Option<&str>,
     ) -> Result<String, &'static str> {
         if request == "end" {
             *self = Self::default();
@@ -205,6 +218,11 @@ impl Controller {
         {
             return Err("selection");
         }
+        if let Some(update) = expected_update
+            && (!matches!(op, "next" | "apply") || !parts.clone().eq(update.split(' ')))
+        {
+            return Err("selection");
+        }
         let mut lanes = [None, None, None, None];
         for (i, lane) in lanes.iter_mut().enumerate() {
             let token = parts.next().ok_or("protocol")?;
@@ -215,10 +233,12 @@ impl Controller {
                 return Err("selection");
             }
             if let Some(old) = &self.plans {
-                // A fresh check and confirmation are required for a new
-                // connector, mode or temperature source. Only the shape and
-                // lower limit can change on a manual Apply.
-                if old[i].as_ref().map(Lane::source) != lane.as_ref().map(Lane::source)
+                // No route changes the mask. The original dialog is also
+                // restricted to its approved modes and temperature sources.
+                if old[i].is_some() != lane.is_some()
+                    || (expected_update.is_none()
+                        && old[i].as_ref().and_then(Lane::source)
+                            != lane.as_ref().and_then(Lane::source))
                     || (op == "next" && old[i] != *lane)
                 {
                     return Err("selection");

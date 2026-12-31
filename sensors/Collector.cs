@@ -103,21 +103,15 @@ internal static class Collector
 
     private static int Main(string[] args)
     {
-        // A separate, attended process only. The collection pipe never interprets
-        // arguments as commands and cannot be switched into the test mode.
+        // The collection pipe never interprets arguments as commands. Fan
+        // sessions have their own process and a dedicated parent protocol.
         if (args.Length != 0)
         {
             if (args.Length != 1) return 2;
             switch (args[0])
             {
-                case "--fan-demo": return ProbeWindow.Open(true, false);
-                case "--fan-test": return ProbeWindow.Open(false, false);
-                case "--fan-curve-demo": return ProbeWindow.Open(true, true);
-                case "--fan-curve": return ProbeWindow.Open(false, true);
-                case "--fan-manual-demo": return ProbeWindow.Open(true, false, true);
-                case "--fan-manual": return ProbeWindow.Open(false, false, true);
-                case "--fan-auto-demo": return ProbeWindow.Open(true, false, true, true);
-                case "--fan-auto": return ProbeWindow.Open(false, false, true, true);
+                case "--fan-integrated-demo": return IntegratedFan.Open(true);
+                case "--fan-integrated": return IntegratedFan.Open(false);
                 default: return 2;
             }
         }

@@ -18,7 +18,7 @@ body:
     id: hardware
     attributes:
       label: 硬件配置 / Hardware
-      description: 机箱、主板、CPU 和显卡型号。遇到画面问题时，请注明 Windows 缩放比例，以及用 ch270.exe --preview --software 对比后是否仍能复现。无需提供序列号。
+      description: 机箱、主板、CPU 和显卡型号。遇到画面问题时，请注明 Windows 缩放比例，以及使用的渲染质量档位。无需提供序列号。
       placeholder: CH270 DIGITAL, motherboard, CPU, GPU
   - type: dropdown
     id: source

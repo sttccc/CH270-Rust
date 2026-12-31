@@ -176,7 +176,7 @@ impl Settings {
         // version meant the user had explicitly selected frequency only.
         let mut s: Self = serde_json::from_slice(bytes)?;
         if !s.curves.valid() {
-            return Err(io::Error::other("预演曲线的温度节点或百分比无效"));
+            return Err(io::Error::other("旧版曲线的温度节点或百分比无效"));
         }
         if s.source == Source::Nvml || !s.sensors.valid() {
             return Err(io::Error::other("配置中的数据来源或测点设置无效"));

@@ -824,8 +824,6 @@ impl Canvas {
             "安装位置",
             if key.is_none() {
                 "无法区分物理盘"
-            } else if a.preview {
-                "预览中临时绑定"
             } else {
                 "手动选择  ·  自动保存"
             },

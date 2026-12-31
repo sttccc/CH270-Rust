@@ -57,8 +57,8 @@ fn read_regular(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
 }
 
 fn read_plan(path: &Path) -> io::Result<(Profiles, String)> {
-    let bytes = read_regular(path, 16384)
-        .map_err(|_| io::Error::other("请先在调速窗口保存四路自动曲线。"))?;
+    let bytes =
+        read_regular(path, 16384).map_err(|_| io::Error::other("请先在 F7 保存四路自动曲线。"))?;
     let plans = Profiles::approved(&bytes)?;
     Ok((plans, runtime::sha256(&bytes)?))
 }
@@ -87,14 +87,19 @@ fn state(marker: &Path, path: &Path) -> FanLogin {
     }
 }
 
-fn set(marker: &Path, path: &Path, enabled: bool) -> io::Result<()> {
-    if !enabled {
+fn set(marker: &Path, path: &Path, approved: Option<&Profiles>) -> io::Result<()> {
+    let Some(approved) = approved else {
         return match fs::remove_file(marker) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             other => other,
         };
+    };
+    let (plans, digest) = read_plan(path)?;
+    if &plans != approved {
+        return Err(io::Error::other(
+            "保存的曲线与本次确认内容不同，请重新核对后再启用登录接管。",
+        ));
     }
-    let (_, digest) = read_plan(path)?;
     let tmp = marker.with_extension(format!("{}.tmp", std::process::id()));
     let mut f = fs::File::create_new(&tmp)?;
     let result = f.write_all(digest.as_bytes()).and_then(|()| f.sync_all());
@@ -114,8 +119,15 @@ impl FanLogin {
         }
     }
     pub fn set(enabled: bool) -> io::Result<()> {
+        if enabled {
+            return Err(io::Error::other("请核对四路自动曲线并确认登录接管。"));
+        }
         let (marker, path) = location()?;
-        set(&marker, &path, enabled)
+        set(&marker, &path, None)
+    }
+    pub fn approve(plans: &Profiles) -> io::Result<()> {
+        let (marker, path) = location()?;
+        set(&marker, &path, Some(plans))
     }
 }
 
@@ -135,13 +147,18 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         let marker = dir.join(MARKER);
         let profile = dir.join("fan-control.json");
-        let bytes = serde_json::to_vec(&Profiles::default()).unwrap();
+        let plans = Profiles::default();
+        let bytes = serde_json::to_vec(&plans).unwrap();
         fs::write(dir.join("manual-curves.json"), &bytes).unwrap();
-        assert!(set(&marker, &profile, true).is_err());
+        assert!(set(&marker, &profile, Some(&plans)).is_err());
         fs::write(&profile, &bytes).unwrap();
         assert_eq!(state(&marker, &profile), FanLogin::Off);
         assert!(verified(&marker, &profile).is_err());
-        set(&marker, &profile, true).unwrap();
+        let mut different = plans.clone();
+        different.source[3] = super::super::FanInput::Cpu;
+        assert!(set(&marker, &profile, Some(&different)).is_err());
+        assert!(!marker.exists());
+        set(&marker, &profile, Some(&plans)).unwrap();
         assert_eq!(state(&marker, &profile), FanLogin::On);
         assert_eq!(verified(&marker, &profile).unwrap(), Profiles::default());
         let mut data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -149,15 +166,19 @@ mod tests {
         fs::write(&profile, serde_json::to_vec(&data).unwrap()).unwrap();
         assert_eq!(state(&marker, &profile), FanLogin::Changed);
         assert!(verified(&marker, &profile).is_err());
-        set(&marker, &profile, true).unwrap();
+        let old_marker = fs::read(&marker).unwrap();
+        assert!(set(&marker, &profile, Some(&plans)).is_err());
+        assert_eq!(fs::read(&marker).unwrap(), old_marker);
+        let saved = serde_json::from_value(data.clone()).unwrap();
+        set(&marker, &profile, Some(&saved)).unwrap();
         data["sys_fan4"][1]["duty"] = serde_json::json!(1);
         fs::write(&profile, serde_json::to_vec(&data).unwrap()).unwrap();
-        assert!(set(&marker, &profile, true).is_err());
+        assert!(set(&marker, &profile, Some(&saved)).is_err());
         fs::write(&profile, b"{}").unwrap();
         assert!(verified(&marker, &profile).is_err());
         fs::remove_file(&profile).unwrap();
         assert_eq!(state(&marker, &profile), FanLogin::Changed);
-        set(&marker, &profile, false).unwrap();
+        set(&marker, &profile, None).unwrap();
         assert_eq!(state(&marker, &profile), FanLogin::Off);
         fs::remove_file(dir.join("manual-curves.json")).unwrap();
         fs::remove_dir(dir).unwrap();

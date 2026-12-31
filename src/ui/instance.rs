@@ -1,8 +1,6 @@
-//! One USB writer per desktop session and one independent read-only preview
-//! per user and executable path. Claim ownership before starting a worker.
+//! One USB writer per desktop session. A second launch raises the existing window.
 use super::*;
 use std::{
-    hash::{DefaultHasher, Hash, Hasher},
     os::windows::{
         ffi::OsStrExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -14,59 +12,6 @@ use windows_sys::Win32::{
     System::Threading::*,
     UI::Shell::ShellExecuteW,
 };
-
-// A named auto-reset event doubles as the preview lock and a request to show
-// the existing window. A second launch can signal it even during startup,
-// before the first window exists. No writer or other preview receives OPEN.
-pub(super) struct Preview(OwnedHandle);
-
-impl Preview {
-    fn name(sid: &str, exe: &Path) -> String {
-        let mut hash = DefaultHasher::new();
-        exe.hash(&mut hash);
-        format!(r"Local\Ch270Rust.Preview.{sid}.{:016x}", hash.finish())
-    }
-
-    pub(super) fn claim(hidden: bool) -> io::Result<Option<Self>> {
-        let exe = env::current_exe()?.canonicalize()?;
-        Self::claim_named(&Self::name(&startup::user_sid()?, &exe), hidden)
-    }
-
-    fn claim_named(name: &str, hidden: bool) -> io::Result<Option<Self>> {
-        let name = wide(name);
-        unsafe {
-            let raw = CreateEventExW(
-                null(),
-                name.as_ptr(),
-                0,
-                SYNCHRONIZATION_SYNCHRONIZE | EVENT_MODIFY_STATE,
-            );
-            let code = GetLastError();
-            if raw.is_null() {
-                return Err(if code == ERROR_ACCESS_DENIED {
-                    io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "无法唤回只读预览。请使用相同权限打开，或先退出已有预览。",
-                    )
-                } else {
-                    io::Error::from_raw_os_error(code as i32)
-                });
-            }
-            let event = OwnedHandle::from_raw_handle(raw);
-            if code != ERROR_ALREADY_EXISTS {
-                return Ok(Some(Self(event)));
-            }
-            if !hidden && SetEvent(raw) == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(None)
-        }
-    }
-
-    pub(super) fn take_open_request(&self) -> bool {
-        unsafe { WaitForSingleObject(self.0.as_raw_handle(), 0) == WAIT_OBJECT_0 }
-    }
-}
 
 pub(super) fn restart_as_admin(hwnd: HWND, parameters: &str) -> io::Result<()> {
     let exe = env::current_exe()?;
@@ -206,7 +151,7 @@ pub(super) fn hand_over_to_task() -> io::Result<bool> {
     Ok(false)
 }
 
-// None means an existing GUI keeps ownership. A preview never calls claim().
+// None means an existing GUI keeps ownership.
 pub(super) fn claim(hidden: bool) -> io::Result<Option<OwnedHandle>> {
     match instance_lock() {
         Ok(lock) => Ok(Some(lock)),
@@ -234,95 +179,5 @@ pub(super) fn claim(hidden: bool) -> io::Result<Option<OwnedHandle>> {
             Ok(None)
         }
         Err(e) => Err(e),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn preview_events_are_scoped_to_user_session_and_executable() {
-        let sid = format!("test-{}", std::process::id());
-        let path = Path::new(r"C:\预览A\ch270.exe");
-        let name = Preview::name(&sid, path);
-        assert!(name.starts_with(r"Local\Ch270Rust.Preview."));
-        let owner = Preview::claim_named(&name, true).unwrap().unwrap();
-        let other_user = Preview::name("another-user", path);
-        assert_ne!(name, other_user);
-        let other_path = Preview::name(&sid, Path::new(r"C:\预览B\ch270.exe"));
-        let other = Preview::claim_named(&other_path, false).unwrap().unwrap();
-        assert!(Preview::claim_named(&name, true).unwrap().is_none());
-        assert!(!owner.take_open_request());
-        assert!(Preview::claim_named(&name, false).unwrap().is_none());
-        assert!(owner.take_open_request());
-        assert!(!owner.take_open_request());
-        assert!(!other.take_open_request());
-        drop(owner);
-        assert!(Preview::claim_named(&name, false).unwrap().is_some());
-    }
-
-    #[test]
-    fn concurrent_preview_launches_have_one_owner_and_coalesce_open_requests() {
-        let name = Preview::name(
-            &format!("test-{}", std::process::id()),
-            Path::new(r"C:\并发\ch270.exe"),
-        );
-        let start = std::sync::Barrier::new(5);
-        let owners = std::thread::scope(|scope| {
-            let launches: Vec<_> = (0..5)
-                .map(|_| {
-                    scope.spawn(|| {
-                        start.wait();
-                        Preview::claim_named(&name, false).unwrap()
-                    })
-                })
-                .collect();
-            launches
-                .into_iter()
-                .filter_map(|launch| launch.join().unwrap())
-                .collect::<Vec<_>>()
-        });
-        assert_eq!(owners.len(), 1);
-        assert!(owners[0].take_open_request());
-        assert!(!owners[0].take_open_request());
-    }
-
-    #[test]
-    fn elevated_request_replaces_a_standard_window_only() {
-        let title = concat!("CH270 DIGITAL · 数显底座  v", env!("CARGO_PKG_VERSION"));
-        assert!(should_replace(true, false, title, "ch270.exe"));
-        assert!(!should_replace(false, false, title, "ch270.exe"));
-        assert!(!should_replace(true, true, title, "ch270.exe"));
-        assert!(!should_replace(false, true, title, "ch270.exe"));
-        assert!(!should_replace(true, false, title, "other.exe"));
-        assert!(!should_replace(
-            true,
-            false,
-            "CH270 DIGITAL · 数显底座  v99.0",
-            "ch270.exe"
-        ));
-    }
-    #[test]
-    fn only_an_elevated_upgrade_can_take_over_the_previous_admin_copy() {
-        let previous = "CH270 DIGITAL · 数显底座  v0.5.0";
-        assert!(should_replace(true, true, previous, "ch270.exe"));
-        assert!(should_replace(false, false, previous, "ch270.exe"));
-        assert!(!should_replace(false, true, previous, "ch270.exe"));
-        let last = "CH270 DIGITAL · 数显底座  v0.3.2";
-        assert!(!should_replace(false, true, last, "ch270.exe"));
-        assert!(should_replace(true, true, last, "ch270.exe"));
-        assert!(should_replace(false, false, last, "ch270.exe"));
-        let title = "CH270 DIGITAL · 数显底座  v0.3.1";
-        assert!(!should_replace(false, true, title, "ch270.exe"));
-        assert!(should_replace(true, true, title, "ch270.exe"));
-        assert!(!should_replace(true, true, title, "DeepCool.exe"));
-    }
-    #[test]
-    fn older_non_elevated_gui_can_hand_over_on_upgrade() {
-        let title = "CH270 DIGITAL · 数显底座  v0.3.0";
-        assert!(should_replace(false, false, title, "CH270.exe"));
-        assert!(should_replace(true, false, title, "ch270.exe"));
-        assert!(!should_replace(true, true, title, "ch270.exe"));
     }
 }

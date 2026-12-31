@@ -1,14 +1,14 @@
 # CH270 Rust
 
-**v0.6.1 本地合订版 · Windows 10 / 11 x64**　[English](#english)
+**v0.6.2 本地合订版 · Windows 10 / 11 x64**　[English](#english)
 
 **GitHub 正式版 v0.5.12**　[下载 ZIP](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.12/CH270-Rust-v0.5.12-Windows-x64.zip) · [SHA-256 校验文件](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.12/CH270-Rust-v0.5.12-Windows-x64.zip.sha256) · [发布说明](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.12)
 
 CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方数显底座控制软件。你可以让实体底座一直显示 CPU 温度和风扇转速，同时在电脑上转动 3D 机箱，点开显卡看功耗，或翻到主板背面查看硬盘温度。
 
-**正式版解压后运行 `ch270.exe`。** 可以使用 PawnIO、HWiNFO 或已有的 DeepCool 传感器服务，NVIDIA 显卡还可单独使用 NVML。升级时请从托盘退出旧版。只想看 3D 界面时，可运行 `.\ch270.exe --preview` 与旧版并行，不写屏、不保存设置、不更新登录任务。
+**正式版解压后运行 `ch270.exe`。** 可以使用 PawnIO、HWiNFO 或已有的 DeepCool 传感器服务，NVIDIA 显卡还可单独使用 NVML。升级时请从托盘退出旧版。
 
-**v0.6.1 数显与风扇调速合订**　启动一次 `ch270.exe` 即可。`F2` 打开底座设置，`F7` 打开风扇调控。要编辑各路曲线，在调控页点 **打开自动调速**。已验证四路接线的用户可以[启用登录后直接接管](#登录后直接接管)。这个本地版本尚未在 GitHub 发布。
+**v0.6.2 本地版**　`F2` 调整数显，`F7` 打开[四路风扇调控](#四路自动调速)。在主窗口选风扇、改曲线、启停调速，也可[设置登录后接管](#登录后直接接管)。上方 v0.5.12 下载包可查看转速，尚未包含调速功能。
 
 ![CH270 Rust v0.5.12 开启主界面气流后的整机视图，青绿色标示进风，浅橙色标示排风](docs/images/CH270-home-airflow.png)
 
@@ -54,7 +54,7 @@ v0.5.12 正式版一并收录 v0.5.10 的导航改进和 v0.5.11 的预览与采
 | --- | --- | --- |
 | [视图](docs/images/CH270-view.png) | 俯视、左视、硬件标注、主界面气流、拆解视图、重置视角、画质 | — |
 | 机箱 | 在[动态监测](docs/images/CH270-dynamics.png)切换温度着色、风扇动画和转速绑定，在[风扇布局](docs/images/CH270-fans.png)调整安装位置、风向和接口 | `F3` 打开动态监测 |
-| 机箱 → [风扇调控](#四路自动调速) | 实测转速与四路调速、单路预演、温度趋势和主板通道 | `F7` |
+| 机箱 → [风扇调控](#四路自动调速) | 四路转速、温度趋势、曲线编辑、启停调速和登录接管 | `F7` |
 | 设置 → [常规](docs/images/CH270-general.png) | 选择全局来源、打开安装选项、检查权限、管理登录启动或退出程序 | `Ctrl+,` |
 | 设置 → [硬件来源](docs/images/CH270-sources.png) | 为六类硬件分别选源，查看各组实际来源和异常提示 | — |
 | 设置 → [测点管理](docs/images/CH270-points.png) | 查看读数、修改别名、绑定测点 | `F5` |
@@ -71,91 +71,22 @@ v0.5.12 正式版一并收录 v0.5.10 的导航改进和 v0.5.11 的预览与采
 
 从 v0.5.4 升级后，数据来源和登录启动都在「设置」里。点击模型底座只调整数显。
 
-## 风扇曲线预演
-
-按 F7 打开 **机箱 → 风扇调控 → 单路预演**。这里保留旧版单路试验的独立配置。目标占空比是按曲线算出的百分比，供比较散热方案使用。编辑、保存和暂存曲线均不向风扇控制器发送指令。
-
-1. **选择温度输入。**「实时」跟随传感器。没有读数也能试「待机」「游戏」「CPU 渲染」，或在「自定义」输入 CPU、GPU 两个整数温度，例如 `65，72`（各 20–100 °C）。模拟数据仅用于曲线计算。
-2. **选择模式。** 默认「混合取高」分别算出 CPU 和 GPU 的需求，取较大的百分比。试用默认曲线时，「游戏」由 GPU 主导，目标 78%，「CPU 渲染」由 CPU 主导，目标 87%。缺少任一路温度时，混合目标显示 `--`。也可以选「仅 CPU」「仅 GPU」，或用「固定」直接指定百分比。
-3. **编辑曲线。** 混合模式下先选 CPU 或 GPU 曲线。点击空白处加点，拖动调整，右键删点，双击节点或点「精确输入」输入温度和占空比，例如 `65，55`。每条曲线保留 2–12 个节点，温度须递增且在 20–100 °C 内，占空比为 0–100%。固定模式可上下拖动。点「恢复默认」可重置草稿。
-4. **对照实测。** 在「实测转速对照」中选一个主板接口查看 RPM。打开「趋势与通道」可看近 5 分钟的真实温度，缺测处留空。若风扇组实际使用 PawnIO 并具备管理员权限，还可查看主板报告的候选控制通道和百分比。名称相似不代表对应同一把风扇，能读取也不保证可写。
-5. **保留调整。** 正常运行时点「保存曲线」保存两条曲线、模式和固定值。用 `--preview` 启动时仅能「暂存曲线」，退出后丢弃。模拟场景和对照接口不会写入设置。
-
-曲线和趋势统一使用摄氏度。若在 `F5` 手动绑定过温度测点，测点离线时该路实时预演会留空。可在「测点管理」检查绑定。
-
 ## 四路自动调速
+
+按 `F7` 或打开 **机箱 → 风扇调控**。四张卡片对应 CPU_FAN、SYS_FAN1、SYS_FAN2 和 SYS_FAN4。选择卡片只切换编辑对象，**开始调速会接管全部四路**。SYS_FAN3 禁用，PUMP_SYS 只显示读数。
+
+接管需要管理员权限、PawnIO 和 MS-7E92 主板上的 NCT6687DR 控制器。请核对四路接线，确认各风扇能稳定运行的最低占空比，并退出其他调速软件。选择 GPU 或两者取高时，还需要 NVIDIA NVML 温度读数。
+
+1. **选择温度。** 点一张卡片，选 CPU、GPU 或「两者取高」。CPU_FAN 默认跟随 CPU，机箱风扇默认用两个温度中较高的一个查询各自的曲线。
+2. **调整曲线。** 横轴是温度（°C），纵轴是占空比（%）。拖动节点，或选中后用方向键微调。点空白处加点，右键点节点删除。按风扇能稳定运转的范围设置最低占空比。
+3. **保存并运行。** 空闲时点「保存曲线」或直接点「开始调速」。运行中改好曲线后点「保存并应用」。运行中如需临时固定输出，选「固定」，上下拖动水平线设置占空比，再点「保存并应用」。高温保护仍有效。RPM 显示实际转速，点「趋势」查看近期温度。
+4. **停止并检查。** 主窗口点 × 会收进托盘并继续调速。要结束控制，在 `F7` 或托盘点「停止并恢复」，等程序核对接管前的模式和指令。若恢复未确认，请检查实际散热和主板控制状态，避免强制结束程序。
 
 ### 登录后直接接管
 
-- 适用于已验证接线和曲线的 CPU_FAN、SYS_FAN1、2、4。SYS_FAN3 禁用，PUMP_SYS 仅监测。
-- 新安装默认关闭。启用 PawnIO 管理员登录启动后，在已安装的程序里保存四路自动曲线，关闭调速窗口，按 F7 开启“登录自动接管”。可点“按曲线接管”立即使用。请先退出其他调速程序。
-- 下次登录 Windows 时，程序会在托盘等待传感器就绪，随后按四路曲线直接调速，省去手动检查和满速试转。
-- 托盘提示“4 路调速中”时可用 F7 查看当前指令和实际转速。高温保护仍然有效。
-- 从 F7 或托盘点“停止并恢复”，本次不再自动接管。要取消以后登录时的接管，请同时关闭“登录自动接管”。
-- 接线变化前先停用。曲线更改后需回到 F7 重新确认。文件缺失、接口异常或温度不可用时不会套用默认曲线。
+先在「设置 → 常规」启用 [PawnIO 管理员登录启动](#登录启动)，在安装版的 `F7` 页保存四路曲线，打开「登录接管」。下次登录时，程序会等待传感器就绪，核对硬件和读数后按曲线调速。**固定输出只在本次调速生效。**
 
-### 在场验证与单独调速
-
-按 F7，或点 **机箱 → 风扇调控 → 打开自动调速**。托盘也有同名入口。普通权限和只读预览显示 **模拟自动调速**。
-
-- 数显、3D 机箱和调速可同时使用。调控页分开显示调速指令与主板实测 RPM。调速运行时上方显示本次控制使用的温度。模拟运行时隐藏实测转速，模拟数据不进入底座或 3D 机箱。
-- 返回主界面后可再次点击 **返回调速窗口**。点击主窗口的 × 将它收进托盘。退出程序前，先在调速窗口点 **停止并恢复**，核对结果后关闭调速窗口。下次登录是否接管取决于 F7 的登录开关。
-- 以下独立诊断命令不会启动数显或托盘。日常使用无需运行命令。
-- 运行 `.\ch270.exe --fan-auto-demo` 可离线练习，模拟的 CPU 和 GPU 温度会变化。所有编辑仅本次有效。
-- 在管理员 PowerShell 运行 `.\ch270.exe --fan-auto` 可打开实机面板。实机仅支持 MS-7E92、NCT6687DR 和 PawnIO。使用 GPU 温度还需要可用的 NVIDIA NVML 读数。
-- 同时只能开一个实机调速或试转窗口。旧版接管期间，先点 **停止并恢复**，核对各路恢复成功，再关闭旧面板。不要强制结束。
-
-| 接口 | 操作 |
-| --- | --- |
-| CPU_FAN | 仅接 CPU 散热风扇，另行核对 CPU 封装温度。 |
-| SYS_FAN1、SYS_FAN2、SYS_FAN4 | 直连的独立机箱风扇。可选一把或多把。 |
-| SYS_FAN3 | 当前留空，已禁用。 |
-| PUMP_SYS | 点击查看转速和实际输出。空闲时可刷新，接管其他风扇时同步更新。仅监测。 |
-
-**每路独立编辑。** 点接口名切换曲线。CPU_FAN 初始选 CPU，三个机箱接口初始选 **两者取高**，可分别改用 CPU 或 GPU。取高会先比较两个温度，再查询这一路的曲线。例如 CPU 45 °C、GPU 50 °C 时，三路分别查各自的 50 °C 输出。选择节点只用于编辑。选 **固定输出** 时使用所选节点的百分比，并遵守本路下限。
-
-1. 拖动节点或输入数值。单击空白加点，右键删除。支持 2 至 12 个点，横轴为 20 至 100 °C。自动模式中，升温时输出应保持或增加。节点间线性插值，范围外取相邻端点。
-2. 每路的 **手动下限** 和节点输出可设 1% 至 100%，单位为占空比。目标取计算值和下限中较大者，节点原值保持不变。过低输出可能导致风扇停转，请按每把风扇实际能稳定运转的范围设置。实际转速以 RPM 反馈为准。
-3. 空闲时点 **保存曲线**，将四路曲线、来源和下限写入 `%APPDATA%\CH270-Rust\fan-control.json`。新文件不存在时，读取同目录 4.x 的 `manual-curves.json` 作为初值，保留旧文件。旧版降序节点需要先调整才能自动运行。曲线文件不保存勾选及运行状态。登录接管须单独开启。
-4. 首次验证或手动选择部分接口时，请在场且低负载时核对接线，排除其他调速程序及服务，勾选本次需要的接口并点 **只读检查**。没有勾选时只刷新读数。逐路确认约 3 秒的 **100% 满速试转**。慢速上报的转速会在释放后的只读阶段核对，不延长试转。模拟的 SYS_FAN1 会演示这一步。每步确认有效 60 秒，更改勾选、所选接口的模式或温度来源须重查。未核实提速或恢复时请停止排查。
-5. 手动验证通过后，点 **开始接管** 并核对各路。起步满速，约每秒采样一次。自动模式在升温时及时提速，连续三次要求降速才回落，每轮最多降 5 个百分点。图中橙点跟随计算目标，底部显示实际使用的目标、指令、主板输出和 RPM。修改先进入草稿，点 **应用本路曲线** 后再参与计算，停止后可保存。
-6. CPU 达 75 °C 时 CPU_FAN 请求满速。CPU 达 80 °C 或系统达 60 °C 时全部已接管接口请求满速。GPU 达 80 °C 时选用 GPU 或两者取高的接口请求满速。这些是开发版的保护阈值。缺少必要温度时拒绝启动，运行中丢失读数会触发恢复尝试。
-7. 点 **停止并恢复**，等待核对每路原模式、指令和转速。请全程保持在场。关闭、锁屏、挂起或反馈异常会触发恢复尝试。先尝试释放全部接口，再逐路观察，每路最多 15 秒。设备阻塞、强退或掉电时无法保证恢复。若未确认恢复，请立即核对散热和主板控制状态。
-
-`--fan-manual` 和 `--fan-manual-demo` 仍可进入同一面板，默认选择固定输出。下方原有单路试验使用独立的 F7 预演配置，混合规则与此处的单曲线取高不同。
-
-## 持续调速
-
-若另一个监控程序短时占用主板总线，持续调速会在本轮读数有效期内等待。超时就尝试恢复，并显示受阻步骤和等待时间。结束时的「末次核实」指调速期间最近一次已确认的输出，恢复读数另列。
-
-**旧版 SYS_FAN1 独立试验（Alpha 3.2）。** 首次使用请先演练。打开窗口、移动尚未接管的滑块、保存曲线和登录都不会调速。滑块不会改写 F7 的曲线。
-
-| 使用场景 | 入口 | 方案来源 |
-| --- | --- | --- |
-| 离线演练 | `.\ch270.exe --fan-curve-demo` 或普通权限、只读预览下的 `F7` →「趋势与通道」→「模拟接管」 | 默认手动。选择曲线时，命令行加载配置或默认方案，F7 使用当前草稿。所有温度和转速都是模拟数据。 |
-| 有人在场的实测 | 管理员窗口的 `F7` →「趋势与通道」→「风扇接管」，也可单独运行 `.\ch270.exe --fan-curve` | 独立命令不启动底座或托盘。曲线模式在 F7 使用已保存的曲线，独立入口缺少曲线时可选一次性内置混合方案。 |
-
-1. **核对设备。** 仅限 MS-7E92、NCT6687DR、PawnIO 和独立接到 `SYS_FAN1` 的一把机箱风扇。排除水泵、CPU 风扇和分线器。先退出 FanControl 等调速程序及其后台服务。仅用 MSI Center 监控或控制灯光时，可先点「只读检查」。只有窗口允许且你能确认 MSI 未调节 SYS_FAN1 时才能继续。检查无法识别所有控制者，程序不会替你停服务。
-2. **选调速方式。** 默认「手动调速」，目标预设为 60%。可拖动滑块，或按加减按钮、方向键微调 1 个百分点。手动模式只用主板 CPU Core 和系统温度做高温保护。选「曲线调速」可使用 F7 的方案。GPU 或混合曲线还需要 NVIDIA 显卡 0 的 NVML 温度。F5 测点和预演负载不参与控制。打开窗口时会验证配置，损坏、字段不全、逆向曲线或零固定值需要先在 F7 修正并保存。
-3. **检查和试转。** 在低负载下点「只读检查」。核对模式、输出和转速，勾选确认，60 秒内点「全速试转」并再次确认。满速试转约 3 秒，随后释放并观察最多 15 秒。连续两次回稳后还会核对控制器原模式与指令。更换调速方式需要重新检查。出现异常时先看恢复结果，请勿连续试转。
-4. **单独启动调速。** 试转通过并恢复后，60 秒内点「开始持续调速」。程序先确认满速指令，再核对输出。窗口显示「手动调速中」或「曲线调速中」后，分栏显示实测 RPM、实测输出和本次指令。指令与输出可能短暂不同。手动模式下可直接拖动滑块，每轮只取最新目标。升速在下一次有效采样时响应，降速每次最多 5 个百分点，曲线模式额外等待连续三次降速需求。每秒约一次，主板反馈延迟时会先复查。下限取 40% 与接管前输出中的较高值。CPU 或参与计算的 GPU 达到 80 °C、系统达到 60 °C 时请求满速。这些阈值仅用于本开发版。
-5. **停止并核实。** 可以最小化，需全程在场。点击「停止并恢复」或关闭调速窗口后，等待读回结果。原来是手动就恢复手动，原程序不会自动重启。读数丢失、检测到冲突、通信超时、锁屏和挂起通知也会触发恢复尝试。**驱动阻塞、强制结束助手或断电都可能留下最后的输出。** 恢复无法验证时，请检查转速，必要时重启并核对 BIOS。
-
-## 单路风扇验证
-
-保留的 Alpha 1 独立入口只验证一把接在主板上的机箱风扇。曲线编辑器仍用于预演，程序不会在登录、打开窗口或保存曲线时启动试转。验证窗口使用独立进程，关闭后不驻留，不接管底座，也不改登录任务。
-
-| 入口 | 用途 |
-| --- | --- |
-| `.\ch270.exe --fan-demo` | 全程使用模拟数据，可在没有驱动和管理员权限时练习流程。只读预览或普通权限下，`F7` →「趋势与通道」→「模拟试转」也是此模式。 |
-| `.\ch270.exe --fan-test` | 在管理员 PowerShell 中独立启动，需 PawnIO。也可在正常模式的管理员窗口中按 `F7` →「趋势与通道」→「单路验证」。打开窗口时不调速。 |
-
-**实机试转尚待有人在场验证。** 仅允许 MS-7E92 主板、NCT6687DR 控制器和 `SYS_FAN1`、`SYS_FAN2`、`SYS_FAN4`。先核对物理接线，仅选独立机箱风扇，排除水泵、CPU 风扇、分线器或集线器。不要根据 3D 模型绑定或相近的 RPM 猜测。退出其他调速软件，程序只能识别部分冲突。
-
-1. 在低负载下选一个接口，点击「只读检查」。无法核对主板自动模式、转速、温度或占空比时不会试转。
-2. 确认接线和现场条件后，勾选确认项，60 秒内点击「开始试转」，在默认选「否」的对话框中再次确认。更换接口或再次试转都要重新检查。
-3. 所选接口将请求 **100% 占空比，目标 3 秒**，噪声可能增大。可点「停止并恢复」。程序随后请求恢复原控制模式和指令，并对比试转前、期间和释放后的反馈。设备调用阻塞可能延长实际时间。
-4. 如果无法确认恢复，停止继续试转，检查转速，必要时重启并核对 BIOS 风扇设置。不要在试转时强制结束进程或让电脑睡眠。进程崩溃或断电等情况不保证完成恢复，强制终止可能留下全速状态。
+开启登录接管后，在本页保存曲线会同步更新登录曲线。停止调速后本次不会自动重启。若要停用以后的登录接管，请另将「登录接管」切到「关」。更换接线前请先完成这两步。缺少有效曲线或必要读数时，程序不会套用默认曲线接管。
 
 ## 硬件名称管理
 
@@ -171,7 +102,7 @@ v0.5.12 正式版一并收录 v0.5.10 的导航改进和 v0.5.11 的预览与采
 
 自定义名称会出现在对应的 3D 标注和详情中。详情保留可读取的原始型号，鼠标悬停可查看被省略的长名称。改名只影响软件显示，实体底座的数字、传感器来源、`F5` 测点别名和绑定保持不变。
 
-**恢复单项**时，清空输入框或点「恢复默认」，再点「保存」。**恢复全部**时，在名称管理页点「恢复全部默认」并确认。正常运行时名称会保存到本机，使用 `--preview` 时只在本次会话生效。
+**恢复单项**时，清空输入框或点「恢复默认」，再点「保存」。**恢复全部**时，在名称管理页点「恢复全部默认」并确认。名称保存在本机。
 
 ## 软件特色
 
@@ -185,8 +116,6 @@ v0.5.12 正式版一并收录 v0.5.10 的导航改进和 v0.5.11 的预览与采
 [查看拆解视图](docs/images/CH270-exploded.png) · [反馈兼容性](https://github.com/sttccc/CH270-Rust/issues/new/choose)
 
 上方动图来自 v0.5.6 的只读预览。打开显卡详情后，可以直接切换到机箱、设置或底座显示，关闭面板后会回到显卡。实际读数取决于当前电脑和数据来源。日常监测和数显同步不调节风扇、水泵或灯效。
-
-> 想先试用 3D 界面，可以在下载目录打开 PowerShell，运行 `.\ch270.exe --preview`。只读预览可与旧版并行，不写底座、不保存设置。如需对比两个构建，请放在不同目录。切换到 `--preview --software` 前先关闭同目录的预览。
 
 ## 硬件详情
 
@@ -246,7 +175,7 @@ PawnIO 在查看硬盘详情、硬盘测点或「硬件名称管理 → 硬盘�
 
 1. 在 **硬盘** 页用左右箭头选盘，点对应的 **M2_1** 至 **M2_4**。软件不会根据磁盘列表顺序猜测安装位置。
 2. 已绑定的槽位显示盘温，缺少盘温时显示当前列表中的硬盘编号。切换硬盘会自动转到对应面。也可以手动翻面，或在主板或硬盘页点击已绑定的插槽标签选盘。
-3. 换位置会释放原插槽。下划线表示已有其他盘，替换前需要确认。选 **未绑定** 可解除当前盘的绑定。正常运行时自动保存，`--preview` 中只在本次会话内生效。
+3. 换位置会释放原插槽。下划线表示已有其他盘，替换前需要确认。选 **未绑定** 可解除当前盘的绑定。绑定自动保存在本机。
 
 绑定只保存在本机的设置文件里。PawnIO 使用磁盘名称和可用的 Windows 设备实例摘要，HWiNFO 使用可区分的原始设备组名称。更换采集来源、移动硬盘或更改控制器后，请核对绑定。只有匿名汇总数据的 DeepCool 服务或无法唯一识别的同名硬盘会禁用选择。
 
@@ -257,7 +186,7 @@ PawnIO 在查看硬盘详情、硬盘测点或「硬件名称管理 → 硬盘�
 
 ## 主界面气流
 
-打开 **视图 → 主界面气流** 即可在整机上看风向。首次使用默认关闭。正常运行时会记住开关状态，`--preview` 下的调整只在当前预览有效。
+打开 **视图 → 主界面气流** 即可在整机上看风向。首次使用默认关闭。程序会记住开关状态。
 
 - **整机视图**　旋转、缩放、切换俯视或左视时，薄雾会跟随扇口。打开拆解视图，CPU 风扇的进风提示和散热塔的排风提示会随各自部件分开。
 - **风扇布局**　「全部风向」只影响布局页。它不会改变主界面的设置，关闭主界面气流也不影响布局页的风向提示。
@@ -292,11 +221,11 @@ PawnIO 在查看硬盘详情、硬盘测点或「硬件名称管理 → 硬盘�
 
 默认顶部两把正叶正装排风，侧面上、下两把反叶正装进风，底部一把正叶反装进风。侧面中间位初始为空。切换到 140 mm 后中间位停用，切回 120 mm 恢复之前的选择。移除风扇时保留该位置的设置和接口绑定，模型停止显示对应的风扇与读数。机箱已去除固定风扇的横条，底部防尘网独立保留。
 
-点击 **转速接口** 即可选择或解除绑定，多把风扇共用同一接口时会提示「共用读数」。缺少采样会保留绑定并显示「暂无读数」，实际采到零转速时显示 `0 RPM`。也可以在 **动态监测** 中统一设置。正常运行时布局自动保存，只读预览的改动只在本次有效。修改模型不会调整实体风扇。压缩包中的 GLB 展示默认布局。
+点击 **转速接口** 即可选择或解除绑定，多把风扇共用同一接口时会提示「共用读数」。缺少采样会保留绑定并显示「暂无读数」，实际采到零转速时显示 `0 RPM`。也可以在 **动态监测** 中统一设置。布局自动保存。修改模型不会调整实体风扇。压缩包中的 GLB 展示默认布局。
 
 ## 动态监测
 
-打开 **机箱 → 动态监测** 或按 `F3`，可以分别开关风扇动画和温度着色。按 `F2` 可直接切换到底座显示。正常运行时会记住选择，`ch270.exe --preview` 只在本次预览内生效。
+打开 **机箱 → 动态监测** 或按 `F3`，可以分别开关风扇动画和温度着色。按 `F2` 可直接切换到底座显示。程序会记住选择。
 
 ![动态监测页按位置绑定机箱风扇，未安装的位置停用](docs/images/CH270-dynamics.png)
 
@@ -337,8 +266,6 @@ v0.5.8 将 CPU 温度提示集中到散热器的通风孔点阵和饰条，显�
 **单击硬件或标注**，镜头会转向并拉近选中的部件，底栏随之展开详情。可以直接切换到另一件硬件。再点同一部件、单击空白处或按 `Esc` 可回到查看详情前的视角。转场中可以接手拖动。关闭 Windows 动画效果时，切换会立即完成。
 
 **点击 3D 机箱下方的数显底座**，即可打开[底座显示和四项读数预览](docs/images/CH270-settings.png)。熄屏时也能点。看不到底座时可按 `F2`，或右键点击托盘图标，选择“底座显示”。
-
-**只想看 3D 效果**时，在程序所在目录打开 PowerShell，执行 `.\ch270.exe --preview`。预览可与旧版并行，读取已有设置和传感器，不写屏、不保存设置、不更新登录任务。预览仍需相应的传感器权限。
 
 | 操作 | 效果 |
 | --- | --- |
@@ -404,6 +331,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 | v0.5.11 · 随 v0.5.12 发布 | 预览按程序路径复用，关闭预览释放连接，分组显示采集异常和最近成功时间，复用未变化的数显图像。 |
 | [v0.5.12 · 正式版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.12) | 新增可单独开关的主界面气流、随视角遮挡的局部薄雾、模型选扇和布局页转速绑定。合入 v0.5.10 和 v0.5.11 的改进。 |
 | v0.5.13 · 本地开发预览 | 曲线预演、实测转速对照、近 5 分钟温度趋势和候选控制通道。尚未正式发布。 |
+| v0.6.2 · 本地合订版 | F7 在主窗口集中编辑四路曲线、设置固定输出和登录接管，托盘可停止并恢复。 |
 | v0.6.1 · 本地合订版 | F7 可开启四路登录接管，按已确认的曲线直接启动，从托盘停止并恢复。 |
 | v0.6.0 · 本地合订版 | 各路自动跟温、独立曲线和下限、可选固定输出，逐路试转、恢复核对，水泵接口仅监测。 |
 
@@ -411,7 +339,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 
 ## 开始使用
 
-以下为 **v0.5.12 正式版** 的安装步骤。只预演曲线时，直接在开发包目录运行 `.\ch270.exe --preview` 即可，无需退出原控制程序。
+以下为 **v0.5.12 正式版** 的安装步骤。使用 v0.6.2 本地版时，请核对对应版本的 ZIP 和校验文件。升级前若风扇正在调速，请先停止并确认恢复。
 
 1. 下载 `CH270-Rust-v0.5.12-Windows-x64.zip` 和同名 `.zip.sha256` 文件。在下载目录打开 PowerShell，运行 `Get-FileHash .\CH270-Rust-v0.5.12-Windows-x64.zip -Algorithm SHA256`，将结果与校验文件首列对照，大小写不影响比较。核对一致后解压到固定目录。从旧版升级时，先从托盘退出旧版，点主窗口 × 只会收进托盘。采集模块需要 .NET Framework 4.7.2 或更高版本。
 2. 如正在运行 DeepCool 桌面程序，请从托盘退出它。无需卸载或停服务。若原厂软件同时负责调速，先确认退出它不会影响你的调速方案。
@@ -422,9 +350,9 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 
 ## 登录启动
 
-**从 v0.5.9 或其他旧版升级**　从托盘退出旧版，运行新目录中的 `ch270.exe`。旧设置保存在 `%APPDATA%\CH270-Rust\settings.json`。需要登录启动时，到新版「设置 → 常规」检查「登录时自动启动」，未勾选时重新启用。只使用 `--preview` 可保留现有启动项。
+**从 v0.5.9 或其他旧版升级**　从托盘退出旧版，运行新目录中的 `ch270.exe`。旧设置保存在 `%APPDATA%\CH270-Rust\settings.json`。需要登录启动时，到新版「设置 → 常规」检查「登录时自动启动」，未勾选时重新启用。
 
-**用过 v0.5.12 预览包的用户**　如果只运行过 `--preview`，无需处理登录副本。只有曾用同版本的其他构建启用 PawnIO 登录启动，才需要核对受保护的 `ch270.exe`。登录任务按版本路径识别，勾选状态无法区分同版本的不同构建。程序不会自动覆盖内容不同的同名文件，重新启用时可能提示“程序文件不匹配”。
+**用过 v0.5.12 预览包的用户**　只有曾用同版本的其他构建启用 PawnIO 登录启动，才需要核对受保护的 `ch270.exe`。登录任务按版本路径识别，勾选状态无法区分同版本的不同构建。程序不会自动覆盖内容不同的同名文件，重新启用时可能提示“程序文件不匹配”。
 
 1. 确认正式版 ZIP 的校验值。运行 `whoami /user` 查看当前用户 SID，在任务计划程序中核对 `CH270-Rust-<用户 SID>` 的操作路径。只检查 `%ProgramFiles%\CH270 Rust\<用户 SID>\0.5.12\ch270.exe`。文件不存在或 SHA-256 与解压目录中的 `ch270.exe.sha256` 首列相同，即可跳过下面两步。
 2. 文件不同且已确认是旧预览包时，在原程序的「设置 → 常规」取消「登录时自动启动」（若已勾选），从托盘退出旧程序，并关闭同版本预览窗口。用管理员权限将上一步核对过的 `ch270.exe` 改为未占用的备份文件名，例如 `ch270-preview.bak`。保留采集目录和其他版本的文件。
@@ -442,7 +370,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 
 ## 传感器来源
 
-「硬件来源」按组显示状态。某组离线时，其他正常的组仍会刷新。若提示 DeepCool 连接已满，请先退出不用的预览。若提示权限不足，请核对当前采集来源和启动权限。来源不支持当前硬件组时，可为该组另选来源。切换来源或更改绑定时，对应组的成功采样时间会重置。
+「硬件来源」按组显示状态。某组离线时，其他正常的组仍会刷新。若提示 DeepCool 连接已满，请先退出不再使用的采集程序。若提示权限不足，请核对当前采集来源和启动权限。来源不支持当前硬件组时，可为该组另选来源。切换来源或更改绑定时，对应组的成功采样时间会重置。
 
 按 `Ctrl+,` 打开 **设置 → 常规**，全局可选自动、PawnIO、HWiNFO 或 DeepCool。切到 **硬件来源**，可分别设置 CPU、GPU、主板、内存、硬盘和风扇。举例来说，全局选 PawnIO，只把 GPU 改为 NVML，其余组保持“跟随全局”。
 
@@ -487,8 +415,6 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 默认按已保存的设置诊断。指定 `--source` 时，本次忽略分组来源和测点绑定，便于核对单个来源。NVML 仅适用于 GPU，示例如下。
 
 ```powershell
-.\ch270.exe --preview
-.\ch270.exe --preview --software
 .\ch270.exe --check-renderer | Out-Host
 .\ch270.exe --verify | Out-Host
 .\ch270.exe --check | Out-Host
@@ -517,7 +443,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 .\build.ps1 -Package
 ```
 
-当前源码的构建结果位于 `dist\preview\CH270-Rust-v0.6.1-Windows-x64\`。使用 `-Package` 时，`CH270-Rust-v0.6.1-Windows-x64.zip` 及其 `.sha256` 文件会生成在 `dist\packages\`。[GitHub Actions](https://github.com/sttccc/CH270-Rust/actions/workflows/windows.yml) 会对主分支、拉取请求和 `v*` 标签执行格式检查、Clippy、单元测试与打包。云端任务不写入硬件，正式的下载文件请从 Releases 获取。
+当前源码的构建结果位于 `dist\preview\CH270-Rust-v0.6.2-Windows-x64\`。使用 `-Package` 时，`CH270-Rust-v0.6.2-Windows-x64.zip` 及其 `.sha256` 文件会生成在 `dist\packages\`。[GitHub Actions](https://github.com/sttccc/CH270-Rust/actions/workflows/windows.yml) 会对主分支、拉取请求和 `v*` 标签执行格式检查、Clippy、单元测试与打包。云端任务不写入硬件，正式的下载文件请从 Releases 获取。
 
 - 主程序使用 Rust 2024、MSVC x64 工具链和 Windows SDK。sensors/Collector.cs 使用 .NET Framework 自带的 x64 C# 编译器构建。采集子进程只接受读取请求，通过标准输入输出和 Rust 传输数据。用 `build.ps1` 构建会把采集模块、所需 DLL 和校验清单嵌入主程序。直接使用 `cargo build` 的开发版不含 PawnIO 采集组件，不能注册管理员登录任务。
 - 有完整依赖缓存时可加 `-Offline`。`sensors/packages.json` 列出了每个 NuGet 包的版本、文件及 SHA-256。第三方许可与源码说明随包附在 licenses 目录。
@@ -535,49 +461,21 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 
 ## English
 
-CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGITAL** case display (USB `3633:0016`). Inspect live temperatures in the 3D case while your physical display keeps showing the CPU or GPU page you chose. The app reads fan speeds without changing fan curves.
+CH270 Rust is an unofficial Windows x64 controller for the **DeepCool CH270 DIGITAL** case display (USB `3633:0016`). Inspect live temperatures in the 3D case while your physical display keeps showing the CPU or GPU page you chose. The v0.5.12 release monitors fan speeds. The local v0.6.2 build adds optional four-channel fan control.
 
 **Latest stable release**　[Download v0.5.12 for Windows x64](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.12/CH270-Rust-v0.5.12-Windows-x64.zip) · [SHA-256](https://github.com/sttccc/CH270-Rust/releases/download/v0.5.12/CH270-Rust-v0.5.12-Windows-x64.zip.sha256) · [Release notes](https://github.com/sttccc/CH270-Rust/releases/tag/v0.5.12) · [19-second demo](docs/images/CH270-tour.webp)
 
-Verify the ZIP against the SHA-256 file and extract it to a permanent folder. Exit the old controller from the tray before starting `ch270.exe`. To try the new UI alongside an older installation, run `.\ch270.exe --preview` in PowerShell. Preview mode leaves the display, saved settings and startup entry unchanged.
+Verify the ZIP against the SHA-256 file and extract it to a permanent folder. Exit the old controller from the tray before starting `ch270.exe`.
 
-### Fan curve preview in the local v0.6.1 build
+### Fan control in the local v0.6.2 build
 
-This combined build is local. Launch ch270.exe once for display and fan management. F2 opens the base settings. F7 opens the fan dashboard. No fan channel is armed at sign-in. Use a local build with `.\ch270.exe --preview` and press `F7` to open **机箱 → 风扇调控 → 单路预演**. The stable v0.5.12 download does not include this page.
+Press `F7` or choose **机箱 → 风扇调控**. Select a card to edit one fan. **开始调速** starts all four channels together, CPU_FAN and SYS_FAN1, 2 and 4. SYS_FAN3 is disabled and PUMP_SYS is read-only. Verify the wiring, close competing controllers and run as administrator with PawnIO on an MS-7E92 board with NCT6687DR. GPU-based curves require NVIDIA NVML temperature data.
 
-Compare live temperatures with idle, gaming, CPU rendering or custom inputs. The default mode calculates CPU and GPU demand separately and takes the higher percentage. Both temperatures must be available. CPU-only, GPU-only and fixed duty modes are also available. Each curve accepts 2–12 points at 20–100 °C and 0–100% duty. Click to add, drag to adjust, double-click to edit precisely or right-click to delete.
+1. Choose CPU, GPU or the higher temperature (**两者取高**). Drag a point or use the arrow keys to adjust it. Click empty space to add a point and right-click a point to delete it. Set a minimum duty that keeps the fan spinning reliably.
+2. Choose **保存曲线** to save while idle or **开始调速** to start directly. Use **保存并应用** while running. For a temporary duty during control, choose **固定**, drag the horizontal line and apply the change. Thermal protection stays active. RPM shows measured speed. **趋势** shows recent temperatures.
+3. Closing the main window keeps control running in the tray. Use **停止并恢复** on the same page or in the tray and check the recovery result before changing the wiring or upgrading.
 
-Compare the estimate with measured RPM or open **趋势与通道** for five minutes of real temperatures and any candidate motherboard controls reported through PawnIO. Readings do not establish fan wiring or write support. **保存曲线** saves the profile in normal mode. **暂存曲线** keeps it in memory until the preview exits. Editing or saving curves never starts a physical fan test.
-
-### Automatic fan control in v0.6.1
-
-After verifying all four headers, save your automatic profiles and enable **登录自动接管** in F7 on the installed PawnIO logon task. This opt-in starts CPU_FAN and SYS_FAN1, 2 and 4 directly at the calculated duty after Windows sign-in. There is no full-speed trial on this path. Use F7 or the tray to stop and restore. Turn off the F7 option to disable future starts. Changes to the saved profiles require confirmation again. Missing profiles never trigger a fallback to default curves.
-
-Open **打开自动调速** from F7 or the tray, or use `.\ch270.exe --fan-auto-demo` for a simulated run. The separate elevated `.\ch270.exe --fan-auto` window requires PawnIO and the MS-7E92 with NCT6687DR. A GPU-based source requires a valid NVIDIA NVML temperature. No header is selected when launching the standalone editor. Stop control and verify recovery in the old window before switching.
-
-CPU_FAN defaults to CPU temperature. SYS_FAN1, 2 and 4 each have a separate graph evaluated at the hotter of the CPU and GPU temperatures. Choose either sensor separately or switch individual headers to a fixed output. SYS_FAN3 is disabled and PUMP_SYS is read-only. Use only direct connections to the CPU cooler fan or independent case fans.
-
-Drag 2–12 nodes and pick a stable minimum for each fan (1–100% duty). Automatic control interpolates between points, holds endpoint values and enforces the selected minimum. Falling demand must persist for three samples before the first reduction. Decreases are limited to five points per sample. Thermal protection can request full duty. Changes during a run require **应用本路曲线**. Save points, sources and limits after stopping. The 4.x file is read only when seeding a missing `fan-control.json`. Saving never starts control. The `--fan-manual` and `--fan-manual-demo` entry points default to fixed outputs.
-
-For attended validation, stay present under low load, verify wiring and exclude competing writers. Check readings, confirm each 3-second 100% trial separately and verify restoration. Late tachometer responses are checked during read-only recovery without extending the full-duty trial. The SYS_FAN1 demo exercises this path. Review targets before starting. Stop and check restoration for every selected header. Hardware stalls, forced termination or power loss can prevent recovery. The older single-header experiments below remain separate.
-
-### Earlier single-header control in Alpha 3.2
-
-The controller allows brief contention for the motherboard bus within the current sample deadline. A timeout stops control and triggers a restoration attempt. The most recent verified output during control is shown separately from the restored baseline.
-
-Use `.\ch270.exe --fan-curve-demo` to rehearse with simulated data. Hardware operation remains unverified. The separate elevated `.\ch270.exe --fan-curve` window requires PawnIO and one independently wired case fan on SYS_FAN1 of the MS-7E92 with NCT6687DR. It uses your saved F7 profile. If no profile exists, you can explicitly opt into the built-in mixed curve for this session only. Incomplete profiles block startup. Exit competing controllers and their services first. CPU uses the board's CPU Core reading. GPU and mixed profiles require NVIDIA GPU 0 via NVML.
-
-The control window defaults to a temporary 60% manual slider. It never saves the slider value to the curve profile. Pick the adjacent curve option to use the selected profile. The manual path uses board CPU and system temperatures and does not require NVML. Changing modes disarms the session. The worker keeps one motherboard instance across inspection, trial and control. It checks both the initial command and actual output before reporting active control. No write is repeated while waiting for readback.
-
-If MSI Center is running, the SYS_FAN1 window checks its known component layout. Only continue after confirming that MSI and other software do not manage this header. Unknown layouts, recognized motherboard fan modules and changes to the monitored background processes block or interrupt control. The separate single-header test still requires MSI to be closed.
-
-Stay present. Check the original mode and feedback, acknowledge the wiring and confirm a three-second full-speed test. The read-only check after release allows up to 15 seconds for the fan to slow down. It requires two consecutive stable readings and a separate check of the original mode and command. Only after verified recovery can you start continuous control separately. It begins at full speed with a floor of at least 40% and the original duty. Stop from the dialog and check the read-back. An initially manual header returns to its original manual command. Terminating the helper or blocking the driver can leave the last duty in effect. Control never starts automatically at logon.
-
-### Single case fan test
-
-Use `.\ch270.exe --fan-demo` for an offline simulation with no driver access. For an attended test only, launch `.\ch270.exe --fan-test` separately as administrator with PawnIO. The initial target is one independently wired case fan on SYS_FAN1, SYS_FAN2 or SYS_FAN4 of the MS-7E92 with NCT6687DR. Check the wiring and exit competing fan controllers first. Never select a pump, CPU fan or shared header.
-
-A read-only check, acknowledgement and confirmation are required before each pulse. The request is 100% duty for a nominal three seconds, followed by an attempt to restore the original mode and command and verify feedback. Stop the test from the dialog. Hardware calls may delay recovery. Forced termination can leave the fan at full speed. Check RPM and restart to verify BIOS settings if necessary. Physical response and fault recovery await supervised validation.
+For automatic control at sign-in, configure the elevated PawnIO startup task, save all four curves in the installed app and turn on **登录接管** in `F7`. Saving updated curves also updates the sign-in profiles. Fixed duty never carries over to sign-in. Stopping ends the current session. Turn off **登录接管** separately to prevent future starts.
 
 ### Changes in v0.5.12 since v0.5.9
 
@@ -609,9 +507,9 @@ Click a component to inspect the CPU package, graphics card PCB, motherboard con
 
 ### Materials and lighting
 
-Run `.\ch270.exe --preview` to see the [new window](docs/images/CH270-studio.png) alongside your current version. Rotate the case to compare glass reflections, metal and plastic. Press `F3` to open the thermal and fan animation settings. The CPU cooler uses its vent pattern and trim for temperature cues. The graphics card uses local accents. Chip and PCB readings retain their individual color zones.
+Rotate the case in the [3D view](docs/images/CH270-studio.png) to compare glass reflections, metal and plastic. Press `F3` to open the thermal and fan animation settings. The CPU cooler uses its vent pattern and trim for temperature cues. The graphics card uses local accents. Chip and PCB readings retain their individual color zones.
 
-Open **视图 → 画质** to switch between Eco (native resolution), Balanced (default) and High (wider contact shadows). Changes apply immediately to the GPU viewport. Software rendering uses its own sampling policy. Preview mode does not save your choice.
+Open **视图 → 画质** to switch between Eco (native resolution), Balanced (default) and High (wider contact shadows). Changes apply immediately to the GPU viewport. Software rendering uses its own sampling policy.
 
 The build generates a studio environment map with diffuse lighting and five GGX roughness levels. The included GLB shares the base colors, metallic and roughness values. Direct3D 11 rendering, the software fallback, GDI composition, sensor collection and physical display control follow the existing design.
 
@@ -625,7 +523,7 @@ Your names appear in 3D labels and hardware details. The detail panel keeps the 
 
 - Name the CPU, GPU, motherboard, memory, PSU and CPU cooler independently. Changing sensor sources preserves these names. If the same source reports a different CPU, GPU or motherboard model, review the name and save it again to acknowledge the change.
 - The CPU fan has its own name. Case fan names stay with the mounting positions when you change headers. A drive keeps its name across slot changes while its unique identifier stays the same. A different source may supply a different identifier. Ambiguous drives cannot be renamed.
-- To restore a single name, clear the field or choose **恢复默认**, then save. To reset every hardware name, choose **恢复全部默认** and confirm. Sensor aliases, bindings and the physical display stay unchanged. Names persist in normal mode. Changes made with `--preview` last only for that session.
+- To restore a single name, clear the field or choose **恢复默认**, then save. To reset every hardware name, choose **恢复全部默认** and confirm. Sensor aliases, bindings and the physical display stay unchanged. Names are saved locally.
 
 ### Sensor sources and controls
 
@@ -635,9 +533,9 @@ Press `F5` to open [测点管理 (Sensor readings)](docs/images/CH270-points.png
 
 When upgrading, exit the old app from the tray before starting the new version. Check automatic startup in [Settings](docs/images/CH270-general.png). The base panel controls the physical display.
 
-**Earlier v0.5.12 builds with PawnIO startup**　The scheduled task can still run an older copy at the same path. Running only `--preview` does not create this task. If you enabled PawnIO startup in a previous v0.5.12 build, check the task action and compare `%ProgramFiles%\CH270 Rust\<your SID>\0.5.12\ch270.exe` with the hash in the extracted `ch270.exe.sha256`. Find your SID with `whoami /user`. If you confirm the file is an older build, turn off startup in that build, exit from the tray and close all v0.5.12 previews. With administrator permissions, rename just that executable to an unused backup name. Run the verified release from its extracted folder and enable startup again. The app will create a new protected copy. Leave the sensor folders and other versions intact.
+**Earlier v0.5.12 builds with PawnIO startup**　The scheduled task can still run an older copy at the same path. If you enabled PawnIO startup in a previous v0.5.12 build, check the task action and compare `%ProgramFiles%\CH270 Rust\<your SID>\0.5.12\ch270.exe` with the hash in the extracted `ch270.exe.sha256`. Find your SID with `whoami /user`. If you confirm the file is an older build, turn off startup in that build, exit from the tray and close all v0.5.12 previews. With administrator permissions, rename just that executable to an unused backup name. Run the verified release from its extracted folder and enable startup again. The app will create a new protected copy. Leave the sensor folders and other versions intact.
 
-Drag with the left mouse button to orbit, right-drag to pan and scroll to zoom. Click a component to inspect it or select **视图 → 拆解视图** for an exploded view. Click the display base or press **F2** to open [display settings](docs/images/CH270-settings.png). Click the source badge in a hardware inspector to open its source settings. Use the footer button or **F4** to inspect the selection in the sources, sensor or fan layout panel. Press **Esc** or click an empty area outside the panel to return to the previous view or component. Changes take effect immediately in normal mode. Run `ch270.exe --preview` for a read-only session alongside an older installation. The case interior is illustrative. The included `docs/CH270.glb` is a static model.
+Drag with the left mouse button to orbit, right-drag to pan and scroll to zoom. Click a component to inspect it or select **视图 → 拆解视图** for an exploded view. Click the display base or press **F2** to open [display settings](docs/images/CH270-settings.png). Click the source badge in a hardware inspector to open its source settings. Use the footer button or **F4** to inspect the selection in the sources, sensor or fan layout panel. Press **Esc** or click an empty area outside the panel to return to the previous view or component. Changes take effect immediately. The case interior is illustrative. The included `docs/CH270.glb` is a static model.
 
 Click the CPU or its temperature on the motherboard to inspect the [CPU package](docs/images/CH270-cpu.png). Each CCD uses one measured temperature. The I/O die stays untinted unless a separate hotspot or average reading is available. Drag to rotate, scroll to zoom or select **合上顶盖** to replace the lid. The board view labels the CPU, VRM, chipset and hottest memory reading. System temperature appears beside the board name. Screens marked **采样回放** use recorded readings for illustration.
 
@@ -649,7 +547,7 @@ Select **机箱 → 风扇布局** to [edit case fans](docs/images/CH270-fans.pn
 
 Open **机箱 → 动态监测** (`F3`) to control fan animation and thermal colors. The CPU fan follows the selected motherboard header. GPU channels 1–3 drive the three modeled rotors individually from top to bottom. Sensor-driven blades stop if the reading is missing or zero. Case fan positions start unassigned. A splitter can share one reading across several positions. Animation runs in slow motion while the numbers show measured RPM. The PSU fan spins by default as a visual effect without reporting RPM. Thermal colors use a shared visual scale. No physical fan controls are changed.
 
-The app renders the case on a Direct3D 11 GPU. Click a component to move the camera closer and reveal live details. Press Esc or click empty space to return to your earlier view. You can interrupt a transition by dragging. The app follows the Windows animation setting. Run `ch270.exe --check-renderer` for a standalone hardware test, or `ch270.exe --preview --software` to compare the CPU fallback. Minimizing the window releases the scene while monitoring continues.
+The app renders the case on a Direct3D 11 GPU. Click a component to move the camera closer and reveal live details. Press Esc or click empty space to return to your earlier view. You can interrupt a transition by dragging. The app follows the Windows animation setting. Run `ch270.exe --check-renderer` to check the renderer. Minimizing the window releases the scene while monitoring continues.
 
 1. Extract the ZIP and start `ch270.exe`. The executable can run on its own. Run `ch270.exe --check` for diagnostics, `--verify` to check the bundled collector or `--licenses` to export license notices and module sources.
 2. Install [PawnIO](https://pawnio.eu/) and run `ch270.exe` as administrator for CPU and motherboard readings. The app extracts its verified collector on demand. Alternatively, run HWiNFO64 with **Shared Memory Support** enabled. The DeepCool sensor service is optional.

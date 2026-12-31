@@ -64,11 +64,7 @@ impl Canvas {
         }
         self.text(
             (637, 683, 184, 38),
-            if app.preview {
-                "只读预览，退出后不保存"
-            } else {
-                "仅影响模型，不调节转速"
-            },
+            "仅影响模型，不调节转速",
             13,
             false,
             SOFT,

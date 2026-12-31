@@ -7,12 +7,7 @@ impl Canvas {
         } else {
             "普通权限"
         };
-        let badge = if a.preview {
-            format!("只读预览  ·  {rights}")
-        } else {
-            rights.to_owned()
-        };
-        self.text((690, 149, 218, 32), &badge, 13, false, TEAL, DT_RIGHT);
+        self.text((690, 149, 218, 32), rights, 13, false, TEAL, DT_RIGHT);
         self.block(866, 102, 1, 20, 0, RULE);
 
         for y in [140, 404, 544, 671] {
@@ -25,9 +20,7 @@ impl Canvas {
         self.sensor_status(a);
 
         let startup = a.startup;
-        let login = if a.preview {
-            "预览模式下无法修改登录启动项。"
-        } else if startup.other {
+        let login = if startup.other {
             "另一份 CH270 已设置登录启动。勾选后改用当前程序。"
         } else if startup.enabled() && startup.vendor {
             "DeepCool 也会随登录启动。若要自动接管，请在原厂软件中关闭自启动。"
@@ -40,13 +33,7 @@ impl Canvas {
         };
         self.wrap(500, 490, 408, 46, login, SOFT);
 
-        let (behavior, detail, tint) = if a.preview {
-            (
-                "退出只读预览",
-                "关闭后释放采集连接，本次预览中的设置不会保存。",
-                TEAL,
-            )
-        } else if a.tray_ok {
+        let (behavior, detail, tint) = if a.tray_ok {
             (
                 "保留在系统托盘",
                 "收起后继续采集。单击托盘图标打开，右键查看快捷菜单。",

@@ -8,26 +8,39 @@ using System.Threading.Tasks;
 
 internal sealed class CurvePipe
 {
-    private readonly StreamReader input = new StreamReader(Console.OpenStandardInput(), Encoding.ASCII);
+    private readonly StreamReader input = new StreamReader(Console.OpenStandardInput(), Encoding.ASCII, false);
     private readonly StreamWriter output = new StreamWriter(Console.OpenStandardOutput(), Encoding.ASCII) { AutoFlush = true };
     private bool broken;
     private readonly int maxReply;
     internal CurvePipe(int maxReply = 64) { this.maxReply = maxReply; }
 
+    internal static string ReadReply(TextReader reader,int limit)
+    {
+        var line=new StringBuilder();
+        while(true)
+        {
+            int c=reader.Read();
+            if(c=='\n' || (c=='\r' && reader.Read()=='\n')) return line.ToString();
+            if(c<32 || c>126 || line.Length>=limit)
+                throw new InvalidDataException("调速消息过长、格式错误或未完整接收。");
+            line.Append((char)c);
+        }
+    }
+
     internal string Exchange(string request)
     {
-        const string error = "与曲线窗口的连接中断或超时，请关闭后重开。";
+        const string error = "与调速程序的连接中断或超时。";
         if (broken) throw new IOException(error);
         // Bound both directions. A late reply must never be used for a later tick.
         broken = true;
         var read = Task.Run(delegate
         {
             if (request != null) output.WriteLine(request);
-            return input.ReadLine();
+            return ReadReply(input,maxReply);
         });
         try
         {
-            if (read.Wait(1500) && read.Result != null && read.Result.Length <= maxReply)
+            if (read.Wait(1500))
             {
                 broken = false;
                 return read.Result;

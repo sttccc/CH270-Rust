@@ -107,20 +107,6 @@ impl Canvas {
             SOFT,
             DT_LEFT,
         );
-        self.text(
-            (500, 648, 408, 19),
-            if a.preview || !a.admin {
-                "模拟手动或曲线调速。实机入口需管理员权限。"
-            } else if a.curve.draft != a.settings.curves {
-                "草稿尚未保存。请先返回保存或撤销草稿。"
-            } else {
-                "风扇接管可选手动或已保存曲线，需在独立窗口确认。"
-            },
-            13,
-            false,
-            SOFT,
-            DT_LEFT,
-        );
     }
 
     fn temperature_history(&self, history: &ch270::curves::History) {

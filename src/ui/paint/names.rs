@@ -118,16 +118,6 @@ impl Canvas {
             "点选一行改名，留空并保存可恢复默认名称。"
         };
         self.text((500, 627, 408, 32), hint, 13, false, SOFT, DT_LEFT);
-        if a.preview {
-            self.text(
-                (638, 683, 186, 38),
-                "只读预览，退出后不保存",
-                13,
-                false,
-                SOFT,
-                DT_CENTER,
-            );
-        }
     }
 
     pub(super) fn name_button(&self, b: Button, a: &App, pressed: bool) {

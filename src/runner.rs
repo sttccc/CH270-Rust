@@ -270,6 +270,20 @@ pub struct Worker {
 }
 
 impl Worker {
+    pub fn for_app(settings: Settings, sandbox: bool) -> Self {
+        if !sandbox {
+            return Self::start(settings, false);
+        }
+        // An isolated developer harness must never open a board or USB handle.
+        Self {
+            changes: mpsc::channel().0,
+            status: Arc::new(Mutex::new(Published::default())),
+            storage: Arc::new(AtomicBool::new(false)),
+            preview_stop: None,
+            handle: None,
+        }
+    }
+
     pub fn start(mut settings: Settings, preview: bool) -> Self {
         let (changes, commands) = mpsc::channel();
         let status = Arc::new(Mutex::new(Published {

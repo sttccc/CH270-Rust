@@ -1,12 +1,7 @@
-//! One immutable curve and a session-only manual target per attended window.
-//! Only the helper can own a fan. No request carries a device or channel ID.
-//! The helper requests a fresh estimate and releases on EOF or a missed deadline.
-use super::nvml::Nvml;
+//! Offline regression tests for the original single-channel curve algorithm.
+//! The four-channel controller is the only production transport.
 use crate::curves::{Curves, Mode};
-use std::{
-    io::{self, BufRead, BufReader, Write},
-    process::Command,
-};
+use std::io;
 
 fn profile(curves: &Curves, demo: bool, builtin: bool) -> io::Result<String> {
     let rising =
@@ -146,43 +141,6 @@ impl Regulator {
         let gpu10 = gpu.map_or(-1, |v| (v * 10.).round() as i32);
         Ok(format!("target {applied} {demand} {gpu10}"))
     }
-}
-
-pub(super) fn run(
-    mut cmd: Command,
-    demo: bool,
-    curves: &Curves,
-    builtin: bool,
-    monitor: &super::FanMonitor,
-) -> io::Result<()> {
-    let header = profile(curves, demo, builtin)?;
-    let mut child = cmd.spawn()?;
-    let _attached = monitor.attach(child.id());
-    let mut nvml = Nvml::default();
-    let mut regulator = Regulator::default();
-    let result = (|| -> io::Result<()> {
-        let mut send = child.stdin.take().expect("piped session input");
-        let receive = BufReader::new(child.stdout.take().expect("piped session output"));
-        writeln!(send, "{header}")?;
-        for request in receive.lines() {
-            let reply = regulator.reply(&request?, demo, curves, || {
-                Some(nvml.read().ok()?.gpu?.temp_c)
-            });
-            writeln!(send, "{}", reply.unwrap_or_else(|e| format!("error {e}")))?;
-        }
-        Ok(())
-    })();
-    // Drop the pipe before waiting. A broken session must never kill its owner
-    // while it is still releasing and verifying the original board state.
-    let status = child.wait()?;
-    if !status.success() || result.is_err() {
-        return Err(io::Error::other(if demo {
-            "离线曲线窗口异常退出。"
-        } else {
-            "曲线会话异常结束，请立即检查 SYS_FAN1 的转速和原模式。"
-        }));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

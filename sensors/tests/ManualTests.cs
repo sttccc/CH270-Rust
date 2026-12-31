@@ -82,7 +82,7 @@ internal static partial class ProbeTests
 
         internal long Time;
         internal string Fault="";
-        internal int Cpu=49, SystemTemp=41, Applies, Ends, Disposes, Directs, Prepared, ModePolls, Samples;
+        internal int Cpu=49, SystemTemp=41, Applies, Ends, Disposes, Directs, Commits, Prepared, ModePolls, Samples;
         internal int[] Seed;
         internal readonly List<int> Released=new List<int>();
         private readonly int[] previous=new int[4], down=new int[4];
@@ -124,6 +124,16 @@ internal static partial class ProbeTests
         }
         internal string Reply(string request)
         {
+            if(request=="commit")
+            {
+                Commits++;
+                if(Prepared!=1 || Slots.Any(i=>At(i).DirectStarts!=0)) throw new Exception("misplaced commit");
+                if(Fault=="stop commit") return "stop";
+                if(Fault=="invalid commit") return "go ";
+                if(Fault=="broken commit") throw new System.IO.IOException("pipe interrupted");
+                if(Fault=="late commit") Time+=1500;
+                return "go";
+            }
             if(request=="end")
             {
                 Ends++;
@@ -493,12 +503,135 @@ internal static partial class ProbeTests
                 Assert(r.Slots.All(i=>r.At(i).Starts==0 && r.At(i).DirectStarts==(i<touched?1:0)
                     && !r.At(i).Active) && r.Released.SequenceEqual(Enumerable.Range(0,touched).Reverse()),
                     "no pulse, no retry, restore touched outputs "+fault);
-                Assert(r.Prepared<=1 && r.Directs<=1 && r.Directs==r.Ends && engine.NextSlot<0,
+                Assert(r.Prepared<=1 && r.Directs<=1 && r.Directs==r.Ends && r.Commits==0 && engine.NextSlot<0,
                     "direct link ends without arming any trial "+fault);
                 if(fault=="release" || fault=="wrong recovery")
                     Assert(result.Summary.Contains("未能核实恢复"),"login restoration failure reported "+fault);
             }
         }
+    }
+
+    private static void IntegratedTests()
+    {
+        const string first="cpu@20/20:20,100:100";
+        string initial=String.Join(" ",Enumerable.Repeat(first,4));
+        const string mixed="20:40 21:61 max@22/20:20,100:100 gpu@23/20:20,100:100";
+        const string fixedAll="20:65 21:65 22:65 23:65";
+        const string header="manual2 real login ";
+        var plans=new ManualProfiles(false,header+initial,true).Lines.Select(line=>line.Target).ToArray();
+        var rig=new ManualRig(15);
+        var trace=new List<string>();
+        var frames=new List<ManualFrame>();
+        string result=null;
+        Func<string,string> reply=request=>{
+            if(request==null) return header+initial;
+            if(request.StartsWith("result ")) { result=request; return "bye"; }
+            var fields=request.Split(' ');
+            trace.Add(fields[0]+" "+String.Join(" ",fields.Skip(4)));
+            if(request=="end" || request=="commit") return rig.Reply(request);
+            if(trace.Count>=6) return "stop";
+            var answer=rig.Reply(request);
+            if(trace.Count==3) return answer+"|set "+mixed;
+            if(trace.Count==4 || trace.Count==5) return answer+"|set "+fixedAll;
+            return answer;
+        };
+        int code=IntegratedFan.Serve(false,reply,selected=>{
+            using(var engine=new ManualEngine((mask,package)=>rig,reply,false,true))
+            {
+                engine.Reading=f=>{
+                    frames.Add(f);
+                    rig.Cpu=frames.Count==2 ? 78 : 49;
+                };
+                return engine.RunDirect(selected,()=>rig.Time>60000,delegate{});
+            }
+        });
+        Assert(trace.SequenceEqual(new[]{"direct "+initial,"commit ","next "+initial,"apply "+mixed,
+            "apply "+fixedAll,"next "+fixedAll,"end "}),"integrated atomic changes and same-value next");
+        Assert(frames.Count==4 && frames[1].Commands.SequenceEqual(new[]{49,49,49,49}) &&
+            frames[2].Commands.SequenceEqual(new[]{100,61,78,56}) && frames[2].Protecting &&
+            frames[3].Commands.SequenceEqual(new[]{95,65,73,65}) && !frames[3].Protecting,
+            "integrated changes use fresh inputs, retain CPU protection and falling limits");
+        Assert(rig.Released.SequenceEqual(new[]{3,2,1,0}) && rig.Ends==1 && code==0 &&
+            result.StartsWith("result ok ") &&
+            System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(result.Split(' ')[2])).Contains("已恢复"),
+            "integrated final response after stop and release");
+
+        foreach(string fault in new[]{"stop commit","invalid commit","broken commit","late commit","lock during commit"})
+        {
+            var r=new ManualRig(15){Fault=fault};
+            using(var engine=new ManualEngine((m,p)=>r,r.Reply,false,true))
+            {
+                var outcome=engine.RunDirect(plans,()=>r.Time>10000 || fault=="lock during commit" && r.Commits>0,delegate{});
+                Assert(outcome.Ok==(fault=="stop commit" || fault=="lock during commit") &&
+                    r.Commits==1 && r.Ends==1 && r.Prepared==1 && r.Released.Count==0 &&
+                    r.Slots.All(i=>r.At(i).DirectStarts==0 && r.At(i).Starts==0),
+                    "commit cancellation or failure before any write "+fault+" "+outcome.Summary);
+            }
+        }
+
+        foreach(string bad in new[]{"","- 20:40 20:40 20:40",mixed+" 20:40",mixed+"|set "+mixed,
+            "20:40 20:40 20:40","20:40 20:40 20:40 30:29","20:40 20:40 20:40 20:101",
+            "20:40 20:40 20:40 20:050","20:40 20:40 20:40 gpu@30/20:40,70:39"})
+        {
+            var r=new ManualRig(15);
+            using(var engine=new ManualEngine((m,p)=>r,request=>r.Reply(request)+
+                (request.StartsWith("next ")?"|set "+bad:""),false,true))
+            {
+                var outcome=engine.RunDirect(plans,()=>r.Time>10000,delegate{});
+                Assert(!outcome.Ok && r.Applies==0 && r.Released.Count==4 && r.Ends==1,
+                    "bad update rejected without partial application "+bad);
+            }
+        }
+
+        foreach(string fault in new[]{"stop direct","stop apply","legacy stop","legacy set","set direct",
+            "end","release","pipe","busy startup","interrupted","gpu missing","bad command"})
+        {
+            var r=new ManualRig(15){Fault=fault};
+            bool integrated=!fault.StartsWith("legacy");
+            Func<string,string> respond=request=>{
+                if(request=="end" && fault=="end") return "bad";
+                if(request.StartsWith("direct "))
+                {
+                    if(fault=="stop direct" || fault=="legacy stop") return "stop";
+                    if(fault=="set direct") return r.Reply(request)+"|set "+mixed;
+                }
+                if(request.StartsWith("next "))
+                {
+                    if(new[]{"stop apply","legacy set","gpu missing"}.Contains(fault))
+                        return r.Reply(request)+"|set "+mixed;
+                    if(fault!="pipe") return "stop";
+                }
+                if(request.StartsWith("apply ") && fault=="stop apply") return "stop";
+                return r.Reply(request);
+            };
+            using(var engine=new ManualEngine((m,p)=>r,respond,false,integrated))
+            {
+                var outcome=engine.RunDirect(plans,()=>r.Time>10000 || fault=="interrupted" && r.At(3).Active,delegate{});
+                bool early=new[]{"stop direct","legacy stop","set direct","busy startup","bad command"}.Contains(fault);
+                Assert(outcome.Ok==new[]{"stop direct","stop apply","interrupted"}.Contains(fault) &&
+                    r.Released.Count==(early?0:4) && r.Slots.All(i=>!r.At(i).Active && r.At(i).Starts==0),
+                    "integrated stop and recovery "+fault+" "+outcome.Summary);
+            }
+        }
+        foreach(string bad in new[]{"manual2 demo login "+initial,"manual2 real ok "+initial,header+mixed,
+            "manual2 real invalid "+initial,"manual2 real login - - - -"})
+        {
+            bool run=false;
+            result=null;
+            code=IntegratedFan.Serve(false,request=>{
+                if(request==null) return bad;
+                result=request;
+                return "bye";
+            },selected=>{run=true;return new ProbeResult(true,"unexpected");});
+            Assert(!run && code!=0 && result.StartsWith("result error ") &&
+                Convert.FromBase64String(result.Split(' ')[2]).Length>0,"integrated invalid header sends final result");
+        }
+        code=IntegratedFan.Serve(true,request=>request==null?"manual2 demo login "+initial:"idle",
+            selected=>new ProbeResult(true,"ok"));
+        Assert(code!=0,"integrated final acknowledgement required");
+        Assert(CurvePipe.ReadReply(new System.IO.StringReader("stop\r\n"),4)=="stop","bounded CRLF pipe input");
+        foreach(string bad in new[]{"stop","stop\r","stop!\n","st\0p\n","a\rb\n"})
+            Reject(()=>CurvePipe.ReadReply(new System.IO.StringReader(bad),4),"discard broken pipe frame");
     }
 
     private static void ManualTests()
@@ -507,6 +640,7 @@ internal static partial class ProbeTests
         ManualMappingAndEditor();
         AutoTests();
         DirectTests();
+        IntegratedTests();
         var monitor=new ManualRig(0);
         using(var e=new ManualEngine(m=>monitor,monitor.Reply))
         {

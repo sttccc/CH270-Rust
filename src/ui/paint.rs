@@ -286,7 +286,7 @@ impl Canvas {
     }
 
     fn window(&self, a: &App) {
-        if a.panel != Panel::Curves {
+        if a.panel != Panel::FanControl {
             self.plot.borrow_mut().take();
         }
         // The model fills the entire centre of the client area.
@@ -357,9 +357,8 @@ impl Canvas {
                 Panel::Fans => self.fan_layout(a),
                 Panel::Dynamics => self.dynamics(a),
                 Panel::FanControl => self.fan_control(a),
-                Panel::Curves => self.curve_plot(a),
                 Panel::History => {
-                    self.chassis_tabs("只读监测");
+                    self.chassis_tabs("趋势");
                     self.curve_monitor(a);
                     self.block(500, 671, 408, 1, 0, RULE);
                 }
@@ -1003,14 +1002,13 @@ impl Canvas {
             .label();
         let warning = a.display_hint().0 == "warn";
         let output = match &a.status.output {
-            _ if a.preview => "只读预览",
             Output::Active if warning => "请检查读数",
             Output::Active if a.settings.enabled => "底座已连接",
             Output::Active => "底座已熄屏",
             Output::Starting => "正在连接",
             Output::Unavailable(_) => "底座未连接",
             Output::Vendor => "原厂运行中",
-            Output::Preview => "只读预览",
+            Output::Preview => "底座未启用",
         };
         (
             format!("{source}   ·   {output}"),
@@ -1383,8 +1381,7 @@ impl Canvas {
                 );
             }
             LAYOUT_HEADER => self.layout_header(b, app, pressed, dim),
-            CURVE_RPM => self.curve_rpm(app, pressed),
-            CURVE_LINE_CPU | CURVE_LINE_GPU => self.curve_line_button(b, selected, dim, pressed),
+            FAN_FIRST..=FAN_LAST => self.control_card(b, app, selected, pressed),
             OPEN_BASE | OPEN_DETAIL => {
                 let (label, key) = match b.id {
                     OPEN_BASE => (b.text, "F2"),
@@ -1573,7 +1570,7 @@ impl Canvas {
                     if app.admin {
                         "已使用管理员权限"
                     } else {
-                        "预览模式"
+                        "不可用"
                     },
                     13,
                     false,
@@ -1582,12 +1579,7 @@ impl Canvas {
                 );
             }
             _ => {
-                let label = if b.id == CURVE_SAVE && app.preview {
-                    "暂存曲线"
-                } else if matches!(
-                    b.id,
-                    MANUAL_CONTROL | CURVE_SESSION | CURVE_CONTROL | FAN_LOGIN | FAN_DIRECT
-                ) {
+                let label = if matches!(b.id, CURVE_SAVE | FAN_LOGIN | FAN_DIRECT) {
                     app.fan_session_label(b.id)
                 } else if b.id == CLOCK_OR_POWER && app.settings.mode == Mode::Psu {
                     "功率  W"

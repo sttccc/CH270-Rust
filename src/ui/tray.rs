@@ -18,23 +18,22 @@ fn icon(hwnd: HWND) -> NOTIFYICONDATAW {
 pub(super) fn update(hwnd: HWND, create: bool) {
     let (tip, add, changed) = with_app(|a| {
         let mode = a.settings.mode.label();
-        let badge = if a.preview { " · 只读预览" } else { "" };
         let fan = if a.curve.pending.is_some() {
             " · 正在准备调速"
         } else if !a.curve.open() && a.curve.login == FanLogin::Changed {
             " · 登录曲线需确认"
         } else if !a.curve.open() {
             ""
-        } else if a.preview || !a.admin {
-            " · 调速模拟"
+        } else if a.curve.stopping() {
+            " · 正在恢复"
         } else if a.curve.all_active() {
             " · 4 路调速中"
         } else if a.curve.live.is_some() {
             " · 风扇调速中"
         } else {
-            " · 调速窗口已打开"
+            " · 正在连接风扇"
         };
-        let text = format!("CH270 DIGITAL{badge} · {mode}{fan}\n{}", a.hint().1);
+        let text = format!("CH270 DIGITAL · {mode}{fan}\n{}", a.hint().1);
         let changed = text != a.last_tip;
         (text, create || !a.tray_ok, changed)
     });
@@ -171,15 +170,12 @@ pub(super) fn context(hwnd: HWND) -> Option<usize> {
     let control_state = |a: &App| {
         (
             a.curve.pending.is_some(),
-            a.curve.background(),
+            a.curve.stopping(),
             a.curve.open(),
         )
     };
     let before = with_app(|a| {
-        if a.enabled(MANUAL_CONTROL) {
-            menu.add(MANUAL_CONTROL, a.fan_session_label(MANUAL_CONTROL), false);
-        }
-        if a.enabled(FAN_DIRECT) {
+        if (a.curve.open() || a.curve.pending.is_some()) && a.enabled(FAN_DIRECT) {
             menu.add(FAN_DIRECT, a.fan_session_label(FAN_DIRECT), false);
         }
         control_state(a)
@@ -219,20 +215,22 @@ pub(super) fn context(hwnd: HWND) -> Option<usize> {
         }
     });
     menu.separate();
-    if with_app(|a| a.curve.open()) {
-        menu.add(0, "退出前请先关闭调速窗口", false);
-    } else {
-        menu.add(QUIT, "退出程序", false);
-    }
+    menu.add(
+        QUIT,
+        if with_app(|a| a.curve.open()) {
+            "恢复并退出"
+        } else {
+            "退出程序"
+        },
+        false,
+    );
     let mut pos = POINT::default();
     unsafe {
         GetCursorPos(&mut pos);
     }
     let id = menu.pick(hwnd, pos.x, pos.y)?;
     // Timer messages run inside TrackPopupMenu. A stale Stop must never start a session.
-    if matches!(id, FAN_DIRECT | MANUAL_CONTROL)
-        && with_app(|a| control_state(a) != before || !a.enabled(id))
-    {
+    if id == FAN_DIRECT && with_app(|a| control_state(a) != before || !a.enabled(id)) {
         return None;
     }
     Some(id)
