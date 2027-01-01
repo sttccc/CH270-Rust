@@ -10,6 +10,7 @@ using Microsoft.Win32;
 
 internal sealed class IntegratedFan
 {
+    private readonly object wake = new object();
     private volatile bool interrupted;
 
     internal static int Open(bool demo)
@@ -67,11 +68,30 @@ internal sealed class IntegratedFan
             GetUserObjectInformationW(desktop,UOI_IO,out input,sizeof(int),out needed) && input!=0;
     }
 
-    private void SessionChanged(object sender,SessionSwitchEventArgs e) { interrupted=true; }
-    private void SessionEnding(object sender,SessionEndingEventArgs e) { interrupted=true; }
+    // One-shot session. The same lock guards the signal and the transition
+    // to waiting, so even a lock/suspend immediately before Wait is observed.
+    internal void Interrupt()
+    {
+        lock (wake)
+        {
+            interrupted=true;
+            Monitor.PulseAll(wake);
+        }
+    }
+
+    internal void WaitForInterrupt(int milliseconds)
+    {
+        lock (wake)
+        {
+            if (!interrupted) Monitor.Wait(wake,milliseconds);
+        }
+    }
+
+    private void SessionChanged(object sender,SessionSwitchEventArgs e) { Interrupt(); }
+    private void SessionEnding(object sender,SessionEndingEventArgs e) { Interrupt(); }
     private void PowerChanged(object sender,PowerModeChangedEventArgs e)
     {
-        if(e.Mode!=PowerModes.StatusChange) interrupted=true;
+        if(e.Mode!=PowerModes.StatusChange) Interrupt();
     }
 
     private ProbeResult Run(bool demo,ManualTarget[] initial,Func<string,string> exchange)
@@ -98,9 +118,9 @@ internal sealed class IntegratedFan
                     if(!OnInputDesktop() || interrupted)
                         throw new InvalidOperationException("桌面已锁定或会话中断，未接管风扇。");
                     return new ProbeBoard.ManualHardware(mask,package,msi);
-                },exchange,demo,true))
+                },exchange,demo,true,WaitForInterrupt))
                 {
-                    var result=engine.RunDirect(initial,()=>interrupted,delegate{});
+                    var result=engine.RunDirect(initial,()=>interrupted,delegate{},WaitForInterrupt);
                     if(interrupted && result.Ok)
                         return new ProbeResult(true,"会话或电源状态改变，已停止调速。\r\n"+result.Summary,result.Recovery);
                     return result;

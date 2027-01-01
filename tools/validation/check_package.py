@@ -37,7 +37,8 @@ def manifest(preview: Path) -> dict[str, Path]:
         if path.suffix in {".txt", ".zip"}:
             files[f"licenses/{path.name}"] = path
     for required in (
-        "docs/images/CH270.png", "docs/images/CH270-studio.png", "docs/images/CH270-names.png",
+        "docs/images/CH270.png", "docs/images/CH270-studio.png", "docs/images/CH270-mach120.png",
+        "docs/images/CH270-case-067.png", "docs/images/CH270-names.png",
         "docs/images/CH270-control.png", "docs/images/CH270-home-airflow.png",
         "docs/images/CH270-card.png", "docs/images/CH270-fan-detail.png",
         "docs/images/CH270-closeup.png", "docs/images/CH270-tour.webp", "licenses/Sources.txt",

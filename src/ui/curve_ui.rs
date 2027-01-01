@@ -87,6 +87,8 @@ pub(super) struct Editor {
     automatic: recovery::AutoStart,
     sandbox: bool,
     applying: bool,
+    pub(super) handoff: upgrade::Handoff,
+    release_error: bool,
 }
 
 pub(super) fn position(p: Node) -> (i32, i32) {
@@ -140,7 +142,30 @@ impl Editor {
             automatic: recovery::AutoStart::default(),
             sandbox,
             applying: false,
+            handoff: Default::default(),
+            release_error: false,
         }
+    }
+    pub(super) fn available_for_upgrade(&self) -> bool {
+        !self.invalid
+            && !self.release_error
+            && !self.applying
+            && !self.dirty()
+            && !self.pending()
+            && !self.stopping()
+            && self.saved.fixed == [None; 4]
+            && match self.login {
+                FanLogin::On => self.session.as_ref().is_some_and(|s| {
+                    !s.exit
+                        && !s.handle.is_finished()
+                        && !s.monitor.applying()
+                        && s.monitor
+                            .frame()
+                            .is_some_and(|frame| frame.lanes.iter().all(Option::is_some))
+                }),
+                FanLogin::Off => !self.open(),
+                _ => false,
+            }
     }
     pub fn pending(&self) -> bool {
         self.automatic.pending()

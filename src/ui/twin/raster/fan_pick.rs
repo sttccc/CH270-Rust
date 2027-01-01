@@ -50,10 +50,10 @@ impl Ray {
 
     // The frame is selectable from its edge as well as from either face.
     // Adjacent fans can overlap in projection. Prefer the frontmost frame.
-    fn depth(&self, center: V, axis: V, radius: f32) -> Option<f32> {
+    fn depth(&self, center: V, axis: V, radius: f32, half_depth: f32) -> Option<f32> {
         let mut back = f32::NEG_INFINITY;
         let mut front = f32::INFINITY;
-        for (basis, half) in [(axis, 12.5), (Z, radius), (axis.cross(Z), radius)] {
+        for (basis, half) in [(axis, half_depth), (Z, radius), (axis.cross(Z), radius)] {
             let delta = (center - self.plane).dot(basis);
             let slope = self.toward_eye.dot(basis);
             if slope.abs() < 1e-6 {
@@ -84,7 +84,12 @@ impl Ray {
             .filter(|&s| layout.installed(s))
             .filter_map(|slot| {
                 let center = fan_center(layout, slot) + shift;
-                let depth = self.depth(center, axis, layout.diameter(slot) as f32 * 0.5)?;
+                let depth = self.depth(
+                    center,
+                    axis,
+                    f32::from(layout.diameter(slot)) * 0.5,
+                    f32::from(layout.thickness(slot)) * 0.5,
+                )?;
                 Some((depth, Drive::Header(slot as usize)))
             })
             .max_by(|a, b| a.0.total_cmp(&b.0))
@@ -114,7 +119,9 @@ impl Rim {
                     FanSlot::Bottom => (Part::Bottom, Y),
                     _ => (Part::Side, X),
                 };
-                (part, fan_center(layout, slot), axis, 11.9)
+                // The lip sits 0.6 mm below the outer mounting pads.
+                let lip = f32::from(layout.thickness(slot)) * 0.5 - 0.6;
+                (part, fan_center(layout, slot), axis, lip)
             }
         };
         let center = center + p.offset(part);
@@ -564,6 +571,37 @@ mod tests {
         frame.highlight_fan(&mut pixels, slot, 1.);
         assert!(pixels.iter().all(|&p| p == 0));
         assert_eq!(v.editor_flow_at(x, y, true), None);
+    }
+
+    #[test]
+    fn edge_picks_and_highlights_follow_the_installed_depth() {
+        let p = Projection::new(Camera::default(), WIDTH as usize, HEIGHT as usize);
+        for (size, slot, part, axis, half) in [
+            (SideSize::Mm120, FanSlot::SideUpper, Part::Side, X, 15.),
+            (SideSize::Mm140, FanSlot::SideUpper, Part::Side, X, 12.5),
+            (SideSize::Mm140, FanSlot::TopLeft, Part::Top, Y, 15.),
+            (SideSize::Mm120, FanSlot::Bottom, Part::Bottom, Y, 15.),
+        ] {
+            let layout = FanLayout {
+                side: size,
+                ..Default::default()
+            };
+            let center = fan_center(layout, slot);
+            let drive = Drive::Header(slot as usize);
+            let rim = Rim::new(layout, &p, drive).unwrap();
+            assert!(((rim.center - center).dot(axis).abs() - (half - 0.6)).abs() < 1e-4);
+            for sign in [-1., 1.] {
+                let hit = |offset| {
+                    Ray {
+                        plane: center + axis * (sign * offset),
+                        toward_eye: Z,
+                    }
+                    .row(layout, &p, part)
+                };
+                assert_eq!(hit(half - 0.1), Some(drive));
+                assert_eq!(hit(half + 0.1), None);
+            }
+        }
     }
 
     #[test]

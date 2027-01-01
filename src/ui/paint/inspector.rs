@@ -103,10 +103,7 @@ fn hit_at(part: Part, disks: usize, x: i32, y: i32) -> Option<Action> {
     {
         let index = ((x - X) / TAB) as usize;
         Action::Assign((index < 4).then_some(index))
-    } else if matches!(part, Part::Board | Part::Storage)
-        && (773..RIGHT).contains(&x)
-        && (627..665).contains(&y)
-    {
+    } else if twin::is_board_view(part) && (773..RIGHT).contains(&x) && (627..665).contains(&y) {
         Action::FlipBoard
     } else if part == Part::Storage
         && disks > 1
@@ -141,13 +138,13 @@ pub(in crate::ui) fn hit(a: &App, x: i32, y: i32) -> Option<Action> {
     {
         return Some(Action::Body);
     }
-    if part == Part::Board
+    if matches!(part, Part::Board | Part::Memory)
         && !a.view.animating()
         && let Some(target) = a.view.board_target(x, y)
     {
         return Some(Action::Tab(target));
     }
-    if matches!(part, Part::Board | Part::Storage)
+    if twin::is_board_view(part)
         && !a.view.animating()
         && let Some(slot) = a.view.slot_at(x, y)
         && let Some(key) = &a.settings.dynamics.slots[slot]
@@ -423,7 +420,7 @@ impl Canvas {
             self.text((773, 627, 142, 38), next, 14, true, BACK, DT_CENTER);
             return;
         }
-        if matches!(p, Part::Board | Part::Storage) {
+        if twin::is_board_view(p) {
             let (side, button) = if a.view.board_rear() {
                 ("背面  ·  M2_4", "查看正面  M2_1–3")
             } else {
@@ -773,7 +770,11 @@ impl Canvas {
                 DT_RIGHT,
             );
         }
-        "总量由系统已用和剩余物理内存相加得出。模型上的两条内存不代表实际插槽数量。"
+        if a.view.board_rear() {
+            "翻回正面查看内存"
+        } else {
+            "右侧为内存插槽"
+        }
     }
 
     fn disk_detail(&self, a: &App, snap: &Snapshot) -> &'static str {
@@ -900,7 +901,7 @@ mod tests {
         }
         assert_eq!(hit_at(Part::Storage, 3, 894, 206), Some(Action::Disk(1)));
         assert_eq!(hit_at(Part::Storage, 1, 894, 206), Some(Action::Body));
-        for p in [Part::Board, Part::Storage] {
+        for p in [Part::Board, Part::Memory, Part::Storage] {
             assert_eq!(hit_at(p, 0, 842, 645), Some(Action::FlipBoard));
         }
         for x in [654, 760, 866] {

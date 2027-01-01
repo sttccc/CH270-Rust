@@ -4,7 +4,7 @@ struct Spin {
     float4 axisDelta;
 };
 cbuffer Camera : register(b0) {
-    float4 horizontal, vertical, eye; // eye.w = PCB inspection light
+    float4 horizontal, vertical, eye; // horizontal.w = solo fan, eye.w = PCB inspection light
     float4 projection; // centre in pixels, scale, eye distance
     float4 canvas;     // raster size, samples per axis, selected part
     float4 mode;       // perspective, part separation, ground opacity, quality (eco=0, high=2)
@@ -28,6 +28,8 @@ struct Fragment {
     noperspective float4 color : COLOR;
     nointerpolation uint wire : TEXCOORD1;
     nointerpolation float gloss : TEXCOORD2;
+    nointerpolation float exterior : TEXCOORD3;
+    float3 normal : TEXCOORD4;
 };
 
 float3 rotateBlade(float3 v, Spin s) {
@@ -92,14 +94,21 @@ Fragment geometry(Vertex v) {
     uint a = v.color >> 24;
     float3 rgb = float3(v.color >> 16 & 255, v.color >> 8 & 255, v.color & 255);
     f.gloss = a ? 0 : metal * (1 - layer * 0.16);
+    // Part::Case and Part::Display receive more fill outside the enclosure.
+    f.exterior = (part == 1 || part == 11) ? 0.55 : 0;
+    f.normal = 0;
     if (a == 0) {
         float3 view = normalize(eye.xyz * projection.w - p * mode.x);
         float3 n = dot(v.normal, view) < 0 ? -v.normal : v.normal;
+        f.normal = n;
         rgb = illuminate(rgb, n, view, metal, layer);
     }
-    if (v.color == 0x0bb7d8deu) {
+    if (a && a < 255 && layer == 0) {
         // Front glass alone. Wire mesh remains a separate coverage integral.
         f.gloss = -1;
+    } else if (a && a < 255 && layer == 1) {
+        f.gloss = -2;
+        f.normal = v.normal;
     }
     f.wire = v.zoneOrWire > 255u ? v.zoneOrWire : 0;
     uint zone = f.wire ? 0 : v.zoneOrWire;
@@ -109,7 +118,10 @@ Fragment geometry(Vertex v) {
     }
     else if (part == (uint)canvas.w) rgb = lerp(rgb, float3(0, 212, 180), viewport.w * 100.0 / 256);
     else if (canvas.w && !a) rgb = lerp(rgb, float3(193, 207, 214), viewport.w * 67.0 / 256);
-    // Opaque pixels store a part ID in alpha. Glass only writes RGB.
+    // Low nibble = picking ID, high bit = light source. Only mark the
+    // luminous strips, never the trim, sensors or the dynamic LED digits.
+    if (a == 255 && (part == 3 || v.color == 0xff36ffddu || v.color == 0xfff6fcffu)) part |= 128;
+    // Glass only writes RGB.
     f.color = float4(rgb, (a == 0 || a == 255) ? part : a) / 255;
     return f;
 }
@@ -120,8 +132,64 @@ float2 wireIntegral(float2 t, float duty) {
     return floor(t) * duty + min(frac(t), duty);
 }
 
+// Four filtered volumes (4, 8, 16 and 32 mm). Trace outward from the surface
+// so a solid does not shadow itself. Short rays follow the normal, longer
+// rays lean toward the studio key. Interpolate across the physical chassis,
+// never across screen pixels or the previous frame.
+Texture3D<float> density : register(t3);
+float occupancy(float3 p, float layer) {
+    return density.SampleLevel(linearClamp, p / float3(320,512,256) + 0.5, layer);
+}
+float3 enclosureLight(float3 c, float3 p, float3 n, float paint) {
+    float3 key = float3(-0.40,0.75,0.52);
+    float3 ray = n + key * 0.72;
+    float near = occupancy(p + 11*n, 1);
+    float mid = occupancy(p + 20*n + 4*key, 2);
+    float wide = occupancy(p + 35*ray, 3);
+    // Wider rays pick up adjacent faces at right angles, e.g. the fan
+    // mount against the frame, even when the key is behind the viewer.
+    float3 d = n*14;
+    float side = occupancy(p + d + float3(18,7,0),2)
+               + occupancy(p + d - float3(18,7,0),2)
+               + occupancy(p + d + float3(-7,18,0),2)
+               + occupancy(p + d - float3(-7,18,0),2);
+    float shadow = 0.18*near + 0.27*mid + 0.34*wide + 0.10*side;
+    [branch] if (mode.w > 1) {
+        // Broaden the key for the high-quality preset.
+        float3 across = float3(0.79,0.56,-0.2);
+        float extra = occupancy(p + 36*ray + 18*across, 3)
+                    + occupancy(p + 36*ray - 18*across, 3);
+        shadow += 0.06*occupancy(p + 5.7*n,0) + 0.08*(extra-2*wide);
+    }
+    float inside = saturate((105 - p.z) / 87) * saturate((146 - abs(p.x)) / 22)
+                 * saturate((235 - abs(p.y-30)) / 49);
+    shadow += inside * 0.18 * (1 - horizontal.w);
+    float3 lit = c * (1 - min(shadow,0.58) * float3(1.0,0.94,0.82));
+    // Diffuse spill from the two memory light bars. Distance to the bar
+    // segment, in millimetres. No glow painted through panels or the PCB.
+    if (horizontal.w > 0) {
+        // A fan examined on its own has no nearby chassis or DIMM lights.
+        float studio = saturate(0.6 + dot(n,eye.xyz)*0.4);
+        return lit + (1 - lit) * (paint * 0.36 * studio);
+    }
+    float3 offset = float3(clamp(p.x,-90,34),23,-39) - p;
+    float spill = saturate(1 - dot(offset,offset) / (103*103));
+    float facing = saturate(0.28 + dot(n, offset) / 40);
+    float3 hue = lerp(float3(0.65,0.33,1),float3(0.16,0.77,1),saturate((p.x+68)/103));
+    lit += hue * spill * spill * facing * (0.11 + paint * 0.26) * smoothstep(-88,-71,p.z);
+    return lit;
+}
+
 float4 surface(Fragment f) : SV_Target {
     float3 c = f.color.rgb;
+    if (f.gloss < -1) {
+        float3 v = normalize(eye.xyz * projection.w - f.local * mode.x);
+        float3 n = normalize(f.normal);
+        float3 reflection = reflect(-v,n);
+        float stripe = 1 - smoothstep(0.02,0.23,abs(dot(reflection,float3(0.48,0.84,0.25))-0.26));
+        float rim = 1 - abs(dot(v,n));
+        return float4(lerp(c,1,stripe),0.055 + 0.24*stripe + 0.41*rim*rim);
+    }
     if (f.gloss < 0) {
         // A continuous reflection across both triangles of the pane.
         // A straight-on look through the window stays almost clear, while
@@ -135,9 +203,13 @@ float4 surface(Fragment f) : SV_Target {
         beam += 0.42*(1 - smoothstep(0, 10, abs(slant+69)));
         float2 border = float2(118,206) - abs(f.local.xy - float2(-22,29));
         float edge = 1 - smoothstep(0, 1.8, min(border.x,border.y));
-        float light = (0.032 + 0.075*q)*beam + 0.11*edge;
+        // Second softbox reflected in the other half of the room. A wide,
+        // low-contrast lobe keeps the hardware visible through the glass.
+        float far = 1 - smoothstep(6, 89, abs(slant-205));
+        float light = (0.10 + 0.12*q)*beam + 0.22*edge + 0.075*far;
+        c = lerp(c, float3(0.56,0.82,0.92), edge * 0.48);
         float alpha = f.color.a * 0.67 + 0.26*rim + light;
-        float3 glass = lerp(c, float3(0.94,0.99,1), saturate(beam + 0.7*edge + rim));
+        float3 glass = lerp(c, float3(0.94,0.99,1), saturate(beam + 0.2*edge + rim));
         return float4(glass, alpha);
     }
     if (f.gloss > 0) {
@@ -147,9 +219,36 @@ float4 surface(Fragment f) : SV_Target {
     }
     // Enamel picks up a softer gradient than the narrow highlights on metal.
     float broad = saturate(0.5 + (f.local.x * 0.75 - f.local.y * 0.45) / 370);
+    float paint = saturate((c.g - 0.52) * 2.5);
     float shade = clamp((110 - f.local.z) * 0.27 + (180 - f.local.y) * 0.032, 0, 60)
-                + 16 * broad * saturate((c.g - 0.52) * 2.5);
+                + 16 * broad * paint;
+    shade *= 1 - f.exterior * paint;
+    shade *= 1 - horizontal.w * 0.80;
     c = lerp(c, float3(0.05,0.08,0.115), shade / 256);
+    // Resolve studio strip reflections per pixel on curved blades and
+    // polished bevels. Keep the LED plane and clear panels separate.
+    uint tag = (uint)round(f.color.a * 255);
+    [branch] if (dot(f.normal,f.normal) > 0.01 && tag != 11) {
+        float3 normal = normalize(f.normal);
+        float3 p = f.local + delta[tag & 15].xyz;
+        float3 view = normalize(eye.xyz * projection.w - p * mode.x);
+        float3 reflected = reflect(-view, normal);
+        float3 ray = reflected + p / 750;
+        float2 diff = float2(dot(ray, float3(0.75,0.15,0.64)) - 0.56,
+                             dot(ray, float3(-0.27,0.92,0.28)) - 0.19);
+        float2 lights = 1 - smoothstep(float2(0.01,0.0),float2(0.17,0.09),abs(diff));
+        float rim = 1 - saturate(dot(normal,view));
+        float spec = (lights.x*0.18 + lights.y*0.13) * (0.40 + 0.60*paint + 0.9*f.gloss);
+        c += (float3(0.98,0.99,1) - c*0.80) * (spec + 0.25*rim*rim*rim);
+        // Fade out the assembled volume on approach to exploded or detail views.
+        float assembled = 1 - smoothstep(0,0.18,mode.y);
+        [branch] if (mode.w > 0 && assembled > 0)
+            c = lerp(c, enclosureLight(c, f.local, normal, paint), assembled);
+    }
+    if ((tag & 128) && !f.wire) {
+        // Emissive accents are independent of the depth of the chassis.
+        c = lerp(f.color.rgb, 1, (tag & 15) == 3 ? 0.28 : 0.05);
+    }
     [branch] if (f.wire != 0) {
         bool roof = abs(f.local.y - 240) < 1;
         float2 uv = roof ? f.local.xz : float2(f.local.z, f.local.y - 29);
@@ -191,7 +290,7 @@ float floorContact(float2 px) {
     float penumbra = saturate(1 - dot(b,b) / (118*118));
     float contact = saturate(1 - dot(foot,foot) / (16*16));
     float fade = mode.z * (1 - saturate(mode.y * 3)) * saturate(eye.y * 12);
-    return fade * (0.31 * penumbra * penumbra + 0.45 * contact * contact);
+    return fade * (0.38 * penumbra * penumbra + 0.50 * contact * contact);
 }
 
 float4 studio(float4 pos : SV_Position) : SV_Target {
@@ -254,9 +353,10 @@ float3 shaded(int2 p, int ss) {
             shade = near * 33;
         }
     }
-    if (round(c.a * 255) == canvas.w) {
+    if (((uint)round(c.a * 255) & 15) == (uint)canvas.w) {
         int2 x = int2(ss, 0), y = int2(0, ss);
-        if (any(float4(colors[p-x].a, colors[p+x].a, colors[p-y].a, colors[p+y].a) != c.a))
+        float4 ids = float4(colors[p-x].a, colors[p+x].a, colors[p-y].a, colors[p+y].a);
+        if (any(((uint4)round(ids * 255) & 15) != (uint)canvas.w))
             return lerp(c.rgb, float3(0, 167, 142) / 255, viewport.w);
     }
     return lerp(c.rgb, float3(15, 35, 49) / 255, min(shade / 256, 0.45));
@@ -294,13 +394,38 @@ float3 resolveColor(int2 p, int ss) {
     return c;
 }
 
+// Compact lens scatter around *visible* light bars. The light-source bit
+// shares the existing picking texture. No temporal history or extra passes.
+// Filtered alpha has up to 15/255 of ID in it, so reject that entire range.
+float3 glowTap(float2 uv) {
+    float4 t = colors.SampleLevel(linearClamp, uv, 0);
+    return saturate((t.a - 15.0/255) * 2.1) * t.rgb;
+}
+float3 glow(int2 p, int ss) {
+    float2 scale = 1 / canvas.xy;
+    float2 uv = (p + 0.5*ss) * scale;
+    float radius = max(2, floor(canvas.y / 200.0));
+    float3 sum = 0;
+    [unroll] for (int i = 0; i < 4; ++i) {
+        float2 dir = float2((i&1) ? 1 : -1,(i&2) ? 1 : -1);
+        float2 off = dir * radius * scale;
+        sum += 0.055*glowTap(uv + off*0.28);
+        sum += 0.036*glowTap(uv + off*float2(0.19,0.89));
+        sum += 0.036*glowTap(uv + off*float2(0.89,0.19));
+    }
+    return sum;
+}
+
 // Exactly one depth and ID sample feeds both LED projection and picking.
 // Averaging either value across silhouettes would invent hits.
 uint2 resolve(float4 pos : SV_Position) : SV_Target {
     int ss = (int)canvas.z;
     int2 p = int2(pos.xy) * ss;
     float3 c = resolveColor(p, ss);
+    [branch] if (mode.w > 0 && colors[p].a > 0)
+        c += (1 - c*0.72) * glow(p, ss);
     uint4 b = (uint4)round(saturate(float4(c, colors[p].a)) * 255);
+    b.a &= 15u;
     // The LED plane flag stays in the packed word, even without airflow.
     float depth = depths[p] * 2;
     if (b.a == 11u) {

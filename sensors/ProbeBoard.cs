@@ -288,6 +288,38 @@ internal sealed partial class ProbeBoard : ProbeChannel
         Index(selected);
         return Decode(ReportBytes(report), selected);
     }
+    private static int HexDigit(char value)
+    {
+        if (value >= '0' && value <= '9') return value - '0';
+        if (value >= 'A' && value <= 'F') return value - 'A' + 10;
+        if (value >= 'a' && value <= 'f') return value - 'a' + 10;
+        return -1;
+    }
+
+    // Validate all 256 rows, including the bytes not used by our headers.
+    // Parsing in place avoids splitting every register into a managed string.
+    private static bool DecodeRow(string row, int address, byte[] data)
+    {
+        const string digits = "0123456789ABCDEF";
+        if (row == null) return false;
+        int pos = 0;
+        while (pos < row.Length && row[pos] == ' ') pos++;
+        if (row.Length - pos < 4) return false;
+        for (int shift = 12; shift >= 0; shift -= 4)
+            if (row[pos++] != digits[(address >> shift) & 15]) return false;
+        for (int column = 0; column < 16; column++)
+        {
+            if (pos >= row.Length || row[pos] != ' ') return false;
+            do { pos++; } while (pos < row.Length && row[pos] == ' ');
+            if (row.Length - pos < 2) return false;
+            int high = HexDigit(row[pos++]), low = HexDigit(row[pos++]);
+            if (high < 0 || low < 0) return false;
+            data[address + column] = (byte)((high << 4) | low);
+        }
+        while (pos < row.Length && row[pos] == ' ') pos++;
+        return pos == row.Length;
+    }
+
     internal static byte[] ReportBytes(string report)
     {
         const string error = "无法从控制器报告核实原始模式和指令。";
@@ -299,15 +331,7 @@ internal sealed partial class ProbeBoard : ProbeChannel
             if (line == null || reader.ReadLine() != "" || !(reader.ReadLine() ?? "").TrimStart().StartsWith("00 01 02 03") ||
                 reader.ReadLine() != "") throw new InvalidDataException(error);
             for (int address = 0; address < data.Length; address += 16)
-            {
-                var row = (reader.ReadLine() ?? "").Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-                if (row.Length != 17 || row[0] != address.ToString("X4", CultureInfo.InvariantCulture))
-                    throw new InvalidDataException(error);
-                for (int column = 0; column < 16; column++)
-                    if (row[column+1].Length != 2 || !byte.TryParse(row[column+1], NumberStyles.AllowHexSpecifier,
-                            CultureInfo.InvariantCulture, out data[address + column]))
-                        throw new InvalidDataException(error);
-            }
+                if (!DecodeRow(reader.ReadLine(), address, data)) throw new InvalidDataException(error);
         }
         return data;
     }

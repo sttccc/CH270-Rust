@@ -1,6 +1,6 @@
 [package]
 name = "ch270"
-version = "0.6.5"
+version = "0.6.7"
 edition = "2024"
 default-run = "ch270"
 description = "Windows controller for the DeepCool CH270 DIGITAL base"
@@ -28,8 +28,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Dwm",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Security_Authentication_Identity",
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",

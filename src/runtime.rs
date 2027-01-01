@@ -46,7 +46,7 @@ fn create_dir(path: &Path) -> io::Result<()> {
     }
 }
 
-pub(crate) fn sha256(bytes: &[u8]) -> io::Result<String> {
+pub fn sha256(bytes: &[u8]) -> io::Result<String> {
     let mut digest = [0u8; 32];
     let len = bytes.len().try_into().map_err(io::Error::other)?;
     let status = unsafe {
@@ -72,11 +72,16 @@ pub(crate) fn sha256(bytes: &[u8]) -> io::Result<String> {
 }
 
 // Create only. Do not overwrite a running binary, or follow an existing link.
-fn place(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn place(path: &Path, bytes: &[u8]) -> io::Result<bool> {
     match fs::File::create_new(path) {
         Ok(mut file) => {
-            file.write_all(bytes)?;
-            file.sync_all()
+            let result = file.write_all(bytes).and_then(|()| file.sync_all());
+            drop(file);
+            if let Err(e) = result {
+                let _ = fs::remove_file(path);
+                return Err(e);
+            }
+            Ok(true)
         }
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             let meta = fs::symlink_metadata(path)?;
@@ -85,7 +90,7 @@ fn place(path: &Path, bytes: &[u8]) -> io::Result<()> {
                 && meta.len() == bytes.len() as u64
                 && fs::read(path)? == bytes
             {
-                return Ok(());
+                return Ok(false);
             }
             Err(io::Error::other(format!(
                 "程序文件不匹配，请核对 {}",
@@ -166,10 +171,14 @@ pub(crate) fn collector_dir() -> io::Result<PathBuf> {
 }
 
 pub(super) fn install(sid: &str) -> io::Result<PathBuf> {
+    install_image(sid, &fs::read(env::current_exe()?)?)
+}
+
+pub(super) fn install_image(sid: &str, image: &[u8]) -> io::Result<PathBuf> {
     let dir = protected_dir(sid)?;
     deploy(&dir)?;
     let target = dir.join("ch270.exe");
-    place(&target, &fs::read(env::current_exe()?)?)?;
+    place(&target, image)?;
     Ok(target)
 }
 

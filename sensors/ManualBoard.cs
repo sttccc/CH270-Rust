@@ -195,6 +195,16 @@ internal sealed partial class ProbeBoard
 
         internal override ManualFrame Sample(bool inspect)
         {
+            return Snapshot(inspect, null);
+        }
+
+        internal override ManualFrame SampleRecovery(string[] errors)
+        {
+            return Snapshot(true, errors);
+        }
+
+        private ManualFrame Snapshot(bool inspect, string[] recoveryErrors)
+        {
             var clock = Slots.Length == 0 ? null : Clock;
             host.Update(clock);
             byte[] report = inspect && clock != null ? host.Report(clock) : null;
@@ -202,12 +212,20 @@ internal sealed partial class ProbeBoard
             for (int i = 0; i <= Pump; i++)
             {
                 if (i == Pump || Channels[i] == null)
-                    frame.Readings[i] = host.Monitor(i);
-                else
+                {
+                    if (recoveryErrors == null) frame.Readings[i] = host.Monitor(i);
+                    continue;
+                }
+                try
                 {
                     var ch = (ProbeBoard)Channels[i];
                     frame.Readings[i] = ch.Current();
                     if (report != null) frame.States[i] = host.State(report, ch.header);
+                }
+                catch (Exception e)
+                {
+                    if (recoveryErrors == null) throw;
+                    recoveryErrors[i] = e.Message ?? "接口回读失败。";
                 }
             }
             return frame;

@@ -326,7 +326,7 @@ impl Canvas {
                 if !a.panel.sheet() && !a.view.animating() {
                     match a.view.selected {
                         Part::Cpu => self.cpu_labels(a, image),
-                        Part::Board | Part::Storage => self.board_labels(a, image),
+                        p if twin::is_board_view(p) => self.board_labels(a, image),
                         Part::Gpu if a.view.pcb() => self.pcb_labels(a, image),
                         Part::Gpu => self.gpu_labels(a, image),
                         _ => {}
@@ -359,7 +359,6 @@ impl Canvas {
                 Panel::Sources | Panel::Points => self.sensor_sheet(a),
                 Panel::Base => self.base(a),
                 Panel::Fans => self.fan_layout(a),
-                Panel::Dynamics => self.dynamics(a),
                 Panel::FanControl | Panel::History => unreachable!(),
                 Panel::Closed | Panel::View => unreachable!(),
             }
@@ -442,7 +441,7 @@ impl Canvas {
             DT_LEFT,
         );
         let snap = &a.status.snapshot;
-        let board = a.view.selected == Part::Board;
+        let board = matches!(a.view.selected, Part::Board | Part::Memory);
         let title = if board {
             format!(
                 "系统温度   {}",
@@ -489,29 +488,15 @@ impl Canvas {
                 } else {
                     "未检测".to_owned()
                 };
+                let (cx, cy) = twin::Image::slot_caption(x, y);
                 if let Some(name) = a.settings.names.get(&NameKey::Disk(disk.clone())) {
-                    // Three adjacent M.2 pins have only 53 logical pixels each.
-                    self.block(x - 25, y + 17, 50, 40, 5, TINT);
-                    self.name_text((x - 23, y + 17, 46, 20), name, 13, true, INK, DT_CENTER);
-                    self.text(
-                        (x - 25, y + 37, 50, 18),
-                        &caption,
-                        12,
-                        true,
-                        TEAL,
-                        DT_CENTER,
-                    );
-                    continue;
+                    self.block(cx, cy, 76, 40, 5, TINT);
+                    self.name_text((cx + 3, cy, 70, 20), name, 13, true, INK, DT_CENTER);
+                    self.text((cx, cy + 20, 76, 18), &caption, 12, true, TEAL, DT_CENTER);
+                } else {
+                    self.block(cx, cy + 10, 76, 20, 4, TINT);
+                    self.text((cx, cy + 10, 76, 20), &caption, 12, true, TEAL, DT_CENTER);
                 }
-                self.block(x - 25, y + 17, 50, 20, 4, TINT);
-                self.text(
-                    (x - 25, y + 17, 50, 20),
-                    &caption,
-                    12,
-                    true,
-                    TEAL,
-                    DT_CENTER,
-                );
             }
         }
         if board {
@@ -535,12 +520,15 @@ impl Canvas {
                 snap.memory.temps_c.iter().copied().reduce(f32::max),
             ),
         ];
-        for ((title, value), pin) in channels.into_iter().zip(image.board_pins) {
+        for (i, ((title, value), pin)) in channels.into_iter().zip(image.board_pins).enumerate() {
             let Some((x, v)) = pin else { continue };
             let y = v + twin::TOP;
             let tint = value
                 .filter(|_| s.dynamics.thermal)
                 .map_or(0x9eb4b7, twin::thermal_color);
+            if a.view.selected == Part::Memory && i == 3 {
+                self.block(x - 51, y - 26, 102, 52, 10, ACCENT);
+            }
             self.block(x - 49, y - 24, 98, 48, 9, BACK);
             self.block(x - 48, y - 23, 96, 46, 8, INK);
             self.block(x - 39, y - 14, 7, 7, 4, tint);
@@ -906,7 +894,7 @@ impl Canvas {
             }
             Part::Memory => "系统物理内存    /    双条布局为模型示意".into(),
             Part::Storage => "M2_1、M2_2 直连 CPU    /    M2_3、M2_4 连接 B850 芯片组".into(),
-            Part::Board => "后置 I/O 朝下    /    4 个 DDR5 插槽    /    4 个 M.2 插槽".into(),
+            Part::Board => "mATX    /    4 个 DDR5 插槽    /    4 个 M.2 插槽".into(),
         };
         self.block(28, HEIGHT - 34, 3, 16, 1, ACCENT);
         let name_key = match p {
@@ -1155,164 +1143,6 @@ impl Canvas {
         }
     }
 
-    fn dynamics(&self, a: &App) {
-        let s = &a.settings;
-        let snap = &a.status.snapshot;
-        let mut sources = a.status.snapshot.groups.iter().filter_map(|g| g.source);
-        let source = match sources.next() {
-            Some(first) if sources.any(|s| s != first) => "多来源",
-            Some(first) => first.label(),
-            None => "等待采样",
-        };
-        self.chassis_tabs(source);
-        for y in [282, 671] {
-            self.block(500, y, 408, 1, 0, RULE);
-        }
-        self.text((500, 147, 100, 34), "温度着色", 16, true, INK, DT_LEFT);
-        self.text(
-            (610, 147, 225, 34),
-            "按各区域的实测温度着色",
-            13,
-            false,
-            SOFT,
-            DT_RIGHT,
-        );
-        let thermal = s.dynamics.thermal;
-        let temp = |c| format!("{} {}", s.unit.display(c), s.unit.label());
-        for (i, (name, c)) in [
-            ("CPU", snap.cpu.map(|m| m.temp_c)),
-            ("GPU", snap.gpu.map(|m| m.temp_c)),
-            ("显存", snap.gpu_detail.vram_c),
-            ("供电", snap.board.vrm_c),
-            ("芯片组", snap.board.chipset_c),
-            ("内存", snap.memory.temps_c.iter().copied().reduce(f32::max)),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let x = 500 + (i as i32 % 3) * 138;
-            let y = 184 + (i as i32 / 3) * 30;
-            let col = c.map(twin::thermal_color).filter(|_| thermal);
-            self.block(x, y, 132, 27, 6, FILL);
-            self.block(x + 9, y + 10, 8, 8, 4, col.unwrap_or(0xb9c7c8));
-            self.text((x + 23, y, 46, 27), name, 13, true, SOFT, DT_LEFT);
-            let t = c.map_or_else(|| "—".to_owned(), temp);
-            self.text((x + 63, y, 61, 27), &t, 14, true, INK, DT_RIGHT);
-        }
-        for i in 0..102 {
-            let col = if thermal {
-                twin::thermal_color(30. + 60. * i as f32 / 101.)
-            } else {
-                RULE
-            };
-            self.block(500 + i * 4, 248, 4, 5, 0, col);
-        }
-        for (x, c, align) in [
-            (500, 30., DT_LEFT),
-            (596, 50., DT_CENTER),
-            (732, 70., DT_CENTER),
-            (828, 90., DT_RIGHT),
-        ] {
-            self.text((x, 254, 80, 25), &temp(c), 12, false, SOFT, align);
-        }
-        self.text((500, 288, 100, 34), "风扇动画", 16, true, INK, DT_LEFT);
-        let note = if !a.view.motion_allowed() {
-            "Windows 动画效果已关闭"
-        } else if s.dynamics.spin {
-            "实测转速慢放，电源风扇为示意"
-        } else {
-            "动画已暂停，读数继续更新"
-        };
-        self.text((610, 288, 225, 34), note, 13, false, SOFT, DT_RIGHT);
-        for (i, (name, drive, rpm)) in [
-            ("CPU", Drive::Cpu, snap.fans.get(&s.fan).copied()),
-            ("GPU 1", Drive::Gpu(0), snap.gpu_detail.rpm[0]),
-            ("GPU 2", Drive::Gpu(1), snap.gpu_detail.rpm[1]),
-            ("GPU 3", Drive::Gpu(2), snap.gpu_detail.rpm[2]),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let x = 500 + i as i32 * 104;
-            self.block(x, 329, 96, 57, 9, FILL);
-            let name = if i == 0 {
-                s.names.get(&NameKey::CpuFan).unwrap_or(name)
-            } else {
-                name
-            };
-            self.name_text((x + 4, 332, 65, 24), name, 13, true, SOFT, DT_LEFT);
-            self.fan_icon(
-                x + 81,
-                345,
-                11,
-                a.view.fan_phase(drive),
-                if rpm.is_some_and(|n| n > 0) {
-                    TEAL
-                } else {
-                    0xb4c5c5
-                },
-            );
-            let text = match rpm {
-                Some(0) => "0 RPM".into(),
-                Some(n) => format!("{n} RPM"),
-                None => "暂无读数".into(),
-            };
-            self.text(
-                (x + 5, 354, 86, 29),
-                &text,
-                14,
-                true,
-                if rpm.is_some() { INK } else { DIM },
-                DT_CENTER,
-            );
-        }
-        for (i, slot) in FanSlot::ORDER.into_iter().enumerate() {
-            let y = 394 + 40 * i as i32;
-            let active = s.dynamics.fans.installed(slot);
-            let ink = if active { INK } else { DIM };
-            if let Some(name) = s.names.get(&NameKey::Fan(slot)) {
-                self.name_text((500, y - 1, 108, 19), name, 14, true, ink, DT_LEFT);
-                self.text((500, y + 17, 60, 18), slot.name(), 12, false, SOFT, DT_LEFT);
-            } else {
-                self.text((500, y, 60, 35), slot.name(), 14, true, ink, DT_LEFT);
-            }
-            if active {
-                let fan = s.dynamics.fans.positions[slot as usize];
-                let (ty, h) = if s.names.get(&NameKey::Fan(slot)).is_some() {
-                    (y + 17, 18)
-                } else {
-                    (y, 35)
-                };
-                self.text(
-                    (562, ty, 50, h),
-                    fan.flow(),
-                    12,
-                    true,
-                    if fan.intake() { TEAL } else { EXHAUST },
-                    DT_LEFT,
-                );
-            }
-        }
-        let help = if snap.fans.is_empty() {
-            "未读到主板风扇。请在“设置”中检查数据来源和权限。"
-        } else {
-            "按实际接线选择接口。共用分线器的风扇可绑定同一接口。"
-        };
-        self.wrap(500, 635, 408, 36, help, SOFT);
-        self.text(
-            (500, 683, 315, 38),
-            if a.preview {
-                "仅在本次预览中生效"
-            } else {
-                "自动保存，不改变实际风扇转速"
-            },
-            13,
-            false,
-            SOFT,
-            DT_LEFT,
-        );
-    }
-
     fn wrap(&self, x: i32, y: i32, w: i32, h: i32, text: &str, tint: u32) {
         let mut rect = self.rect(x, y, w, h);
         unsafe {
@@ -1358,13 +1188,13 @@ impl Canvas {
         match b.id {
             NAME_FIRST..=NAME_LAST => self.name_button(b, app, pressed),
             OPEN_VIEW | OPEN_CHASSIS | OPEN_GENERAL => self.nav_button(b, selected, pressed),
-            MONITOR | EDIT_LAYOUT | CURVES_TAB | GENERAL_TAB..=POINTS_TAB | OPEN_NAMES => {
+            EDIT_LAYOUT | CURVES_TAB | GENERAL_TAB..=POINTS_TAB | OPEN_NAMES => {
                 self.tab_button(b, selected, pressed)
             }
             GROUP_FIRST..=GROUP_LAST | POINT_FIRST..=POINT_LAST => {
                 self.sensor_row(b, app, fill, text, selected)
             }
-            LABELS | EXPLODE | ALL_FLOWS => self.view_toggle(b, selected, pressed),
+            LABELS | EXPLODE | ALL_FLOWS | THERMAL | SPIN => self.view_toggle(b, selected, pressed),
             HOME_AIRFLOW => {
                 self.view_toggle(b, selected, pressed);
                 let state = if !selected {
@@ -1383,7 +1213,7 @@ impl Canvas {
                     DT_RIGHT,
                 );
             }
-            LAYOUT_HEADER => self.layout_header(b, app, pressed, dim),
+            HEADER_FIRST..=HEADER_LAST => self.layout_header(b, app, fill, dim),
             FAN_FIRST..=FAN_LAST => self.control_card(b, app, selected, pressed),
             OPEN_BASE | OPEN_DETAIL => {
                 let (label, key) = match b.id {
@@ -1425,7 +1255,7 @@ impl Canvas {
                     self.line((x, 22), (x + 13, 9), SOFT);
                 }
             }
-            POWER | THERMAL | SPIN => {
+            POWER => {
                 self.block(3, 5, 46, 24, 12, if selected { ACCENT } else { 0xa4b3b5 });
                 self.block(if selected { 28 } else { 6 }, 8, 18, 18, 9, BACK);
             }
@@ -1491,81 +1321,27 @@ impl Canvas {
                     DT_CENTER,
                 );
             }
-            FAN | HEADER_FIRST..=HEADER_LAST => {
+            FAN => {
                 self.block(0, 0, b.w, b.h, 7, fill);
-                if b.id != FAN {
-                    let slot = FanSlot::ORDER[b.id - HEADER_FIRST];
-                    let layout = &app.settings.dynamics.fans;
-                    if !layout.installed(slot) {
-                        self.text(
-                            (14, 0, b.w - 28, b.h),
-                            if layout.fits(slot) {
-                                "未安装"
-                            } else {
-                                "140 mm 布局无中间位"
-                            },
-                            13,
-                            false,
-                            DIM,
-                            DT_LEFT,
-                        );
-                        return;
-                    }
-                }
-                let name = if b.id == FAN {
-                    Some(&app.settings.fan)
-                } else {
-                    app.settings
-                        .dynamics
-                        .header(FanSlot::ORDER[b.id - HEADER_FIRST])
-                };
-                let shared = b.id != FAN
-                    && app
-                        .settings
-                        .dynamics
-                        .header_shared(FanSlot::ORDER[b.id - HEADER_FIRST], &app.settings.fan);
-                let label = name.map_or("未绑定", String::as_str);
+                let name = &app.settings.fan;
+                self.name_text((14, 0, b.w - 156, b.h), name, 14, true, text, DT_LEFT);
+                let rpm = app.status.snapshot.fans.get(name);
+                let speed = rpm.map_or_else(|| "暂无读数".into(), |n| format!("{n} RPM"));
                 self.text(
-                    (14, 0, b.w - if shared { 187 } else { 156 }, b.h),
-                    label,
-                    14,
-                    name.is_some(),
-                    if name.is_some() { text } else { SOFT },
-                    DT_LEFT,
+                    (b.w - 142, 0, 100, b.h),
+                    &speed,
+                    13,
+                    false,
+                    if pressed || dim {
+                        text
+                    } else if rpm.is_some_and(|n| *n > 0) {
+                        TEAL
+                    } else {
+                        SOFT
+                    },
+                    DT_RIGHT,
                 );
-                if shared {
-                    self.text((b.w - 166, 0, 44, b.h), "共用", 12, true, TEAL, DT_CENTER);
-                }
-                if let Some(header) = name {
-                    let rpm = app.status.snapshot.fans.get(header);
-                    let speed = rpm.map_or_else(|| "暂无读数".into(), |n| format!("{n} RPM"));
-                    self.text(
-                        (b.w - 142, 0, 100, b.h),
-                        &speed,
-                        13,
-                        false,
-                        if pressed || dim {
-                            text
-                        } else if rpm.is_some_and(|n| *n > 0) {
-                            TEAL
-                        } else {
-                            SOFT
-                        },
-                        DT_RIGHT,
-                    );
-                }
-                let x = b.w - 22;
-                self.poly(
-                    &[
-                        (x - 7, 16),
-                        (x - 5, 15),
-                        (x, 20),
-                        (x + 5, 15),
-                        (x + 7, 16),
-                        (x, 23),
-                    ],
-                    text,
-                );
+                self.header_chevron(b.w - 22, b.h / 2, text);
             }
             ADMIN if dim => {
                 self.text(

@@ -31,6 +31,11 @@ pub(super) const DETAILS: [Part; 5] = [
     Part::Storage,
 ];
 
+/// These inspectors share one upright PCB, its labels and its pick targets.
+pub(super) const fn is_board_view(part: Part) -> bool {
+    matches!(part, Part::Board | Part::Memory | Part::Storage)
+}
+
 /// A destination in the current model, independent of the open panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Target {
@@ -435,7 +440,11 @@ impl View {
         self.last_move = None;
     }
     pub fn pick(&self, x: i32, y: i32) -> Part {
-        self.cache.borrow().image.pick(x, y, self.labels_visible())
+        // Sheets hide the overview labels even if the user's label switch is on.
+        self.cache
+            .borrow()
+            .image
+            .pick(x, y, !self.sheet_open && self.labels_visible())
     }
     /// A sheet hides the labels. A floating menu moves the right column
     /// but must not expose the case behind an inspector or fan editor.
@@ -475,6 +484,9 @@ impl View {
     pub fn focus_target(&mut self, target: Target) {
         match target {
             Target::Fan(drive) if self.active_fan != Some(drive) => self.inspect_fan(drive),
+            Target::Part(Part::Memory) if self.selected == Part::Memory && self.board_rear() => {
+                self.flip_board();
+            }
             Target::Part(part)
                 if part != self.selected && !matches!(part, Part::Empty | Part::Display) =>
             {
@@ -498,14 +510,13 @@ impl View {
             .image
             .board_tags
             .iter()
-            .filter_map(|&(name, u, v)| {
+            .find_map(|&(name, u, v)| {
                 let index = slot_index(name)?;
-                let distance = (x - u).abs();
-                (distance <= 25 && (-16..37).contains(&(y - v)) && v + TOP >= 120)
-                    .then_some((distance, index))
+                let (cx, cy) = Image::slot_caption(u, v);
+                let marker = (x - u).abs() <= 25 && (y - v).abs() <= 16;
+                let caption = (cx..cx + 76).contains(&x) && (cy..cy + 40).contains(&y);
+                (marker || caption).then_some(index)
             })
-            .min()
-            .map(|(_, index)| index)
     }
     /// Only an unmodified left click on the visible base requests its settings.
     /// Retain the current part selection so it is still there on return.
@@ -552,9 +563,10 @@ impl View {
             return Detail::Full;
         }
         if self.selected != Part::Empty {
-            return Detail::Focus(match self.selected {
-                Part::Storage => Part::Board,
-                part => part.selection(),
+            return Detail::Focus(if is_board_view(self.selected) {
+                Part::Board
+            } else {
+                self.selected.selection()
             });
         }
         // Hysteresis wider than a wheel detent keeps the current buffer when

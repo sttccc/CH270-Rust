@@ -15,33 +15,58 @@ fn icon(hwnd: HWND) -> NOTIFYICONDATAW {
     }
 }
 
-pub(super) fn update(hwnd: HWND, create: bool) {
-    let (tip, add, changed) = with_app(|a| {
-        let mode = a.settings.mode.label();
-        let fan = if a.curve.pending() {
-            " · 正在准备调速"
-        } else if !a.curve.open() && a.curve.login == FanLogin::Changed {
-            " · 登录曲线需确认"
-        } else if !a.curve.open() {
-            ""
-        } else if a.curve.stopping() {
-            " · 正在恢复"
-        } else if a.curve.all_active() {
-            " · 4 路调速中"
-        } else if a.curve.attempt() > 0 {
-            " · 正在重新识别主板控制器"
-        } else if a.curve.live.is_some() {
-            " · 风扇调速中"
-        } else {
-            " · 正在连接风扇"
-        };
-        let text = format!("CH270 DIGITAL · {mode}{fan}\n{}", a.hint().1);
-        let changed = text != a.last_tip;
-        (text, create || !a.tray_ok, changed)
-    });
-    if !changed && !add {
-        return;
+fn changed_tip(a: &App, create: bool) -> Option<(String, bool)> {
+    let mode = a.settings.mode.label();
+    let fan = if a.curve.pending() {
+        " · 正在准备调速"
+    } else if !a.curve.open() && a.curve.login == FanLogin::Changed {
+        " · 登录曲线需确认"
+    } else if !a.curve.open() {
+        ""
+    } else if a.curve.stopping() {
+        " · 正在恢复"
+    } else if a.curve.all_active() {
+        " · 4 路调速中"
+    } else if a.curve.attempt() > 0 {
+        " · 正在重新识别主板控制器"
+    } else if a.curve.live.is_some() {
+        " · 风扇调速中"
+    } else {
+        " · 正在连接风扇"
+    };
+    let source = a
+        .status
+        .active
+        .unwrap_or_else(|| a.settings.source_for(a.settings.display_group()))
+        .label();
+    let [prefix, body, suffix] = a.display_hint_parts().1;
+    let parts = [
+        "CH270 DIGITAL · ",
+        mode,
+        fan,
+        "\n",
+        source,
+        "  ·  ",
+        prefix,
+        body,
+        suffix,
+    ];
+    let add = create || !a.tray_ok;
+    if !add
+        && parts
+            .iter()
+            .try_fold(a.last_tip.as_str(), |rest, part| rest.strip_prefix(*part))
+            == Some("")
+    {
+        return None;
     }
+    Some((parts.concat(), add))
+}
+
+pub(super) fn update(hwnd: HWND, create: bool) {
+    let Some((tip, add)) = with_app(|a| changed_tip(a, create)) else {
+        return;
+    };
     let mut data = icon(hwnd);
     for (cell, ch) in data.szTip[..127].iter_mut().zip(tip.encode_utf16()) {
         *cell = ch;
@@ -166,8 +191,7 @@ pub(super) fn context(hwnd: HWND) -> Option<usize> {
     let menu = Menu::new();
     menu.add(SHOW, "显示 3D 机箱", false);
     menu.add(OPEN_BASE, "底座显示\tF2", false);
-    menu.add(OPEN_CHASSIS, "动态监测\tF3", false);
-    menu.add(EDIT_LAYOUT, "风扇布局", false);
+    menu.add(EDIT_LAYOUT, "风扇与温度\tF3", false);
     menu.add(CURVES_TAB, "风扇调控\tF7", false);
     let control_state = |a: &App| (a.curve.pending(), a.curve.stopping(), a.curve.open());
     let before = with_app(|a| {
@@ -211,6 +235,9 @@ pub(super) fn context(hwnd: HWND) -> Option<usize> {
         }
     });
     menu.separate();
+    if !with_app(|a| a.preview) {
+        menu.add(CHECK_UPDATE, "检查更新…", false);
+    }
     menu.add(
         QUIT,
         if with_app(|a| a.curve.open()) {
@@ -240,11 +267,6 @@ fn fan_button_rect(hwnd: HWND, button: usize) -> Option<RECT> {
 pub(super) fn choose_fan(hwnd: HWND, button: usize) -> Option<String> {
     let rect = fan_button_rect(hwnd, button)?;
     choose_header(hwnd, button, rect.left, rect.bottom)
-}
-
-pub(super) fn choose_layout_header(hwnd: HWND, button: usize, slot: FanSlot) -> Option<String> {
-    let rect = fan_button_rect(hwnd, button)?;
-    header_menu(hwnd, Some(slot), rect.left, rect.bottom)
 }
 
 fn header_label(s: &Settings, slot: Option<FanSlot>, name: &str, rpm: Option<u16>) -> String {
@@ -322,6 +344,41 @@ fn header_menu(hwnd: HWND, slot: Option<FanSlot>, x: i32, y: i32) -> Option<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tip_only_rebuilds_for_visible_changes_or_when_readding_the_icon() {
+        let mut a = super::super::navigation_tests::isolated_app();
+        let (initial, add) = changed_tip(&a, false).unwrap();
+        assert!(add && initial.ends_with("正在连接底座和传感器…"));
+        a.last_tip = initial;
+        assert!(changed_tip(&a, false).unwrap().1); // previous add failed
+        a.tray_ok = true;
+        assert!(changed_tip(&a, false).is_none());
+        assert!(changed_tip(&a, true).unwrap().1); // Explorer restarted
+        let s = Arc::make_mut(&mut a.status);
+        s.output = Output::Active;
+        s.active = Some(Source::PawnIo);
+        s.page = Page::CpuFan;
+        s.snapshot.fans.insert(a.settings.fan.clone(), 810);
+        let (live, add) = changed_tip(&a, false).unwrap();
+        assert!(!add && live.ends_with(&a.display_hint().1) && live.contains("PawnIO"));
+        a.last_tip = live;
+        Arc::make_mut(&mut a.status)
+            .snapshot
+            .fans
+            .insert(a.settings.fan.clone(), 971);
+        assert!(changed_tip(&a, false).is_none());
+        Arc::make_mut(&mut a.status).snapshot.fans.clear();
+        assert!(changed_tip(&a, false).unwrap().0.contains("未检测到"));
+        a.curve.login = FanLogin::Changed;
+        Arc::make_mut(&mut a.status).output = Output::Unavailable("USB".into());
+        let (error, add) = changed_tip(&a, false).unwrap();
+        assert!(!add && error.ends_with("USB，正在重试") && error.contains("登录曲线需确认"));
+        a.last_tip = error;
+        assert!(changed_tip(&a, false).is_none());
+        a.settings.mode = Mode::Gpu;
+        assert!(changed_tip(&a, false).unwrap().0.contains("GPU"));
+    }
 
     #[test]
     fn channel_menu_identifies_other_active_consumers_without_renaming_the_channel() {

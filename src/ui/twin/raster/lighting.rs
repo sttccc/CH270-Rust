@@ -44,7 +44,15 @@ impl Projection {
         let metal = f32::from(f.metal) / 255.;
         let ndv = n.dot(view).clamp(0., 1.);
         let irradiance = environment(n, 5);
-        let reflect = environment(n * (2. * ndv) - view, f.layer);
+        let reflected = n * (2. * ndv) - view;
+        let reflect = environment(reflected, f.layer);
+        let ray = reflected + p * (1. / 750.);
+        let strip = |axis: V, center: f32, width: f32| {
+            let t = ((ray.dot(axis) - center).abs() / width).min(1.);
+            1. - t * t * (3. - 2. * t)
+        };
+        let strips = 0.18 * strip(V(0.75, 0.15, 0.64), 0.56, 0.17)
+            + 0.13 * strip(V(-0.27, 0.92, 0.28), 0.19, 0.09);
         let fill = 0.17
             + 0.44 * n.dot(V(-0.4, 0.75, 0.52)).max(0.)
             + self.isolation() * ndv * ndv * (0.22 - 0.12 * n.2);
@@ -67,7 +75,10 @@ impl Projection {
                 + spec * reflect[i] * spec_strength;
             let high = (lit - 0.78).max(0.);
             let mapped = (lit.min(0.78) + high * 0.22 / (0.22 + high)).sqrt();
-            ((mapped + (white - mapped) * sheen) * 255.).round() as u32
+            let c = mapped + (white - mapped) * sheen;
+            let highlight = strips * (0.4 + 0.6 * ((c - 0.52) * 2.5).clamp(0., 1.) + 0.9 * metal)
+                + 0.25 * (1. - ndv).powi(3);
+            ((c + (white - c * 0.80) * highlight).min(1.) * 255.).round() as u32
         };
         channel(0, 16, 0.96) << 16 | channel(1, 8, 0.99) << 8 | channel(2, 0, 1.)
     }

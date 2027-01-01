@@ -48,8 +48,30 @@ impl Default for Status {
     }
 }
 
+// A missing base must not slow down the sensor loop, nor require USB
+// enumeration every second. A device change bypasses the remaining delay.
+#[derive(Default)]
+struct Reconnect {
+    failure: Option<(Instant, String)>,
+    delay: u64,
+}
+
+impl Reconnect {
+    fn waiting(&self, now: Instant) -> Option<Output> {
+        self.failure
+            .as_ref()
+            .filter(|(at, _)| now < *at)
+            .map(|(_, reason)| Output::Unavailable(reason.clone()))
+    }
+    fn failed(&mut self, now: Instant, reason: String) {
+        self.delay = (self.delay * 2).clamp(1, 8);
+        self.failure = Some((now + Duration::from_secs(self.delay), reason));
+    }
+}
+
 #[derive(Default)]
 struct Controller {
+    reconnect: Reconnect,
     source: Sensors,
     screen: Option<Screen>,
     last_page: Option<Page>,
@@ -66,6 +88,7 @@ impl Controller {
         settings: &Settings,
         status: &Status,
         preview: bool,
+        valid: impl FnOnce() -> bool,
     ) -> io::Result<Output> {
         // Probe only when sharing the desktop with the original app. In
         // control mode the actual write is also guarded just before WriteFile.
@@ -82,7 +105,9 @@ impl Controller {
             self.screen = Some(Screen::connect()?);
         }
         let frame = Frame::encode(status.page, settings, &status.snapshot);
-        self.screen.as_mut().unwrap().send(&frame)?;
+        if !self.screen.as_mut().unwrap().send_if(&frame, valid)? {
+            return Ok(Output::Starting);
+        }
         self.last_page = Some(status.page);
         Ok(Output::Active)
     }
@@ -104,14 +129,29 @@ impl Controller {
         }
     }
 
-    fn present(&mut self, s: &Settings, status: &mut Status, preview: bool) {
-        status.output = match self.output(s, status, preview) {
-            Ok(out) => out,
+    fn present(
+        &mut self,
+        s: &Settings,
+        status: &mut Status,
+        preview: bool,
+        valid: impl FnOnce() -> bool,
+    ) {
+        if let Some(output) = self.reconnect.waiting(Instant::now()) {
+            status.output = output;
+            return;
+        }
+        status.output = match self.output(s, status, preview, valid) {
+            Ok(out) => {
+                self.reconnect = Reconnect::default();
+                out
+            }
             Err(e) => {
                 self.release();
                 if e.kind() == io::ErrorKind::ResourceBusy {
+                    self.reconnect = Reconnect::default();
                     Output::Vendor
                 } else {
+                    self.reconnect.failed(Instant::now(), e.to_string());
                     Output::Unavailable(e.to_string())
                 }
             }
@@ -137,6 +177,7 @@ fn interrupted(previous: SystemTime, now: SystemTime) -> bool {
 
 enum Command {
     Settings(Box<Settings>),
+    Suspend,
     Resume,
     Stop,
 }
@@ -148,6 +189,7 @@ const HISTORY_INPUTS: [(Input, Target); 2] =
 // the same short lock. No driver, USB or child-process call holds it.
 #[derive(Default)]
 struct Published {
+    sleeping: bool,
     history: History,
     history_sources: [Option<Source>; HISTORY_INPUTS.len()],
     current: Arc<Status>,
@@ -266,7 +308,9 @@ impl Published {
 
 pub struct Worker {
     changes: mpsc::Sender<Command>,
+    background: Arc<AtomicBool>,
     storage: Arc<AtomicBool>,
+    topology: Arc<AtomicBool>,
     preview_stop: Option<Arc<AtomicBool>>,
     status: Arc<Mutex<Published>>,
     handle: Option<thread::JoinHandle<()>>,
@@ -281,7 +325,9 @@ impl Worker {
         Self {
             changes: mpsc::channel().0,
             status: Arc::new(Mutex::new(Published::default())),
+            background: Arc::default(),
             storage: Arc::new(AtomicBool::new(false)),
+            topology: Arc::default(),
             preview_stop: None,
             handle: None,
         }
@@ -297,35 +343,58 @@ impl Worker {
         }));
         let visible = Arc::clone(&status);
         let storage = Arc::new(AtomicBool::new(false));
+        let background = Arc::new(AtomicBool::new(false));
+        let hidden = Arc::clone(&background);
         let watch_storage = Arc::clone(&storage);
+        let topology = Arc::new(AtomicBool::new(false));
+        let changed = Arc::clone(&topology);
         let preview_stop = preview.then(|| Arc::new(AtomicBool::new(false)));
         let stop = preview_stop.clone();
         let handle = thread::spawn(move || {
             let mut controller = Controller::default();
             let mut last = None;
             let mut pending = None;
+            let mut sleeping = false;
             loop {
                 let mut reset = false;
                 for cmd in pending.take().into_iter().chain(commands.try_iter()) {
                     match cmd {
                         Command::Settings(updated) => settings = *updated,
-                        Command::Resume => reset = true,
+                        Command::Suspend => sleeping = true,
+                        Command::Resume => {
+                            sleeping = false;
+                            reset = true;
+                        }
                         Command::Stop => {
                             controller.shutdown();
                             return;
                         }
                     }
                 }
+                if sleeping {
+                    // No polling or heartbeat writes while asleep. Process
+                    // settings and Stop even if Resume never arrives.
+                    controller = Controller::default();
+                    last = None;
+                    let Ok(cmd) = commands.recv() else { return };
+                    pending = Some(cmd);
+                    continue;
+                }
                 if reset || last.is_some_and(|t| interrupted(t, SystemTime::now())) {
                     // Release USB and the bridge, including the old LHM process.
                     // A new helper warms up on two post-resume observations.
                     visible.lock().unwrap().clear();
-                    controller = Controller::default();
+                    controller = Controller {
+                        source: Sensors::after_resume(SystemTime::now()),
+                        ..Controller::default()
+                    };
                     last = None;
                 }
                 let start = Instant::now();
                 let started = SystemTime::now();
-                controller.source.storage = watch_storage.load(Ordering::Relaxed);
+                controller.source.background = hidden.load(Ordering::Relaxed);
+                controller.source.storage =
+                    !controller.source.background && watch_storage.load(Ordering::Relaxed);
                 let mut current = controller.read(&settings, stop.as_deref());
                 // A power broadcast, shutdown or settings change can arrive while
                 // a driver is blocked. Never present that in-flight sample.
@@ -341,14 +410,20 @@ impl Worker {
                     last = Some(captured);
                     continue;
                 }
-                controller.present(&settings, &mut current, preview);
+                if changed.swap(false, Ordering::Relaxed) {
+                    controller.reconnect = Reconnect::default();
+                }
+                controller.present(&settings, &mut current, preview, || {
+                    pending = commands.try_recv().ok();
+                    pending.is_none() && !interrupted(started, SystemTime::now())
+                });
                 last = Some(captured);
                 {
                     let mut published = visible.lock().unwrap();
                     // A settings change or wake may also arrive during USB I/O.
                     // Do not restore the old frame after the UI invalidated it.
-                    pending = commands.try_recv().ok();
-                    if pending.is_some() || interrupted(captured, SystemTime::now()) {
+                    pending = pending.or_else(|| commands.try_recv().ok());
+                    if pending.is_some() || interrupted(started, SystemTime::now()) {
                         continue;
                     }
                     published.publish(current, captured);
@@ -365,7 +440,9 @@ impl Worker {
         });
         Self {
             changes,
+            background,
             storage,
+            topology,
             preview_stop,
             status,
             handle: Some(handle),
@@ -373,6 +450,10 @@ impl Worker {
     }
     /// The next normal sample observes this flag. Opening a detail view must
     /// not wake the output worker or send an additional HID report.
+    pub fn set_background(&self, hidden: bool) {
+        // Change the next normal sample without waking or restarting the worker.
+        self.background.store(hidden, Ordering::Relaxed);
+    }
     pub fn watch_storage(&self, visible: bool) {
         self.storage.store(visible, Ordering::Relaxed);
     }
@@ -383,8 +464,21 @@ impl Worker {
             .changes
             .send(Command::Settings(Box::new(settings.clone())));
     }
+    pub fn devices_changed(&self) {
+        self.topology.store(true, Ordering::Relaxed);
+    }
+    pub fn suspended(&self) -> bool {
+        self.status.lock().unwrap().sleeping
+    }
+    pub fn suspend(&self) {
+        let mut published = self.status.lock().unwrap();
+        published.sleeping = true;
+        published.clear();
+        let _ = self.changes.send(Command::Suspend);
+    }
     pub fn resume(&self) {
         let mut published = self.status.lock().unwrap();
+        published.sleeping = false;
         published.clear();
         let _ = self.changes.send(Command::Resume);
     }
@@ -709,11 +803,64 @@ mod tests {
     }
 
     #[test]
+    fn suspended_frames_are_hidden_and_device_events_never_request_a_sample() {
+        let mut worker = Worker::for_app(Settings::default(), true);
+        let (tx, rx) = mpsc::channel();
+        worker.changes = tx;
+        worker
+            .status
+            .lock()
+            .unwrap()
+            .publish(readings(Source::PawnIo, Source::Nvml), SystemTime::now());
+        worker.suspend();
+        assert!(matches!(rx.recv(), Ok(Command::Suspend)));
+        assert!(worker.suspended());
+        assert_eq!(worker.status(), Status::default());
+        assert_eq!(
+            worker
+                .status_with_history()
+                .1
+                .recent(SystemTime::now())
+                .count(),
+            0
+        );
+        worker.devices_changed();
+        worker.devices_changed();
+        assert!(rx.try_recv().is_err());
+        assert!(worker.topology.swap(false, Ordering::Relaxed));
+        worker.resume();
+        assert!(matches!(rx.recv(), Ok(Command::Resume)));
+        assert!(!worker.suspended());
+        assert_eq!(worker.status(), Status::default());
+    }
+
+    #[test]
+    fn disconnected_base_has_bounded_retry_and_early_reconnect() {
+        let mut retry = Reconnect::default();
+        let mut now = Instant::now();
+        for delay in [1, 2, 4, 8, 8] {
+            assert_eq!(retry.waiting(now), None);
+            retry.failed(now, "USB".into());
+            now += Duration::from_secs(delay);
+            assert_eq!(
+                retry.waiting(now - Duration::from_millis(1)),
+                Some(Output::Unavailable("USB".into()))
+            );
+        }
+        retry = Reconnect::default();
+        assert_eq!(retry.waiting(now - Duration::from_secs(5)), None);
+        retry.failed(now, "unplugged".into());
+        assert_eq!(retry.waiting(now + Duration::from_secs(1)), None);
+    }
+
+    #[test]
     fn paired_status_and_history_drop_old_data_on_clock_reversal_and_resume() {
         let (changes, _commands) = mpsc::channel();
         let worker = Worker {
             changes,
+            background: Arc::default(),
             storage: Arc::default(),
+            topology: Arc::default(),
             preview_stop: None,
             status: Arc::default(),
             handle: None,

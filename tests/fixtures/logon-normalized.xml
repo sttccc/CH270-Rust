@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Source>CH270-Rust.PawnIO.Logon</Source>
+    <Author>CH270 Rust</Author>
+    <Description>CH270 DIGITAL 数显底座 · PawnIO 登录启动。可在 CH270 中取消登录时自动启动。</Description>
+    <URI>\CH270-Rust-S-1-5-123</URI>
+  </RegistrationInfo>
+  <Principals>
+    <Principal id="User">
+      <UserId>S-1-5-123</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>true</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+  </Settings>
+  <Triggers>
+    <LogonTrigger>
+      <Delay>PT5S</Delay>
+      <UserId>DESKTOP\Example</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Actions Context="User">
+    <Exec>
+      <Command>C:\Program Files\CH270 Rust\S-1-5-123\0.6.4\ch270.exe</Command>
+      <Arguments>--tray</Arguments>
+      <WorkingDirectory>C:\Program Files\CH270 Rust\S-1-5-123\0.6.4</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>

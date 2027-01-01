@@ -22,7 +22,8 @@ fn cooler_and_gpu_mist_stop_at_the_physical_openings() {
     near(axis(&cold), Y);
     near(axis(&hot), Y);
     near(cold.center + Y * cold.half, CPU_FAN - Y * 12.);
-    assert!(cold.center.1 - cold.half > BOTTOM_FAN.1 + 12.5);
+    let bottom_half = f32::from(FanLayout::default().thickness(FanSlot::Bottom)) * 0.5;
+    assert!(cold.center.1 - cold.half > BOTTOM_FAN.1 + bottom_half);
     near(hot.center - Y * hot.half, V(-26., -16.5, 15.875));
 
     // F4 replaces the entire tower with one rotor at the origin.
@@ -65,6 +66,33 @@ fn case_ports_keep_the_mount_axis_when_the_blades_or_frame_reverse() {
     assert!(Port::mounted(Vent::Case(FanSlot::SideMiddle), layout, &p, false).is_none());
     layout.positions[FanSlot::Bottom as usize].installed = false;
     assert!(Port::mounted(Vent::Case(FanSlot::Bottom), layout, &p, true).is_none());
+}
+
+#[test]
+fn case_mist_reach_is_measured_from_each_installed_face() {
+    let p = Projection::new(Camera::default(), 480, 316);
+    for (size, slot, half, radius) in [
+        (SideSize::Mm120, FanSlot::SideUpper, 15., 57.),
+        (SideSize::Mm140, FanSlot::SideUpper, 12.5, 66.5),
+        (SideSize::Mm140, FanSlot::TopLeft, 15., 57.),
+        (SideSize::Mm120, FanSlot::Bottom, 15., 57.),
+    ] {
+        let layout = FanLayout {
+            side: size,
+            ..Default::default()
+        };
+        for (isolated, scale) in [(false, 1.34), (true, 1.23)] {
+            let port = Port::mounted(Vent::Case(slot), layout, &p, isolated).unwrap();
+            let center = if isolated {
+                V::default()
+            } else {
+                fan_center(layout, slot)
+            };
+            near(port.center, center);
+            let expected_reach = radius * scale - 12.5;
+            assert!((port.half - half - expected_reach).abs() < 1e-4);
+        }
+    }
 }
 
 #[test]

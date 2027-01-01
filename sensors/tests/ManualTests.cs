@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using LibreHardwareMonitor.Hardware;
 
 internal static partial class ProbeTests
@@ -43,7 +44,7 @@ internal static partial class ProbeTests
                 var state=Read();
                 int cmd=CurveEngine.ManualCommand(Duty);
                 if(Active && rig.Fault=="changed" && id==3)cmd--;
-                return new FanState(Active || id!=0,cmd,state);
+                return new FanState(Active || (!rig.AllAutomatic && id!=0),cmd,state);
             }
             internal override void Pulse100(Func<bool> stop)
             {
@@ -83,6 +84,8 @@ internal static partial class ProbeTests
 
         internal long Time;
         internal string Fault="";
+        internal bool AllAutomatic;
+        internal Action<ManualFrame,string[]> RecoveryScript;
         internal int Cpu=49, SystemTemp=41, Applies, Ends, Disposes, Directs, Commits, Prepared, ModePolls, Samples;
         internal int[] Seed;
         internal readonly List<int> Released=new List<int>();
@@ -125,6 +128,12 @@ internal static partial class ProbeTests
                 if(inspect)frame.States[i]=c.Inspect();
             }
             frame.Readings[Pump]=new FanReading(0,0,Cpu,SystemTemp);
+            return frame;
+        }
+        internal override ManualFrame SampleRecovery(string[] errors)
+        {
+            var frame=base.SampleRecovery(errors);
+            if(RecoveryScript!=null) RecoveryScript(frame,errors);
             return frame;
         }
         internal string Reply(string request)
@@ -742,6 +751,7 @@ internal static partial class ProbeTests
         var rig=new ManualRig(15);
         var trace=new List<string>();
         var frames=new List<ManualFrame>();
+        var waits=new List<int>();
         string result=null;
         Func<string,string> reply=request=>{
             if(request==null) return header+initial;
@@ -762,9 +772,13 @@ internal static partial class ProbeTests
                     frames.Add(f);
                     rig.Cpu=frames.Count==2 ? 78 : 49;
                 };
-                return engine.RunDirect(selected,()=>rig.Time>60000,delegate{});
+                return engine.RunDirect(selected,()=>rig.Time>60000,delegate{},ms=>{
+                    waits.Add(ms);
+                    rig.Time+=ms;
+                });
             }
         });
+        Assert(waits.SequenceEqual(new[]{1000,1000,1000,1000}),"updates and parent stop use every next tick");
         Assert(trace.SequenceEqual(new[]{"direct "+initial,"commit ","next "+initial,"apply "+mixed,
             "apply "+fixedAll,"next "+fixedAll,"end "}),"integrated atomic changes and same-value next");
         Assert(frames.Count==4 && frames[1].Commands.SequenceEqual(new[]{49,49,49,49}) &&
@@ -855,6 +869,157 @@ internal static partial class ProbeTests
             Reject(()=>CurvePipe.ReadReply(new System.IO.StringReader(bad),4),"discard broken pipe frame");
     }
 
+    private static void BoardRecoveryTests()
+    {
+        var plans=Enumerable.Range(0,4).Select(i=>AutoLine("cpu@20/20:20,100:100").Target).ToArray();
+        foreach (string fault in new[]{"automatic load","delayed","read retry","manual mismatch","mode changed",
+            "one bad lane","no pair","unstable","unstable sensor","stalled","manual rpm","expired","release"})
+        {
+            var rig=new ManualRig(15){Fault=fault,AllAutomatic=fault=="automatic load"};
+            long start=-1, previous=-1;
+            int rounds=0,frames=0;
+            bool bounded=true;
+            rig.RecoveryScript=(frame,errors)=>{
+                if(start<0) start=rig.Time;
+                bounded &= (previous<0 || rig.Time-previous>=500) &&
+                    rig.Released.SequenceEqual(new[]{3,2,1,0}) &&
+                    rig.Slots.All(i=>!rig.At(i).Active && rig.At(i).StopRequested==null &&
+                        rig.At(i).AccessUntil>rig.At(i).Now && rig.At(i).AccessUntil<=start+15000);
+                previous=rig.Time;
+                rounds++;
+                var cpu=frame.States[0];
+                var sys=frame.States[1];
+                if(fault=="automatic load")
+                {
+                    foreach (int i in rig.Slots)
+                    {
+                        var current=new FanReading(1850+10*rounds+i,64+rounds,77,52);
+                        frame.Readings[i]=current;
+                        frame.States[i]=new FanState(false,160+rounds,current);
+                    }
+                }
+                if(fault=="delayed")
+                {
+                    if(rounds<=3) frame.States[0]=new FanState(true,cpu.Command,cpu.Feedback);
+                    if(rounds<=5) frame.States[1]=new FanState(true,sys.Command-1,sys.Feedback);
+                    if(rounds<=6) frame.Readings[2]=new FanReading(2300,65,54,41);
+                }
+                if(fault=="read retry")
+                {
+                    if(rounds==2) errors[1]="接口报告缺失";
+                    if(rounds==3) throw new TimeoutException("总线忙");
+                }
+                if(fault=="manual mismatch")
+                {
+                    frame.States[0]=new FanState(true,cpu.Command,cpu.Feedback);
+                    frame.States[1]=new FanState(true,sys.Command+1,sys.Feedback);
+                    var duty=new FanReading(962,31,49,41);
+                    frame.Readings[2]=duty;
+                    frame.States[2]=new FanState(true,frame.States[2].Command,duty);
+                    frame.States[3]=new FanState(false,frame.States[3].Command,frame.States[3].Feedback);
+                }
+                if(fault=="mode changed")
+                {
+                    if(rounds<=2) frame.Readings[2]=null;
+                    else frame.States[0]=new FanState(true,cpu.Command,cpu.Feedback);
+                }
+                if(fault=="one bad lane") errors[1]="接口报告缺失";
+                if(fault=="no pair" && rounds%2==0) frame.Readings[1]=null;
+                if(fault=="unstable sensor")
+                    frame.Readings[0]=new FanReading(rounds%2==0?855:1065,26,49,41);
+                if(fault=="stalled" || fault=="manual rpm")
+                {
+                    int id=fault=="stalled"?0:1;
+                    var rpm=new FanReading(id==0?0:1880,26+id,49,41);
+                    frame.Readings[id]=rpm;
+                    frame.States[id]=new FanState(id!=0,frame.States[id].Command,rpm);
+                }
+                if(fault=="unstable" && rounds%2==0)
+                {
+                    var fast=new FanReading(2400,72,63,48);
+                    frame.Readings[0]=fast;
+                    frame.States[0]=new FanState(false,183,fast);
+                }
+                if(fault=="expired") rig.Time+=ProbeChannel.SampleMs+1;
+            };
+            using(var engine=new ManualEngine((m,p)=>rig,rig.Reply,false,true))
+            {
+                engine.Reading=f=>{frames++;};
+                var result=engine.RunDirect(plans,()=>frames>=1 || rig.Time>5000,delegate{});
+                bool ok=fault=="automatic load" || fault=="delayed" || fault=="read retry";
+                Assert(result.Ok==ok && result.Recovery==(ok ? FanRecovery.Restored : FanRecovery.Uncertain),
+                    "full bank recovery "+fault+" "+result.Summary);
+                Assert(bounded && rounds>=2 && rig.Time-start<=15000 && rig.Ends==1 &&
+                    rig.Slots.All(i=>rig.At(i).Stops==1 && rig.At(i).DirectStarts==1 && rig.At(i).Starts==0 &&
+                        rig.At(i).AccessUntil==0),"one shared window, no extra writes "+fault);
+                if(fault=="automatic load") Assert(rounds==2 && rig.Time-start==500 &&
+                    result.Summary.Contains("SYS_FAN1  ·  已恢复原自动模式  ·  1871 RPM / 66%"),
+                    "fresh firmware curve, not login RPM or software command");
+                if(fault=="delayed") Assert(rounds==8,"late mode, command and output require two new samples");
+                if(fault=="read retry") Assert(rounds==5,"bad reads interrupt consecutive checks");
+                if(fault=="manual mismatch") Assert(result.Summary.Contains("应为自动模式") &&
+                    result.Summary.Contains("原手动指令") && result.Summary.Contains("输出未回到原手动指令") &&
+                    result.Summary.Contains("应为手动模式") && result.Summary.Contains("962 RPM / 31%"),
+                    "per-lane mode, raw command, duty and observed values "+result.Summary);
+                if(fault=="one bad lane") Assert(result.Summary.Contains("SYS_FAN1  ·  未能核实恢复，回读失败，接口报告缺失") &&
+                    result.Summary.Contains("CPU_FAN  ·  已恢复") && result.Summary.Contains("SYS_FAN2  ·  已恢复") &&
+                    result.Summary.Contains("SYS_FAN4  ·  已恢复"),"local report error does not mask peers");
+                if(fault=="expired") Assert(result.Summary.Contains("采样超时"),"late reads rejected");
+                if(fault=="release") Assert(result.Summary.Contains("释放失败") && rounds==2,
+                    "good readbacks must not hide a release failure");
+            }
+        }
+    }
+
+    private static void IntegratedWaitTests()
+    {
+        foreach (bool early in new[]{true,false})
+        {
+            var session=new IntegratedFan();
+            if(early) session.Interrupt();
+            using(var ready=new ManualResetEvent(false))
+            {
+                var worker=new Thread(()=>{ready.Set();session.WaitForInterrupt(10000);});
+                worker.IsBackground=true;
+                worker.Start();
+                Assert(ready.WaitOne(2000),"session wait thread");
+                if(!early)
+                {
+                    Assert(SpinWait.SpinUntil(()=>(worker.ThreadState & ThreadState.WaitSleepJoin)!=0,2000),
+                        "session entered wait");
+                    session.Interrupt();
+                }
+                Assert(worker.Join(2000),"no lost session interruption "+early);
+            }
+        }
+        var plans=Enumerable.Range(0,4).Select(i=>AutoLine("cpu@20/20:20,100:100").Target).ToArray();
+        foreach(string scenario in new[]{"normal","early wake","suspend","late","conflict"})
+        {
+            var rig=new ManualRig(15);
+            var waits=new List<int>();
+            var frames=new List<long>();
+            bool stopped=false;
+            using(var engine=new ManualEngine((m,p)=>rig,rig.Reply,false,true))
+            {
+                engine.Reading=f=>frames.Add(rig.Time);
+                var result=engine.RunDirect(plans,()=>stopped || frames.Count>=2 || rig.Time>10000,delegate{},ms=>{
+                    waits.Add(ms);
+                    if(scenario=="conflict") rig.Fault="conflict";
+                    if(scenario=="suspend") stopped=true;
+                    else if(scenario=="late") rig.Time+=2001;
+                    else rig.Time+=(scenario=="early wake" && waits.Count==1) ? 300 : ms;
+                });
+                Assert(result.Ok==(scenario!="late" && scenario!="conflict") && result.Recovery==FanRecovery.Restored &&
+                    rig.Released.SequenceEqual(new[]{3,2,1,0}),"session wait restores "+scenario+" "+result.Summary);
+                Assert(waits.SequenceEqual(scenario=="early wake" ? new[]{1000,700} : new[]{1000}),
+                    "session waits until deadline "+scenario);
+                if(scenario=="late" || scenario=="suspend" || scenario=="conflict")
+                    Assert(frames.Count==1,"no frame after interrupt or timeout "+scenario);
+                else Assert(frames.Count==2 && frames[1]-frames[0]==1000,"one second session interval "+scenario);
+            }
+        }
+    }
+
     private static void ManualTests()
     {
         DelayedTelemetry();
@@ -864,6 +1029,8 @@ internal static partial class ProbeTests
         DirectTests();
         DiscoveryTests();
         IntegratedTests();
+        IntegratedWaitTests();
+        BoardRecoveryTests();
         var monitor=new ManualRig(0);
         using(var e=new ManualEngine(m=>monitor,monitor.Reply))
         {

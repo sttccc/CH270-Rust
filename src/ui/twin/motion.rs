@@ -1,6 +1,6 @@
 //! Interruptible, wall-clock camera moves. Only the view owns this state.
 //! There is no animation timer while the view is at rest.
-use super::{Angle, Camera, Instant, Part, V, View, WIDTH, mesh, raster};
+use super::{Angle, Camera, FanSlot, Instant, Part, V, View, WIDTH, mesh, raster};
 use std::{
     f32::consts::{PI, TAU},
     time::Duration,
@@ -347,19 +347,14 @@ impl View {
     }
 
     fn aim_board(&mut self, part: Part, rear: bool, ms: u64) {
-        let (yaw, pitch, zoom) = if rear {
-            (PI - 0.17, -0.14, 1.99)
-        } else if part == Part::Storage {
-            (0.10, -0.13, 2.04)
-        } else {
-            (0.16, -0.39, 2.02)
-        };
+        // All three inspectors share one PCB frame. Only the selected part
+        // and its readouts change when moving between the front-side tabs.
         self.goto(
             Camera {
-                yaw,
-                pitch,
-                zoom,
-                offset: (-182., 12.),
+                yaw: if rear { PI - 0.14 } else { 0.14 },
+                pitch: 0.10,
+                zoom: 2.02,
+                offset: (-182., 20.),
                 clearance: 1.,
                 ..Default::default()
             },
@@ -369,7 +364,7 @@ impl View {
     }
 
     pub fn flip_board(&mut self) {
-        if matches!(self.selected, Part::Board | Part::Storage) {
+        if super::is_board_view(self.selected) {
             self.aim_board(self.selected, !self.board_rear(), 540);
         }
     }
@@ -408,22 +403,36 @@ impl View {
             self.goto(Self::card_pose(), Part::Gpu, 480);
             return;
         }
-        if matches!(part, Part::Board | Part::Storage) {
-            // Preserve the active side when selecting a slot or switching tabs.
-            let rear = self.board_rear() && (self.camera.clearance == 1. || x != 0 || y != 0);
-            self.aim_board(part, rear, 380);
+        if super::is_board_view(part) {
+            // DIMMs are on the front even when arriving from a rear M.2 slot.
+            let rear = part != Part::Memory
+                && self.board_rear()
+                && (self.camera.clearance == 1. || x != 0 || y != 0);
+            let flip = self.camera.clearance == 1. && rear != self.board_rear();
+            self.aim_board(part, rear, if flip { 540 } else { 380 });
             return;
         }
         // Aim at an actual point on the part rather than enlarging a bitmap.
         // Keep the plan/elevation orientation when inspecting a dimension.
         let (mut pin, yaw, pitch, zoom) = match part {
             Part::Fan => (V(-26., -100., 23.), 0.12, -0.52, 1.90),
-            Part::Memory => (V(-28., 23., -39.), 0.05, 0.045, 1.68),
             Part::Psu => (mesh::PSU_CENTER, 0.14, 0.09, 1.42),
             // Frame the whole underside, including the feet around the intake.
             Part::Bottom => (V(0., -207., 0.), 0.20, -1.09, 1.57),
-            Part::Top => (V(2., 218.5, 41.), 0.19, 1.02, 1.32),
-            Part::Side => (V(-131., 15., 36.), -1.08, 0.15, 1.32),
+            Part::Top => (
+                (mesh::TOP_FANS[0] + mesh::TOP_FANS[1]) * 0.5,
+                0.19,
+                1.02,
+                1.32,
+            ),
+            Part::Side => (
+                (mesh::fan_center(self.layout, FanSlot::SideUpper)
+                    + mesh::fan_center(self.layout, FanSlot::SideLower))
+                    * 0.5,
+                -1.08,
+                0.15,
+                1.32,
+            ),
             Part::Case => (V::default(), 0.60, 0.27, 1.03),
             _ => return,
         };

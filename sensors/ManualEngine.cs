@@ -43,6 +43,8 @@ internal abstract class ManualBank : IDisposable
         Slots = Enumerable.Range(0, 4).Where(i => (mask & (1 << i)) != 0).ToArray();
     }
     internal abstract ManualFrame Sample(bool inspect);
+    // A bad lane must not hide the feedback of its neighbours on shutdown.
+    internal virtual ManualFrame SampleRecovery(string[] errors) { return Sample(true); }
     internal virtual void PrepareDirect(int[] duties) { throw new NotSupportedException(); }
     public abstract void Dispose();
 }
@@ -530,12 +532,13 @@ internal sealed class ManualEngine : IDisposable
 
     internal ProbeResult Run(ManualTarget[] initial, Func<bool> stop, Action<string> progress)
     {
-        return RunCore(initial, stop, progress, false);
+        return RunCore(initial, stop, progress, false, null);
     }
 
-    internal ProbeResult RunDirect(ManualTarget[] initial, Func<bool> stop, Action<string> progress)
+    internal ProbeResult RunDirect(ManualTarget[] initial, Func<bool> stop, Action<string> progress,
+        Action<int> waitForInterrupt = null)
     {
-        return RunCore(initial == null ? null : (ManualTarget[])initial.Clone(), stop, progress, true);
+        return RunCore(initial == null ? null : (ManualTarget[])initial.Clone(), stop, progress, true, waitForInterrupt);
     }
 
     private void RetryExchange(string request)
@@ -567,7 +570,8 @@ internal sealed class ManualEngine : IDisposable
         }
     }
 
-    private ProbeResult RunCore(ManualTarget[] initial, Func<bool> stop, Action<string> progress, bool direct)
+    private ProbeResult RunCore(ManualTarget[] initial, Func<bool> stop, Action<string> progress,
+        bool direct, Action<int> waitForInterrupt)
     {
         var touched = new List<int>();
         bool linked = false, activated = false, verified = false;
@@ -676,7 +680,16 @@ internal sealed class ManualEngine : IDisposable
             {
                 if (!first)
                 {
-                    while (!stop() && Now-previous < 1000) Clock.Wait(40);
+                    // Integrated sessions signal a lock or suspend immediately.
+                    // A legacy caller with only a cancellation predicate must
+                    // keep polling it. Neither path changes the next deadline.
+                    while (!stop())
+                    {
+                        long remaining=1000-(Now-previous);
+                        if (remaining<=0) break;
+                        if (waitForInterrupt==null) Clock.Wait(40);
+                        else waitForInterrupt((int)remaining);
+                    }
                     CheckStop(stop);
                     if (Now-previous>2000) throw new TimeoutException("调速采样间隔过长。");
                     Limits(stop,ProbeChannel.SampleMs);
@@ -749,47 +762,126 @@ internal sealed class ManualEngine : IDisposable
         var recovery=activated && touched.Count==4 && verified ? FanRecovery.Restored : FanRecovery.Uncertain;
         if (integrated && recovery==FanRecovery.Uncertain && issue==null)
             issue="接管未完整完成，请核对各路恢复状态。";
-        return new ProbeResult(issue==null, issue==null ? restored : issue+"\r\n"+restored,recovery);
+        return new ProbeResult(issue==null, issue==null ? restored : Brief(issue)+"\r\n"+restored,recovery);
+    }
+
+    private static string Brief(string message)
+    {
+        if (String.IsNullOrWhiteSpace(message)) return "未说明原因";
+        message=message.Replace('\r',' ').Replace('\n',' ').Replace('\0',' ');
+        return message.Length>60 ? message.Substring(0,59)+"…" : message;
+    }
+
+    // A firmware curve may have moved since takeover hours ago. Verify the
+    // mode bit and *current* tach/PWM feedback twice. A manual setting has a
+    // fixed command, so it must also match the original register and output.
+    private sealed class RecoveryLane
+    {
+        private readonly FanState before;
+        private FanReading? previous;
+        private FanReading previousLive;
+        private string reason="未取得回读", detail="";
+        internal bool Stable { get { return reason==null; } }
+        internal RecoveryLane(FanState state) { before=state; }
+
+        private static string Mode(bool manual) { return manual ? "手动" : "自动"; }
+        private static string Values(FanReading r) { return r.Rpm+" RPM / "+r.Duty+"%"; }
+        private static bool Consistent(FanReading a,FanReading b)
+        {
+            return Probe.Settled(a,b) && Math.Abs(a.Duty-b.Duty)<=3;
+        }
+        private string Mismatch(FanReading live,FanState state)
+        {
+            var raw=state.Feedback;
+            live.Check(true);
+            raw.Check(true);
+            if (state.Manual!=before.Manual) return "应为"+Mode(before.Manual)+"模式";
+            if (before.Manual)
+            {
+                if (state.Command!=before.Command) return "原手动指令为 "+before.Command;
+                if (Math.Abs(before.Command/2.55-raw.Duty)>2 || Math.Abs(before.Command/2.55-live.Duty)>2)
+                    return "输出未回到原手动指令";
+                if (!Consistent(before.Feedback,raw) || !Consistent(before.Feedback,live))
+                    return "未回到原手动反馈 "+Values(before.Feedback);
+            }
+            if (!Consistent(live,raw)) return "采样 "+Values(live)+" 与寄存器不一致";
+            return null;
+        }
+
+        internal void Observe(ManualFrame frame,int i,string error)
+        {
+            var last=previous;
+            previous=null;
+            var reading=frame==null ? null : frame.Readings[i];
+            detail=reading.HasValue ? "  ·  "+Values(reading.Value) : "";
+            if (error!=null) { reason="回读失败，"+Brief(error); return; }
+            if (!reading.HasValue) { reason="缺少转速或占空比"; return; }
+            var state=frame.States[i];
+            detail="  ·  "+Mode(state.Manual)+(state.Manual ? " 指令 "+state.Command : "")+
+                "  ·  "+Values(state.Feedback);
+            try { reason=Mismatch(reading.Value,state); }
+            catch (Exception e) { reason=Brief(e.Message); }
+            if (reason!=null) return;
+            previous=state.Feedback;
+            if (!last.HasValue) reason="连续有效回读不足两次";
+            else if (!Consistent(last.Value,state.Feedback) || !Consistent(previousLive,reading.Value))
+                reason="转速或占空比仍在变化";
+            previousLive=reading.Value;
+        }
+
+        internal string Summary(Exception releaseError)
+        {
+            if (releaseError==null && Stable) return "已恢复原"+Mode(before.Manual)+"模式  ·  "+Values(previous.Value);
+            string why=releaseError==null ? reason : "释放失败，"+Brief(releaseError.Message)+(Stable ? "" : "，"+reason);
+            return "未能核实恢复，"+why+detail;
+        }
     }
 
     private string Release(List<int> touched, Action<string> progress, ref string issue,out bool verified)
     {
-        verified=true;
-        var failures = new HashSet<int>();
+        var failures = new Exception[4];
         // No UI, prompt, IPC or telemetry between independent release attempts.
         for (int n=touched.Count-1;n>=0;n--)
         {
             int i = touched[n];
             try { bank.Channels[i].Release(); }
-            catch (Exception) { failures.Add(i); }
+            catch (Exception e) { failures[i]=e; }
         }
-        var lines = new List<string>();
-        foreach (int i in touched)
+
+        // One read-only window for the whole board, including bus waits.
+        // Recheck even earlier successes while another lane is still settling.
+        long start=Now, deadline=start+Probe.RecoveryMs;
+        var lanes=new RecoveryLane[4];
+        foreach (int i in touched) lanes[i]=new RecoveryLane(original[i]);
+        while (Now<deadline)
         {
-            var ch = bank.Channels[i];
-            string name = ManualBank.Names[i];
-            try
+            var errors=new string[4];
+            long began=Now;
+            Limits(null,(int)Math.Max(1,Math.Min(ProbeChannel.SampleMs,deadline-began)));
+            ManualFrame frame=null;
+            try { frame=bank.SampleRecovery(errors); }
+            catch (Exception e)
             {
-                var before = original[i];
-                FanReading? end;
-                bool stable = Probe.ObserveRecovery(ch,before,true,
-                    message => progress(name+"  ·  "+message),out end);
-                var after = ch.Inspect();
-                after.Feedback.Check(true);
-                if (stable && !failures.Contains(i) && Same(before,after) && end.HasValue &&
-                    Probe.Settled(end.Value,after.Feedback) &&
-                    (!before.Manual || Math.Abs(after.Feedback.Duty-before.Command/2.55)<=2))
-                {
-                    lines.Add(name+"  ·  已恢复原"+(before.Manual?"手动":"自动")+"模式  ·  "+
-                        after.Feedback.Rpm+" RPM  ·  "+after.Feedback.Duty+"%");
-                    continue;
-                }
+                foreach (int i in touched) errors[i]=e.Message ?? "主板回读异常";
             }
-            catch (Exception) { }
-            verified=false;
-            issue = issue ?? "部分接口未确认恢复。请立即核对转速和模式。";
-            lines.Add(name+"  ·  未能核实恢复，请检查接口。");
+            finally { Limits(null,0); }
+            long end=Now;
+            bool stale=end>=deadline || end-began>=ProbeChannel.SampleMs;
+            foreach (int i in touched) lanes[i].Observe(frame,i,stale ? "采样超时" : errors[i]);
+            int settled=touched.Count(i=>lanes[i].Stable);
+            if (settled==touched.Count) break;
+            if (progress!=null)
+            {
+                try { progress(Probe.RecoveryLabel+"  ·  反馈稳定 "+settled+" / "+touched.Count); }
+                catch (Exception e) { issue=issue ?? Brief(e.Message); progress=null; }
+            }
+            // Don't schedule a final poll if a repeat of the last sample
+            // would already overrun the shared window.
+            if (deadline-Now<=500+Math.Min(ProbeChannel.SampleMs,end-began)) break;
+            Clock.Wait(500);
         }
-        return String.Join("\r\n",lines);
+        verified=touched.All(i=>failures[i]==null && lanes[i].Stable);
+        if (!verified) issue=issue ?? "部分接口未确认恢复。请立即核对转速和模式。";
+        return String.Join("\r\n",touched.Select(i=>ManualBank.Names[i]+"  ·  "+lanes[i].Summary(failures[i])));
     }
 }

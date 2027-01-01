@@ -24,18 +24,29 @@ pub fn from_wide(buf: &[u16]) -> String {
 }
 
 pub fn instance_lock() -> io::Result<OwnedHandle> {
+    exclusive(
+        w!("Local\\Ch270Rust.ScreenWriter"),
+        "已有 CH270 控制程序在运行",
+    )
+}
+
+pub(crate) fn idle_fans() -> io::Result<OwnedHandle> {
+    exclusive(
+        w!("Global\\CH270.MS7E92.SingleFan"),
+        "风扇控制会话尚未退出，未切换登录任务。",
+    )
+}
+
+fn exclusive(name: windows_sys::core::PCWSTR, reason: &'static str) -> io::Result<OwnedHandle> {
     unsafe {
-        let handle = CreateMutexW(null(), 0, w!("Local\\Ch270Rust.ScreenWriter"));
+        let handle = CreateMutexW(null(), 0, name);
         let code = GetLastError();
         if handle.is_null() {
             return Err(io::Error::from_raw_os_error(code as i32));
         }
         let lock = OwnedHandle::from_raw_handle(handle);
         if code == ERROR_ALREADY_EXISTS {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "已有 CH270 控制程序在运行",
-            ));
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, reason));
         }
         Ok(lock)
     }

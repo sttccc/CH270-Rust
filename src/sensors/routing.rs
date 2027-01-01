@@ -24,7 +24,8 @@ fn curve_temperature(snap: &Snapshot, settings: &Settings, target: Target) -> Op
         // Preview must instead go blank if the requested point cannot be found.
         let mut matches = snap.points_for(hardware).filter(|p| &p.id == id);
         let p = matches.next()?;
-        return (matches.next().is_none() && target.accepts(p)).then_some(p.value as f32);
+        return (matches.next().is_none() && target.accepts(p) && p.value != 0.)
+            .then_some(p.value as f32);
     }
     let (complete, labels) = match target {
         Target::CpuTemp if snap.group(hardware).source == Some(Source::DeepCool) => {
@@ -34,9 +35,6 @@ fn curve_temperature(snap: &Snapshot, settings: &Settings, target: Target) -> Op
         Target::GpuTemp => (snap.gpu, metrics::GPU_TEMPERATURES),
         _ => return None,
     };
-    if let Some(m) = complete {
-        return Some(m.temp_c);
-    }
     for &label in labels {
         // Individual core extrema are not a substitute for package temperature.
         if label == "Core Max" {
@@ -51,7 +49,42 @@ fn curve_temperature(snap: &Snapshot, settings: &Settings, target: Target) -> Op
                 .then_some(p.value as f32);
         }
     }
-    None
+    // Some providers expose primary metrics without individual points.
+    // Avoid bypassing the ambiguity and zero checks above on a full frame.
+    complete.filter(|m| m.temp_c != 0.).map(|m| m.temp_c)
+}
+
+fn point_prefix(source: Source, group: Hardware) -> String {
+    format!("{source:?}/{group:?}/")
+}
+
+// A valid custom clock on this very provider can complete the frequency
+// page. Check before auto fallback or re-enumeration discards the group.
+pub(super) fn cpu_ready(settings: &Settings, frame: &Snapshot, source: Source) -> bool {
+    let Some(cpu) = frame.cpu else {
+        return false;
+    };
+    if settings.page() != Page::CpuClock || cpu.mhz > 0 {
+        return true;
+    }
+    let Some(id) = settings
+        .sensors
+        .bindings
+        .get(&Target::CpuClock)
+        .and_then(|id| id.strip_prefix(&point_prefix(source, Hardware::Cpu)))
+    else {
+        return false;
+    };
+    let mut matches = frame.points_for(Hardware::Cpu).filter(|p| p.id == id);
+    matches.next().is_some_and(|p| Target::CpuClock.accepts(p)) && matches.next().is_none()
+}
+
+pub(super) fn fans_ready(settings: &Settings, frame: &Snapshot) -> bool {
+    if settings.page() == Page::CpuFan {
+        frame.fans.contains_key(&settings.fan)
+    } else {
+        !frame.fans.is_empty()
+    }
 }
 
 // A provider is read at most once per tick. Coherence is per group: e.g.
@@ -113,15 +146,14 @@ pub(super) fn resolve(
                 continue;
             }
         };
+        let mut selected: [Option<String>; 6] = Default::default();
         for h in Hardware::ALL {
             let i = h as usize;
             if !wanted[i] {
                 continue;
             }
             let ready = match h {
-                Hardware::Cpu => frame
-                    .cpu
-                    .is_some_and(|cpu| settings.page() != Page::CpuClock || cpu.mhz > 0),
+                Hardware::Cpu => cpu_ready(settings, &frame, source),
                 Hardware::Gpu => frame.gpu.is_some(),
                 Hardware::Board => {
                     let b = &frame.board;
@@ -131,23 +163,14 @@ pub(super) fn resolve(
                 }
                 Hardware::Storage => !frame.disks.is_empty(),
                 Hardware::Memory => frame.memory != MemoryDetail::default(),
-                Hardware::Fans => {
-                    if settings.page() == Page::CpuFan {
-                        frame.fans.contains_key(&settings.fan)
-                    } else {
-                        !frame.fans.is_empty()
-                    }
-                }
+                Hardware::Fans => fans_ready(settings, &frame),
             };
-            let partial = frame.points_for(h).next().is_some()
-                || match h {
-                    Hardware::Cpu => frame.cpu.is_some(),
-                    Hardware::Fans => !frame.fans.is_empty(),
-                    _ => false,
-                };
             let score = if ready {
                 3
-            } else if partial {
+            } else if (h == Hardware::Cpu && frame.cpu.is_some())
+                || (h == Hardware::Fans && !frame.fans.is_empty())
+                || frame.points_for(h).next().is_some()
+            {
                 2
             } else if h == Hardware::Fans && source == Source::PawnIo && !frame.controls.is_empty()
             {
@@ -176,16 +199,8 @@ pub(super) fn resolve(
                 ..Default::default()
             };
             best[i] = score;
-            rows[i] = frame
-                .points_for(h)
-                .cloned()
-                .map(|mut point| {
-                    if !point.id.is_empty() {
-                        point.id = format!("{source:?}/{h:?}/{}", point.id);
-                    }
-                    point
-                })
-                .collect();
+            rows[i].clear();
+            selected[i] = Some(point_prefix(source, h));
             match h {
                 Hardware::Cpu => {
                     result.cpu = frame.cpu;
@@ -206,6 +221,17 @@ pub(super) fn resolve(
                     };
                 }
                 Hardware::Storage => result.disks = std::mem::take(&mut frame.disks),
+            }
+        }
+        // Move the chosen rows in one pass. Groups replaced by a more
+        // complete provider cannot retain stale rows from the first one.
+        for mut point in frame.points {
+            let i = point.hardware as usize;
+            if let Some(prefix) = &selected[i] {
+                if !point.id.is_empty() {
+                    point.id.insert_str(0, prefix);
+                }
+                rows[i].push(point);
             }
         }
     }
@@ -234,9 +260,6 @@ pub(super) fn resolve(
         curve_temperature(&result, settings, Target::CpuTemp),
         curve_temperature(&result, settings, Target::GpuTemp),
     ));
-    if settings.page() == Page::CpuClock && result.cpu.is_some_and(|m| m.mhz > 0) {
-        result.groups[Hardware::Cpu as usize].issue = None;
-    }
     result
 }
 
@@ -314,6 +337,39 @@ mod tests {
             Ok(metrics::snapshot(std::slice::from_ref(&partial)))
         });
         assert_eq!(snap.curve_temperatures().0, None);
+    }
+
+    #[test]
+    fn full_frames_do_not_override_ambiguous_or_zero_curve_inputs() {
+        let mut settings = Settings {
+            source: Source::PawnIo,
+            ..Default::default()
+        };
+        let mut duplicate = cpu(36.);
+        duplicate
+            .readings
+            .push(("Temperature".into(), "cpu package".into(), 51.));
+        let gpu: metrics::Device = serde_json::from_str(
+            r#"{"kind":"Gpu","name":"GPU","readings":[
+                ["Temperature","GPU Core",0],["Power","GPU Power",22],
+                ["Load","GPU Core Load",3],["Clock","GPU Clock",2090]
+            ]}"#,
+        )
+        .unwrap();
+        let frame = metrics::snapshot(&[duplicate, gpu]);
+        let sample = |s: &Settings| resolve(s, false, None, |_| Ok(frame.clone()));
+        let snap = sample(&settings);
+        assert!(snap.cpu.is_some() && snap.gpu.is_some());
+        assert_eq!(snap.curve_temperatures(), (None, None));
+        let temp = snap
+            .points_for(Hardware::Gpu)
+            .find(|p| p.kind == Kind::Temperature)
+            .unwrap();
+        settings
+            .sensors
+            .bindings
+            .insert(Target::GpuTemp, temp.id.clone());
+        assert_eq!(sample(&settings).curve_temperatures(), (None, None));
     }
 
     #[test]
@@ -687,6 +743,56 @@ mod tests {
             }
         }
         assert_eq!(duplicates, 2);
+    }
+
+    #[test]
+    fn bound_cpu_clock_prevents_unnecessary_fallback_and_reenumeration() {
+        let mut s = Settings {
+            cpu_field: CpuField::Clock,
+            ..Default::default()
+        };
+        let mut d = cpu(36.);
+        d.readings
+            .push(("Clock".into(), "Custom Clock".into(), 4321.));
+        let mut primary = metrics::snapshot(&[d]);
+        primary.gpu = Some(Metrics::default());
+        primary.fans.insert("CPU".into(), 1110);
+        primary.memory.load = Some(33.);
+        primary.board.cpu_c = Some(43.);
+        let clock = primary
+            .points
+            .iter()
+            .find(|p| p.kind == Kind::Clock)
+            .unwrap();
+        s.sensors
+            .bindings
+            .insert(Target::CpuClock, format!("PawnIo/Cpu/{}", clock.id));
+        assert!(!cpu_ready(&s, &primary, Source::Hwinfo));
+        let mut health = CollectorHealth::default();
+        for _ in 0..4 {
+            assert!(!health.restart(&s, &primary, Instant::now()));
+        }
+        let snap = resolve(&s, false, None, |source| {
+            assert_eq!(source, Source::PawnIo);
+            Ok(primary.clone())
+        });
+        assert_eq!(snap.cpu.unwrap().mhz, 4321);
+        assert!(snap.group(Hardware::Cpu).issue.is_none());
+        assert!(snap.group(Hardware::Cpu).note.is_none());
+
+        primary.points.clear();
+        let mut backup = cpu(42.);
+        backup
+            .readings
+            .push(("Clock".into(), "CPU Clock".into(), 4500.));
+        let snap = resolve(&s, false, None, |source| match source {
+            Source::PawnIo => Ok(primary.clone()),
+            Source::Hwinfo => Ok(metrics::snapshot(std::slice::from_ref(&backup))),
+            _ => panic!(),
+        });
+        assert_eq!(snap.cpu.unwrap().mhz, 4500);
+        assert_eq!(snap.group(Hardware::Cpu).source, Some(Source::Hwinfo));
+        assert!(snap.group(Hardware::Cpu).note.is_some());
     }
 
     #[test]

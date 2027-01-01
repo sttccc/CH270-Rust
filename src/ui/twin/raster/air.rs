@@ -47,6 +47,9 @@ impl Port {
                     _ => (Part::Side, [Y, Z]),
                 };
                 let r = layout.diameter(slot) as f32 * 0.475;
+                // The original plume included a 25 mm housing. Keep the same
+                // distance beyond each face, including in the isolated view.
+                let reach = r * if isolated { 1.23 } else { 1.34 } - 12.5;
                 let (center, plane) = if isolated {
                     (V::default(), [X, Y])
                 } else {
@@ -56,7 +59,7 @@ impl Port {
                     center,
                     plane,
                     radius: r * 0.84,
-                    half: r * if isolated { 1.23 } else { 1.34 },
+                    half: f32::from(layout.thickness(slot)) * 0.5 + reach,
                     intake: layout.positions[slot as usize].intake(),
                 })
             }

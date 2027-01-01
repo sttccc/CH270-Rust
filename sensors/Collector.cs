@@ -1,5 +1,5 @@
 // Small process boundary for the .NET Framework build of LibreHardwareMonitor.
-// Stdin accepts "read", "read+storage" or EOF. One JSON object per reply.
+// Stdin accepts "read", "read+storage", "read+tray" or EOF. One JSON object per reply.
 using System;
 using System.Collections.Generic;
 using System.Security.Cryptography;
@@ -48,14 +48,34 @@ internal static class Collector
         catch (Exception ex) { errors.Add("Control " + ex.GetType().Name); }
     }
 
-    private static void ReadDevice(IHardware hw, List<object> devices, List<string> errors)
+    // Only omit detailed loads if a usable aggregate remains on this device.
+    // A partial device can still affect source selection. Leave large groups
+    // intact too: Rust marks >512 points as ambiguous for sensor bindings.
+    private static string TrayLoadPrefix(HardwareType kind, ISensor[] sensors)
+    {
+        bool cpu = kind == HardwareType.Cpu;
+        if (sensors.Length > 512 || (!cpu && kind != HardwareType.GpuNvidia &&
+            kind != HardwareType.GpuAmd && kind != HardwareType.GpuIntel)) return null;
+        foreach (ISensor s in sensors)
+        {
+            if (s.SensorType != SensorType.Load) continue;
+            if (cpu ? s.Name != "CPU Total" : s.Name != "GPU Core" && s.Name != "GPU D3D Usage") continue;
+            float? load = s.Value;
+            if (load >= 0 && load <= 100) return cpu ? "CPU Core #" : "D3D";
+        }
+        return null;
+    }
+
+    private static void ReadDevice(IHardware hw, List<object> devices, List<string> errors, bool tray = false)
     {
         try
         {
             hw.Update();
             var rows = new List<object>();
             var controls = new List<object>();
-            foreach (ISensor s in hw.Sensors)
+            ISensor[] sensors = hw.Sensors;
+            string omit = tray ? TrayLoadPrefix(hw.HardwareType, sensors) : null;
+            foreach (ISensor s in sensors)
             {
                 switch (s.SensorType)
                 {
@@ -74,6 +94,8 @@ internal static class Collector
                     case SensorType.Data:
                     case SensorType.SmallData:
                     case SensorType.Throughput:
+                        if (omit != null && s.SensorType == SensorType.Load &&
+                            s.Name != null && s.Name.StartsWith(omit, StringComparison.Ordinal)) break;
                         float? value = s.Value;
                         if (value.HasValue && !float.IsNaN(value.Value) && !float.IsInfinity(value.Value))
                             rows.Add(new object[] { s.SensorType.ToString(), s.Name, value.Value });
@@ -98,7 +120,12 @@ internal static class Collector
             errors.Add(hw.HardwareType + " " + ex.GetType().Name);
         }
         foreach (IHardware sub in hw.SubHardware)
-            ReadDevice(sub, devices, errors);
+            ReadDevice(sub, devices, errors, tray);
+    }
+
+    private static bool CanRead(string command)
+    {
+        return command == "read" || command == "read+storage" || command == "read+tray";
     }
 
     private static int Main(string[] args)
@@ -122,7 +149,7 @@ internal static class Collector
         try
         {
             string command = Console.ReadLine();
-            if (command != "read" && command != "read+storage") return 0;
+            if (!CanRead(command)) return 0;
             if (!PawnIo.IsInstalled)
             {
                 Console.WriteLine(json.Serialize(new { admin, error = "missing" }));
@@ -153,10 +180,10 @@ internal static class Collector
                     if (storage != pc.IsStorageEnabled) pc.IsStorageEnabled = storage;
                 }
                 catch (Exception ex) { errors.Add("Storage " + ex.GetType().Name); }
-                foreach (IHardware hw in pc.Hardware) ReadDevice(hw, devices, errors);
-                Console.WriteLine(json.Serialize(new { admin, driver, library, devices, errors }));
+                foreach (IHardware hw in pc.Hardware) ReadDevice(hw, devices, errors, command == "read+tray");
+                Console.WriteLine(json.Serialize(new { admin, driver, library, devices, errors, supports_tray = true }));
                 command = Console.ReadLine();
-            } while (command == "read" || command == "read+storage");
+            } while (CanRead(command));
             return 0;
         }
         catch (Exception ex)

@@ -1,5 +1,7 @@
 //! Reproducible view timing and optional 32-bit BMP captures, without a window.
-use crate::ui::twin::{Camera, Image, Part, View, display};
+use crate::ui::twin::{Camera, Image, Part, Target, View, display};
+use ch270::chassis::Drive;
+use ch270::model::FanSlot;
 use ch270::model::{Metrics, Quality, Settings, Snapshot};
 use std::{
     fs::File,
@@ -141,7 +143,19 @@ fn fixed_scene() {
     if let Some(dir) = std::env::var_os("CH270_STUDIO_DIR") {
         let dir = Path::new(&dir);
         for name in [
-            "case", "oblique", "card", "pcb", "cpu", "board", "psu", "intake", "cooler", "zoom",
+            "case",
+            "oblique",
+            "card",
+            "pcb",
+            "cpu",
+            "board",
+            "psu",
+            "intake",
+            "cooler",
+            "zoom",
+            "mach-front",
+            "mach-back",
+            "mach-side",
         ] {
             view.reset();
             match name {
@@ -151,6 +165,19 @@ fn fixed_scene() {
                         pitch: 0.36,
                         ..front
                     }
+                }
+                "mach-front" | "mach-back" | "mach-side" => {
+                    view.focus_target(Target::Fan(Drive::Header(FanSlot::TopLeft as usize)));
+                    view.camera = Camera {
+                        yaw: match name {
+                            "mach-back" => 2.73,
+                            "mach-side" => -1.11,
+                            _ => 0.35,
+                        },
+                        pitch: 0.22,
+                        zoom: 3.34,
+                        ..front
+                    };
                 }
                 "card" => view.inspect(Part::Gpu, 0, 0),
                 "pcb" => {

@@ -525,29 +525,88 @@ fn case_fan_hint_stops_repainting_and_layout_reconciles_the_selection() {
 }
 
 #[test]
+fn clicking_a_dimm_opens_the_whole_board_and_restores_the_case() {
+    let mut v = View::default();
+    let original = v.camera;
+    let mut dimm = None;
+    v.draw(480, 316, None, None, |img| {
+        dimm = img
+            .surface_ids()
+            .iter()
+            .position(|&part| part == Part::Memory)
+            .map(|i| ((i % 480) as i32 * 2, (i / 480) as i32 * 2));
+    });
+    let (x, y) = dimm.expect("visible DIMM in case");
+    v.down(x, y, false);
+    assert!(!v.up(x, y));
+    assert_eq!(v.inspector_pose(), Some((Part::Memory, 0)));
+    assert!(!v.board_rear());
+    let front = v.camera;
+    v.draw(480, 316, None, None, |img| {
+        assert!(img.surface_ids().iter().all(|id| matches!(
+            id,
+            Part::Empty
+                | Part::Board
+                | Part::Memory
+                | Part::Storage
+                | Part::CpuPackage
+                | Part::CpuLid
+        )));
+        assert!(img.board_pins[3].is_some());
+        assert_eq!(img.board_tags.len(), 5);
+    });
+    v.inspect(Part::Board, 0, 0);
+    assert_eq!(v.camera, front);
+    v.flip_board();
+    assert!(v.board_rear());
+    v.focus_target(Target::Part(Part::Memory));
+    assert_eq!(v.camera, front);
+    v.flip_board();
+    v.focus_target(Target::Part(Part::Memory));
+    assert_eq!(v.camera, front);
+    assert!(v.dismiss());
+    assert_eq!(v.camera, original);
+}
+
+#[test]
 fn motherboard_and_slots_stay_pickable_on_the_correct_side_at_multiple_scales() {
+    fn check_slots(view: &View) {
+        for &(name, x, y) in &view.cache.borrow().image.board_tags {
+            let Some(slot) = slot_index(name) else {
+                continue;
+            };
+            let (cx, cy) = Image::slot_caption(x, y);
+            for p in [(x, y), (cx, cy), (cx + 75, cy + 39)] {
+                assert_eq!(view.slot_at(p.0, p.1), Some(slot));
+            }
+        }
+    }
+
     let mut v = View::default();
     v.toggle_explode();
     let original = v.camera;
     v.inspect(Part::Board, 0, 0);
+    let board = v.camera;
     let mut rear_slot = (0, 0);
     for (w, h) in [(480, 316), (960, 632), (1200, 790)] {
-        for part in [Part::Board, Part::Storage] {
+        for part in [Part::Board, Part::Memory, Part::Storage] {
             if part != v.selected {
                 v.inspect(part, 0, 0);
             }
             assert!(!v.board_rear());
+            assert_eq!(v.camera, board);
+            assert_eq!(v.selected, part);
             v.draw(w, h, None, None, |img| {
                 let tags = &img.board_tags;
-                if part == Part::Board {
-                    assert!(
-                        img.board_pins.iter().all(Option::is_some),
-                        "{:?}",
-                        img.board_pins
-                    );
-                    let (x, y) = img.board_pins[0].unwrap();
-                    assert_eq!(img.pick(x, y, false), Part::Cpu);
-                }
+                assert!(
+                    img.board_pins.iter().all(Option::is_some),
+                    "{:?} {tags:?}",
+                    img.board_pins
+                );
+                let [cpu, _, _, memory] = img.board_pins.map(Option::unwrap);
+                assert_eq!(img.pick(cpu.0, cpu.1, false), Part::Cpu);
+                assert_eq!(img.pick(memory.0, memory.1, false), Part::Memory);
+                assert!(memory.0 > cpu.0 + 104 && (memory.1 - cpu.1).abs() < 25);
                 assert_eq!(tags.len(), 5, "{tags:?}");
                 let lookup = |label: &str| {
                     let &(_, x, y) = tags.iter().find(|t| t.0 == label).unwrap();
@@ -559,17 +618,22 @@ fn motherboard_and_slots_stay_pickable_on_the_correct_side_at_multiple_scales() 
                     assert_eq!(img.pick(x, y, false), id);
                     (x, y)
                 };
-                let ports = lookup("I/O ↓");
+                let ports = lookup("← I/O");
                 let chip = lookup("B850");
                 let slots = [lookup("M2_1"), lookup("M2_2"), lookup("M2_3")];
-                assert!(slots[0].0 < slots[1].0 && slots[1].0 < slots[2].0);
+                assert!(ports.0 < cpu.0 && chip.0 > cpu.0);
+                assert!(slots.windows(2).all(|s| s[1].1 - s[0].1 >= 40));
                 assert!(
                     slots
                         .iter()
-                        .all(|&(x, y)| x > ports.0 && chip.1 < y && y < ports.1)
+                        .all(|&(x, y)| ports.0 < x && x < chip.0 && cpu.1 < y)
                 );
-                assert!(chip.0 > slots[0].0 && chip.0 < slots[2].0);
+                assert!(chip.1 > slots[0].1 && chip.1 < slots[2].1);
             });
+            let pins = v.cache.borrow().image.board_pins;
+            let (x, y) = pins[3].unwrap();
+            assert_eq!(v.board_target(x, y), Some(Part::Memory));
+            check_slots(&v);
             v.flip_board();
             assert!(v.board_rear());
             assert_eq!(v.selected, part);
@@ -578,11 +642,11 @@ fn motherboard_and_slots_stay_pickable_on_the_correct_side_at_multiple_scales() 
                 assert_eq!(img.board_pins, [None; 4]);
                 let (name, x, y) = img.board_tags[0];
                 assert_eq!(name, "M2_4");
-                assert!(x < 298, "back slot must be on the left in the rear view");
+                assert!(x > 298 && y > 325, "back slot must be at lower right");
                 assert_eq!(img.pick(x, y, false), Part::Storage);
                 rear_slot = (x, y);
             });
-            assert_eq!(v.slot_at(rear_slot.0, rear_slot.1 + 23), Some(3));
+            check_slots(&v);
             v.flip_board();
         }
     }
@@ -745,13 +809,12 @@ fn air_can_reach_the_bottom_fan_through_the_grille_and_base() {
     // A grille texture painted on an unbroken plinth must fail this check.
     for detail in [Detail::Overview, Detail::Full] {
         let mesh = mesh::case_detailed(Default::default(), detail);
+        let underside =
+            mesh::BOTTOM_FAN.1 - f32::from(mesh.layout.thickness(FanSlot::Bottom)) * 0.5;
         let below: Vec<_> = mesh
             .faces
             .iter()
-            .filter(|f| {
-                f.normal.1.abs() > 0.001
-                    && f.vertices.iter().all(|v| v.1 < mesh::BOTTOM_FAN.1 - 12.5)
-            })
+            .filter(|f| f.normal.1.abs() > 0.001 && f.vertices.iter().all(|v| v.1 < underside))
             .collect();
         let mut open = 0;
         for x in -45..45 {
@@ -836,8 +899,8 @@ fn installed_atx_envelope_and_fan_rows_match_both_views() {
         let (top, t) = bounds(Part::Top);
         let (side, s) = bounds(Part::Side);
         for (v, expected) in [
-            (t - top, V(240., 25., 120.)),
-            (s - side, V(25., 360., 120.)),
+            (t - top, V(240., 30., 120.)),
+            (s - side, V(30., 360., 120.)),
         ] {
             assert!((v - expected).dot(v - expected) < 0.00001);
         }
@@ -1147,6 +1210,11 @@ fn editor_navigation_is_independent_of_the_inspected_fan_and_its_face() {
         for x in (0..458).step_by(8) {
             for y in (0..HEIGHT).step_by(8) {
                 let part = cache.image.pick(x, y, false);
+                assert_eq!(
+                    v.pick(x, y),
+                    part,
+                    "hidden labels must not intercept hardware clicks"
+                );
                 if !matches!(part, Part::Top | Part::Side | Part::Bottom | Part::Empty) {
                     assert_eq!(v.editor_slot_at(x, y), None, "{part:?}");
                     assert!(!v.editor_background(x, y), "{part:?}");
@@ -1358,6 +1426,7 @@ fn zoom_detail_has_hysteresis_and_inspectors_ignore_transient_zoom() {
     }
     for (part, focus) in [
         (Part::Board, Part::Board),
+        (Part::Memory, Part::Board),
         (Part::Storage, Part::Board),
         (Part::Gpu, Part::Gpu),
         (Part::Cpu, Part::Cpu),
@@ -1392,7 +1461,12 @@ fn software_closeup_rebuilds_only_selected_groups_and_restores_the_assembly() {
         v.inspect(part, 0, 0);
         draw(&v);
         let cache = v.cache.borrow();
-        assert_eq!(cache.detail, Detail::Focus(part));
+        let focus = if part == Part::Memory {
+            Part::Board
+        } else {
+            part
+        };
+        assert_eq!(cache.detail, Detail::Focus(focus));
         let count = cache.mesh.as_ref().unwrap().faces.len();
         assert!(
             count > initial && count < initial + 13_000,

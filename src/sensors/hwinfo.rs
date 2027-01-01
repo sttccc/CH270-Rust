@@ -92,7 +92,7 @@ fn drive_name(group: &str) -> Option<&str> {
         .map(str::trim)
 }
 
-fn decode(b: &[u8], now: u64) -> io::Result<Snapshot> {
+fn decode(b: &[u8], now: u64, after: u64) -> io::Result<Snapshot> {
     let l = Layout::parse(b)?;
     if l.len > b.len() {
         return Err(invalid());
@@ -103,8 +103,14 @@ fn decode(b: &[u8], now: u64) -> io::Result<Snapshot> {
     } else {
         15
     };
-    if now.abs_diff(poll) > timeout {
+    // The producer timestamps in whole seconds. A poll in the same second
+    // as resume may still belong to the suspended session. After a clock
+    // rollback, never treat a future sample as new either.
+    if poll > now || now - poll > timeout {
         return Err(invalid());
+    }
+    if poll <= after {
+        return Err(io::Error::other("等待 HWiNFO 更新传感器读数"));
     }
 
     // HWiNFO splits a given CPU's package metrics, clocks and total load
@@ -313,7 +319,13 @@ fn read_map(name: &str, mutex: &str) -> io::Result<Vec<u8>> {
         } else {
             let h = OwnedHandle::from_raw_handle(raw);
             match WaitForSingleObject(raw, 100) {
-                WAIT_OBJECT_0 | WAIT_ABANDONED => Some(Guard(h)),
+                WAIT_OBJECT_0 => Some(Guard(h)),
+                WAIT_ABANDONED => {
+                    // We now own the mutex, but the producer may have
+                    // exited between the header and individual readings.
+                    drop(Guard(h));
+                    return Err(invalid());
+                }
                 _ => return Err(io::Error::other("HWiNFO 正忙")),
             }
         }
@@ -327,20 +339,15 @@ fn read_map(name: &str, mutex: &str) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) fn read() -> io::Result<Snapshot> {
+pub(super) fn read(after: Option<SystemTime>) -> io::Result<Snapshot> {
+    let seconds = |t: SystemTime| t.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
     for prefix in [r"Global\", r"Local\"] {
         match read_map(
             &format!("{prefix}HWiNFO_SENS_SM2"),
             &format!("{prefix}HWiNFO_SM2_MUTEX"),
         ) {
             Ok(bytes) => {
-                return decode(
-                    &bytes,
-                    SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs(),
-                );
+                return decode(&bytes, seconds(SystemTime::now()), after.map_or(0, seconds));
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e),
@@ -432,6 +439,19 @@ mod tests {
         b
     }
     #[test]
+    fn resume_requires_a_subsequent_poll_even_for_a_long_polling_interval() {
+        let mut b = fixture();
+        word(&mut b, 44, 40_000);
+        assert!(decode(&b, 1020, 0).is_ok());
+        assert!(decode(&b, 1020, 1012).is_err());
+        word(&mut b, 12, 1012);
+        assert!(decode(&b, 1020, 1012).is_err());
+        word(&mut b, 12, 1021);
+        assert!(decode(&b, 1020, 1012).is_err());
+        assert_eq!(decode(&b, 1021, 1012).unwrap().cpu.unwrap().watts, 36);
+        assert!(decode(&b, 1142, 1012).is_err());
+    }
+    #[test]
     fn ignores_post_resume_wattage_spikes_without_losing_the_other_page() {
         let mut b = fixture();
         let start = u32_at(&b, 32);
@@ -439,19 +459,19 @@ mod tests {
         let cpu = start + 3 * size + 284;
         let gpu = start + 7 * size + 284;
         b[cpu..cpu + 8].copy_from_slice(&3176f64.to_le_bytes());
-        let sample = decode(&b, 1001).unwrap();
+        let sample = decode(&b, 1001, 0).unwrap();
         assert!(sample.cpu.is_none());
         assert_eq!(sample.gpu.unwrap().watts, 28);
         b[cpu..cpu + 8].copy_from_slice(&36f64.to_le_bytes());
         b[gpu..gpu + 8].copy_from_slice(&3512f64.to_le_bytes());
-        let recovered = decode(&b, 1002).unwrap();
+        let recovered = decode(&b, 1002, 0).unwrap();
         assert_eq!(recovered.cpu.unwrap().watts, 36);
         assert!(recovered.gpu.is_none());
         assert_eq!(recovered.gpu_detail.rpm, [None; 3]);
     }
     #[test]
     fn decodes_extended_records_and_combines_cpu_groups() {
-        let s = decode(&fixture(), 1001).unwrap();
+        let s = decode(&fixture(), 1001, 0).unwrap();
         let cpu = s.cpu.unwrap();
         assert_eq!(
             (cpu.temp_c, cpu.watts, cpu.usage, cpu.mhz),
@@ -509,11 +529,11 @@ mod tests {
     #[test]
     fn cpu_id_ignores_group_order_and_system_points_omit_host_name() {
         let mut b = fixture();
-        let first = decode(&b, 1001).unwrap();
+        let first = decode(&b, 1001, 0).unwrap();
         put(&mut b, 48 + 8, "CPU [#0]: Ryzen 9: Enhanced");
         put(&mut b, 48 + 392 + 8, "CPU [#0]: Ryzen 9\0");
         put(&mut b, 48 + 2 * 392 + 8, "System: test-pc");
-        let second = decode(&b, 1001).unwrap();
+        let second = decode(&b, 1001, 0).unwrap();
         for point in first
             .points
             .iter()
@@ -529,7 +549,7 @@ mod tests {
         let mut b = fixture();
         let at = 48 + 5 * 392 + 8;
         put(&mut b, at, "S.M.A.R.T.: SSD 0");
-        let s = decode(&b, 1001).unwrap();
+        let s = decode(&b, 1001, 0).unwrap();
         assert!(s.disks.iter().all(|d| d.key.is_none()));
         assert_eq!(s.disks.len(), 2);
         assert!(s.disks[0].read_mb_s.is_none());
@@ -560,13 +580,30 @@ mod tests {
             let file = OwnedHandle::from_raw_handle(raw);
             let raw_lock = CreateMutexW(std::ptr::null(), 0, wide(&mutex).as_ptr());
             assert!(!raw_lock.is_null());
-            let _lock = OwnedHandle::from_raw_handle(raw_lock);
+            let lock = OwnedHandle::from_raw_handle(raw_lock);
             let view = MapViewOfFile(file.as_raw_handle(), FILE_MAP_WRITE, 0, 0, b.len());
             assert!(!view.Value.is_null());
             std::ptr::copy_nonoverlapping(b.as_ptr(), view.Value.cast::<u8>(), b.len());
             UnmapViewOfFile(view);
-            let data = read_map(&name, &mutex).unwrap();
-            assert_eq!(decode(&data, 1000).unwrap().fans["CPU"], 1105);
+            // Simulate the producer exiting in the middle of an update.
+            // The first reader must reject the frame and release ownership.
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    assert_eq!(
+                        WaitForSingleObject(lock.as_raw_handle(), 100),
+                        WAIT_OBJECT_0
+                    );
+                });
+            });
+            assert!(read_map(&name, &mutex).is_err());
+            let data = std::thread::scope(|scope| {
+                scope
+                    .spawn(|| read_map(&name, &mutex))
+                    .join()
+                    .unwrap()
+                    .unwrap()
+            });
+            assert_eq!(decode(&data, 1000, 0).unwrap().fans["CPU"], 1105);
         }
         assert_eq!(
             read_map(&name, &mutex).unwrap_err().kind(),
@@ -576,9 +613,9 @@ mod tests {
     #[test]
     fn rejects_stale_wrong_signature_bad_indices_and_short_records() {
         let b = fixture();
-        assert!(decode(&b, 1030).is_err());
+        assert!(decode(&b, 1030, 0).is_err());
         for n in [0, 43, 44, b.len() - 1] {
-            assert!(decode(&b[..n], 1000).is_err());
+            assert!(decode(&b[..n], 1000, 0).is_err());
         }
         for (at, n) in [
             (0, 0),
@@ -591,7 +628,7 @@ mod tests {
         ] {
             let mut bad = b.clone();
             word(&mut bad, at, n);
-            assert!(decode(&bad, 1000).is_err());
+            assert!(decode(&bad, 1000, 0).is_err());
         }
     }
 }

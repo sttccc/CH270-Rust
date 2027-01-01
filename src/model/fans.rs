@@ -114,6 +114,8 @@ impl Default for FanLayout {
 }
 
 impl FanLayout {
+    pub(crate) const MACH120_THICKNESS: u16 = 30;
+
     pub fn fits(&self, slot: FanSlot) -> bool {
         slot != FanSlot::SideMiddle || self.side == SideSize::Mm120
     }
@@ -125,6 +127,15 @@ impl FanLayout {
             140
         } else {
             120
+        }
+    }
+    /// Case fan frame depth in millimetres. Only the optional 140 mm
+    /// side frames retain the standard 25 mm profile.
+    pub fn thickness(&self, slot: FanSlot) -> u16 {
+        if self.diameter(slot) == 140 {
+            25
+        } else {
+            Self::MACH120_THICKNESS
         }
     }
     pub fn count(&self) -> usize {

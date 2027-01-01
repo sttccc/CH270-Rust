@@ -5,6 +5,7 @@ pub mod display;
 pub mod model;
 pub mod runner;
 mod runtime;
+pub use runtime::sha256;
 pub mod sensors;
 pub mod startup;
 pub mod win;

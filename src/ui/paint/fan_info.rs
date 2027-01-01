@@ -349,9 +349,12 @@ impl Canvas {
             Some(slot) => {
                 let spec = s.dynamics.fans.positions[slot as usize];
                 format!(
-                    "{}   /   {} mm   /   {}   /   {}   /   {}",
-                    slot.name(),
-                    s.dynamics.fans.diameter(slot),
+                    "{}  ·  {}  ·  {}  ·  {}",
+                    if s.dynamics.fans.diameter(slot) == 120 {
+                        "MACH120 WH"
+                    } else {
+                        "140 mm"
+                    },
                     spec.blade(),
                     spec.mount(),
                     spec.flow()
@@ -454,7 +457,12 @@ impl Canvas {
                 self.item(
                     337,
                     "风扇尺寸",
-                    &format!("{} mm", s.dynamics.fans.diameter(loc)),
+                    &format!(
+                        "{} × {} × {} mm",
+                        s.dynamics.fans.diameter(loc),
+                        s.dynamics.fans.diameter(loc),
+                        s.dynamics.fans.thickness(loc)
+                    ),
                 );
                 self.item(
                     368,

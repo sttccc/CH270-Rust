@@ -93,7 +93,7 @@ internal abstract class ProbeChannel : IDisposable
 internal static class Probe
 {
     internal const int Duration = 3000;
-    private const int RecoveryMs = 15000;
+    internal const int RecoveryMs = 15000;
     internal const string RecoveryLabel = "正在核对恢复";
     internal const string Warning = "无法核实自动模式恢复。请停止测试，检查转速，必要时重启并核对 BIOS。";
 

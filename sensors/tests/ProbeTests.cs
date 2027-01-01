@@ -1,6 +1,7 @@
 // Offline regression tests. Do not create a Computer, access PawnIO or open a UI.
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.Remoting.Messaging;
 using System.Runtime.Remoting.Proxies;
@@ -115,6 +116,19 @@ internal static partial class ProbeTests
             Reject(() => ProbeBoard.Index(header), "out of range " + header);
         Reject(() => ProbeBoard.Parse(null, 1), "empty report");
         Reject(() => ProbeBoard.Parse(Report(new byte[4096]), 1), "bus read of zeros");
+        var registers = Enumerable.Range(0, 4096).Select(i => (byte)i).ToArray();
+        string raw = Report(registers).TrimEnd('\r','\n');
+        Assert(ProbeBoard.ReportBytes(raw).SequenceEqual(registers), "all register bytes, no final newline");
+        foreach (string newline in new[] { "\n", "\r", "\r\n" })
+        {
+            string varied = raw.Replace("\r\n", "\n").Replace("\n", newline)
+                .Replace(" 0FF0   F0 F1", "   0FF0 f0   f1") + "   ";
+            Assert(ProbeBoard.ReportBytes(varied).SequenceEqual(registers), "register row spacing, hex case and EOL");
+        }
+        foreach (string prefix in new[] { "0ff0 F0 F1", "0FE0 F0 F1", "0FF00 F0 F1", "0FF0F0 F1",
+            "0FF0 F0\tF1", "0FF0 F0F1", "0FF0 F1", "0FF0 F0 F1 F2", "0FF0 F F1", "0FF0 F00 F1", "0FF0 G0 F1" })
+            Reject(() => ProbeBoard.ReportBytes(raw.Replace("0FF0   F0 F1",prefix)), "malformed register row "+prefix);
+        Reject(() => ProbeBoard.ReportBytes(raw.Substring(0,raw.Length-1)+"G"), "malformed final register");
         int[] tach = { 0x15e, 0x15c, 0x15a, 0x158 };
         int[] commands = { 0x265, 0x264, 0x263, 0x262 };
         int[] outputs = { 0xe05, 0xe04, 0xe03, 0xe02 };

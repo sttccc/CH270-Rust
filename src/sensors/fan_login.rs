@@ -10,7 +10,7 @@ use std::{
 };
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
-const MARKER: &str = "fan-login-v1.sha256";
+pub(crate) const MARKER: &str = "fan-login-v1.sha256";
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
 pub enum FanLogin {
@@ -72,6 +72,23 @@ fn verified(marker: &Path, path: &Path) -> io::Result<Profiles> {
         ));
     }
     Ok(plans)
+}
+
+/// An upgrade may preserve the original pin byte-for-byte. A missing pin
+/// means "off", even if the saved profile itself would be valid.
+pub(crate) fn upgrade_pin(dir: &Path, profile: &Path) -> io::Result<Option<Vec<u8>>> {
+    let marker = dir.join(MARKER);
+    let pin = match read_regular(&marker, 64) {
+        Ok(pin) => pin,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if pin != read_plan(profile)?.1.as_bytes() {
+        return Err(io::Error::other(
+            "登录曲线已变化，请先在旧版 F7 确认或关闭登录接管。",
+        ));
+    }
+    Ok(Some(pin))
 }
 
 pub(super) fn approved() -> io::Result<Profiles> {
@@ -153,6 +170,7 @@ mod tests {
         assert!(set(&marker, &profile, Some(&plans)).is_err());
         fs::write(&profile, &bytes).unwrap();
         assert_eq!(state(&marker, &profile), FanLogin::Off);
+        assert_eq!(upgrade_pin(&dir, &profile).unwrap(), None);
         assert!(verified(&marker, &profile).is_err());
         let mut different = plans.clone();
         different.response[0].window = 7;
@@ -164,6 +182,10 @@ mod tests {
         set(&marker, &profile, Some(&plans)).unwrap();
         assert_eq!(state(&marker, &profile), FanLogin::On);
         assert_eq!(verified(&marker, &profile).unwrap(), Profiles::default());
+        assert_eq!(
+            upgrade_pin(&dir, &profile).unwrap(),
+            Some(fs::read(&marker).unwrap())
+        );
         let mut data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         // Opening a pinned pre-response file must not rewrite its bytes. An
         // explicit response edit, just like a point edit, invalidates the pin.
@@ -179,6 +201,7 @@ mod tests {
         let mut changed = data.clone();
         changed["response"][2]["band"] = serde_json::json!(1);
         fs::write(&profile, serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert!(upgrade_pin(&dir, &profile).is_err());
         assert_eq!(state(&marker, &profile), FanLogin::Changed);
         data["minimum"][0] = serde_json::json!(90);
         fs::write(&profile, serde_json::to_vec(&data).unwrap()).unwrap();

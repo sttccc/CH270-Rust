@@ -48,6 +48,12 @@ struct Spot {
     coverage: u32,
 }
 impl Image {
+    /// The three front M.2 positions stack vertically on the upright board.
+    /// Place their 76 × 40 captions on the inward side of each slot marker.
+    pub(in crate::ui) fn slot_caption(x: i32, y: i32) -> (i32, i32) {
+        (if x < 290 { x + 28 } else { x - 104 }, y - 20)
+    }
+
     /// Frontmost part at each output pixel, resolved by either renderer.
     pub(in crate::ui) fn surface_ids(&self) -> &[Part] {
         &self.ids
@@ -276,14 +282,19 @@ impl Projection {
         let (sin, cos) = ((graphics + camera.package) * std::f32::consts::FRAC_PI_2).sin_cos();
         let right = V(c, 0., -s);
         let up = V(-s * a, b, -c * a);
+        // In the installed case +Y runs from the I/O edge to the DIMMs.
+        // Turn the orbit frame with the PCB as it clears the case. Yaw then
+        // flips the board left-to-right, keeping the top edge up on both sides.
+        let (turn, align) = (camera.clearance * std::f32::consts::FRAC_PI_2).sin_cos();
+        let board_axis = |V(x, y, z)| V(x * align - y * turn, x * turn + y * align, z);
         let mut projection = Self {
             perspective: if camera.angle == Angle::Orbit { 1. } else { 0. },
             // Keep the titanium finish visible while inspecting the whole PCB.
             emphasis: camera.emphasis
                 * (1. - 0.76 * camera.clearance - graphics - camera.package).max(0.),
-            right: right * cos + up * sin,
-            up: up * cos - right * sin,
-            eye: V(s * b, a, c * b),
+            right: board_axis(right * cos + up * sin),
+            up: board_axis(up * cos - right * sin),
+            eye: board_axis(V(s * b, a, c * b)),
             width: w as f32 * 0.5 + camera.offset.0 * k,
             height: h as f32 * super::CENTER_Y + camera.offset.1 * k,
             scale: fit * if camera.exploded { 0.694 } else { 0.91 },
@@ -593,7 +604,7 @@ impl Buffer {
             }
         }
     }
-    fn shade(&mut self, ss: usize, focus: Part, proj: &Projection, quick: bool) {
+    fn shade(&mut self, ss: usize, focus: Part, proj: &Projection, quick: bool, solo: bool) {
         let offsets = std::array::from_fn::<_, 16, _>(|i| proj.offset(gpu::PARTS[i]));
         // Contact shadows on the interior. Sample neighbouring depths at
         // two radii; distant silhouettes should not shadow the whole case.
@@ -605,6 +616,10 @@ impl Buffer {
             outer + outer * self.w,
             outer * self.w - outer,
         ];
+        // Approximate the GPU volume with a smooth, camera-independent
+        // enclosure falloff. No extra per-frame 3D allocation on software.
+        let t = (proj.spread.max(proj.isolation()) / 0.18).clamp(0., 1.);
+        let assembled = 1. - t * t * (3. - 2. * t);
         let steps = if quick { &taps[..2] } else { &taps[..] };
         let weight = if quick { 38. } else { 19. };
         for y in outer..self.h.saturating_sub(outer) {
@@ -627,11 +642,26 @@ impl Buffer {
                 // Recessed areas receive less light than the glass-side trim.
                 let p = proj.world(x as f32 + 0.5, y as f32 + 0.5, z) - offsets[part as usize];
                 let broad = (0.5 + (p.0 * 0.75 - p.1 * 0.45) / 370.).clamp(0., 1.);
-                let paint = (((self.color[i] >> 8) & 255) as f32 / 255. - 0.52) * 2.5;
-                sum += (((110. - p.2) * 0.27 + (180. - p.1) * 0.032).clamp(0., 60.)
-                    + 16. * broad * paint.clamp(0., 1.)) as u32;
+                let paint =
+                    ((((self.color[i] >> 8) & 255) as f32 / 255. - 0.52) * 2.5).clamp(0., 1.);
+                let mut shade = ((110. - p.2) * 0.27 + (180. - p.1) * 0.032).clamp(0., 60.)
+                    + 16. * broad * paint;
+                // Match exterior fill in scene.hlsl without lifting contact shadows.
+                if matches!(part, Part::Case | Part::Display) {
+                    shade *= 1. - 0.55 * paint;
+                }
+                if solo {
+                    shade *= 0.20;
+                    self.color[i] = mix(self.color[i], 0xffffff, (paint * 54.) as u32);
+                } else if assembled > 0. && part != Part::Display {
+                    let inside = ((105. - p.2) / 87.).clamp(0., 1.)
+                        * ((146. - p.0.abs()) / 22.).clamp(0., 1.)
+                        * ((235. - (p.1 - 30.).abs()) / 49.).clamp(0., 1.);
+                    shade += assembled * (inside * 65. + if part == Part::Case { 3. } else { 10. });
+                }
+                sum += shade as u32;
                 if sum > 0 {
-                    self.color[i] = mix(self.color[i], 0x0f2331, sum);
+                    self.color[i] = mix(self.color[i], 0x0f2331, sum.min(220));
                 }
                 if part == focus
                     && [i - ss, i + ss, i - ss * self.w, i + ss * self.w]
@@ -657,8 +687,8 @@ fn floor_contact(proj: &Projection, x: f32, y: f32) -> f32 {
     let (u, v) = (u.abs(), v.abs());
     let broad = (u - 106.).max(0.).powi(2) + (v - 72.).max(0.).powi(2);
     let pad = ((u - 128.5).abs() - 15.5).max(0.).powi(2) + ((v - 96.5).abs() - 12.).max(0.).powi(2);
-    0.31 * (1. - broad / (118. * 118.)).max(0.).powi(2)
-        + 0.45 * (1. - pad / (16. * 16.)).max(0.).powi(2)
+    0.38 * (1. - broad / (118. * 118.)).max(0.).powi(2)
+        + 0.50 * (1. - pad / (16. * 16.)).max(0.).powi(2)
 }
 
 #[test]
@@ -935,7 +965,7 @@ impl Software {
             });
             fb.triangle(tri, face.part, rgb, 0);
         }
-        fb.shade(ss, focus, &proj, quick);
+        fb.shade(ss, focus, &proj, quick, scene.rotors.len() == 1);
         for &(tri, rgb, alpha) in glass {
             fb.triangle(tri, Part::Case, [rgb; 3], alpha);
         }
@@ -947,7 +977,7 @@ impl Software {
                 ..proj
             };
             let mut pcb = Layer::bake(scene, &under, fixed, ss).base;
-            pcb.shade(ss, focus, &under, quick);
+            pcb.shade(ss, focus, &under, quick, false);
             let alpha = (proj.cooler_opacity * 256.).round() as u32;
             for (i, part) in fb.id.iter_mut().enumerate() {
                 if *part == Part::Gpu {
@@ -1070,6 +1100,17 @@ fn prepare(mut reuse: Image, key: super::RenderKey, layout: ch270::model::FanLay
     }
 }
 
+// Reserve the full caption even before a disk is bound. Motion, new names
+// and fresh sensor values must not move a visible marker or its hit area.
+fn board_tag_extent(name: &str, x: i32) -> (i32, i32, i32) {
+    if super::slot_index(name).is_some() {
+        let (left, _) = Image::slot_caption(x, 0);
+        ((x - 25).min(left), (x + 25).max(left + 76), 20)
+    } else {
+        (x - 20, x + 20, 11)
+    }
+}
+
 // Shared by the software rasterizer and the packed GPU readback. Labels
 // and all click targets are determined from the same depth-tested IDs.
 fn annotate(mut out: Image, proj: &Projection, ss: usize) -> Image {
@@ -1082,20 +1123,21 @@ fn annotate(mut out: Image, proj: &Projection, ss: usize) -> Image {
         let mut tag = |part, point, text: &'static str| {
             let v = proj.point(point + proj.offset(part));
             let (x, y) = ((v.0 * sx).round() as i32, (v.1 * sy).round() as i32);
+            let (left, right, half) = board_tag_extent(text, x);
             if (38..548).contains(&x)
-                && (15..HEIGHT - 15).contains(&y)
+                && (112 - super::TOP + half..HEIGHT - half).contains(&y)
                 && out.pick(x, y, false) == part
-                && out
-                    .board_tags
-                    .iter()
-                    .all(|&(_, u, v)| (u - x).abs() >= 43 || (v - y).abs() >= 24)
+                && out.board_tags.iter().all(|&(name, u, v)| {
+                    let (l, r, h) = board_tag_extent(name, u);
+                    left >= r + 3 || l >= right + 3 || (v - y).abs() >= h + half + 2
+                })
             {
                 out.board_tags.push((text, x, y));
             }
         };
         if proj.eye.2 > 0. {
             tag(Part::Board, board::CHIPSET + V(0., 5., 11.5), "B850");
-            tag(Part::Board, board::IO + V(19., 25., 35.), "I/O ↓");
+            tag(Part::Board, board::IO + V(19., 25., 35.), "← I/O");
             for (p, name) in board::FRONT_M2.into_iter().zip(["M2_1", "M2_2", "M2_3"]) {
                 tag(Part::Storage, p, name);
             }
@@ -1135,10 +1177,13 @@ fn annotate(mut out: Image, proj: &Projection, ss: usize) -> Image {
                     .iter()
                     .flatten()
                     .all(|&(u, v): &(i32, i32)| (u - x).abs() > 104 || (v - y).abs() > 53)
-                && out
-                    .board_tags
-                    .iter()
-                    .all(|&(name, u, v)| name == "B850" || (u - x).abs() > 79 || (v - y).abs() > 62)
+                && out.board_tags.iter().all(|&(name, u, v)| {
+                    let (left, right, half) = board_tag_extent(name, u);
+                    name == "B850"
+                        || x + 53 <= left
+                        || x - 53 >= right
+                        || (v - y).abs() >= half + 28
+                })
             {
                 pins[i] = Some((x, y));
             }
@@ -1247,6 +1292,35 @@ fn direct_board_cpu_flights_keep_the_case_out_of_the_way() {
 }
 
 #[test]
+fn memory_entry_turns_the_installed_board_upright_in_frame() {
+    for angle in [Angle::Orbit, Angle::Top, Angle::Left] {
+        let mut view = super::View::default();
+        view.align(angle);
+        view.enable_motion(true);
+        view.inspect(Part::Memory, 0, 0);
+        let start = std::time::Instant::now();
+        for ms in (0..=380).step_by(10) {
+            view.advance(start + std::time::Duration::from_millis(ms));
+            let camera = view.flight.as_ref().map_or(view.camera, |f| f.frame().0);
+            let projection = Projection::new(camera, WIDTH as usize, HEIGHT as usize);
+            let right = view
+                .inspector_pose()
+                .map_or(WIDTH, |(_, shift)| 579 + shift);
+            for x in [-122., 122.] {
+                for y in [-122., 122.] {
+                    let corner = board::CENTER + V(x, y, 0.);
+                    let V(u, v, _) = projection.point(corner + projection.offset(Part::Board));
+                    assert!(
+                        (0.0..right as f32).contains(&u) && (0.0..HEIGHT as f32).contains(&v),
+                        "{angle:?} clipped at {ms} ms ({u}, {v})"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn flipping_the_board_keeps_every_corner_out_of_the_inspector_and_toolbar() {
     use super::View;
     let mut v = View::default();
@@ -1257,7 +1331,7 @@ fn flipping_the_board_keeps_every_corner_out_of_the_inspector_and_toolbar() {
         .filter(|f| matches!(f.part, Part::Board | Part::Storage | Part::Memory))
         .flat_map(|f| f.vertices)
         .collect();
-    for part in [Part::Board, Part::Storage] {
+    for part in [Part::Board, Part::Memory, Part::Storage] {
         v.enable_motion(false);
         v.inspect(part, 0, 0);
         v.enable_motion(true);
@@ -1267,10 +1341,13 @@ fn flipping_the_board_keeps_every_corner_out_of_the_inspector_and_toolbar() {
             v.advance(start + std::time::Duration::from_millis(ms));
             let pose = v.flight.as_ref().map_or(v.camera, |f| f.frame().0);
             let proj = Projection::new(pose, WIDTH as usize, HEIGHT as usize);
+            // Down the upright PCB is +X in the original case, including
+            // when the rear is visible. Its expansion slots stay below CPU.
+            assert!(proj.up.0 < -0.95);
             for &p in &points {
                 let V(x, y, _) = proj.point(p + proj.offset(Part::Board));
                 assert!(
-                    (0.0..579.).contains(&x) && (0.0..HEIGHT as f32).contains(&y),
+                    (0.0..579.).contains(&x) && (45.0..HEIGHT as f32).contains(&y),
                     "{part:?} flip clipped at {ms} ms ({x}, {y})"
                 );
             }

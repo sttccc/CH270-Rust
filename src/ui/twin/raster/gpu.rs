@@ -374,7 +374,10 @@ fn buffer(
 
 // View changes can replace just the mesh, keeping the D3D pipeline,
 // lighting atlas, staging textures and supersampling targets alive.
+mod volume;
+
 struct Geometry {
+    density: ID3D11ShaderResourceView,
     vertices: ID3D11Buffer,
     indices: ID3D11Buffer,
     opaque: u32,
@@ -454,6 +457,7 @@ impl Geometry {
         )?;
 
         Ok(Self {
+            density: volume::upload(device, scene)?,
             vertices,
             indices,
             opaque,
@@ -603,11 +607,13 @@ impl Renderer {
                 AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
                 AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
                 ComparisonFunc: D3D11_COMPARISON_NEVER,
+                MaxLOD: 3.,
                 MaxAnisotropy: 1,
                 ..Default::default()
             };
             let linear = create(|o| device.CreateSamplerState(&sampler, Some(o)))?;
             context.VSSetShaderResources(2, Some(&[Some(srv)]));
+            context.PSSetSamplers(0, Some(&[Some(linear.clone())]));
             context.VSSetSamplers(0, Some(&[Some(linear)]));
             context.PSSetConstantBuffers(0, Some(&[Some(uniforms.clone())]));
             Ok(Self {
@@ -749,7 +755,12 @@ impl Renderer {
         let axis = |V(x, y, z): V| [x, y, z, 0.];
         let params = Uniforms {
             axes: [
-                axis(proj.right),
+                [
+                    proj.right.0,
+                    proj.right.1,
+                    proj.right.2,
+                    f32::from(self.scene.rotors.len() == 1),
+                ],
                 axis(proj.up),
                 [proj.eye.0, proj.eye.1, proj.eye.2, proj.isolation()],
             ],
@@ -822,6 +833,7 @@ impl Renderer {
                 Some(&0),
             );
             ctx.VSSetShader(&self.geometry, None);
+            ctx.PSSetShaderResources(3, Some(&[Some(self.scene.density.clone())]));
             ctx.PSSetShader(&self.surface, None);
             let cooler = &self.scene.cooler;
             if proj.fading_cooler() && !cooler.is_empty() {
@@ -834,6 +846,7 @@ impl Renderer {
                 ctx.PSSetShader(None, None);
                 ctx.Draw(cooler.end - cooler.start, cooler.start);
                 ctx.OMSetRenderTargets(Some(&color), &t.depth);
+                ctx.PSSetShaderResources(3, Some(&[Some(self.scene.density.clone())]));
                 ctx.PSSetShader(&self.surface, None);
                 ctx.OMSetDepthStencilState(&self.equal, 0);
                 ctx.OMSetBlendState(&self.fade, Some(&[proj.cooler_opacity; 4]), u32::MAX);
@@ -852,6 +865,7 @@ impl Renderer {
                 ctx.OMSetBlendState(None, None, u32::MAX);
             }
 
+            ctx.PSSetShaderResources(3, Some(&[None]));
             ctx.RSSetViewports(Some(&[viewport(width, height)]));
             ctx.RSSetScissorRects(Some(&[rect(dirty, 1)]));
             ctx.OMSetRenderTargets(Some(&[Some(readback.resolved.clone())]), None);
@@ -1464,6 +1478,7 @@ mod tests {
             (Angle::Orbit, false, true, Part::Cpu),
             (Angle::Orbit, true, false, Part::Cpu),
             (Angle::Orbit, false, false, Part::Board),
+            (Angle::Orbit, false, false, Part::Memory),
             (Angle::Orbit, false, false, Part::Storage),
             (Angle::Orbit, false, true, Part::Storage),
             (Angle::Orbit, false, false, Part::Gpu),
@@ -1476,7 +1491,7 @@ mod tests {
             };
             if matches!(
                 part,
-                Part::Board | Part::Storage | Part::Gpu | Part::Cpu | Part::Bottom
+                Part::Board | Part::Memory | Part::Storage | Part::Gpu | Part::Cpu | Part::Bottom
             ) && !exploded
             {
                 let mut v = crate::ui::twin::View::default();
@@ -1546,6 +1561,10 @@ mod tests {
             }
             if part == Part::Storage {
                 assert_eq!(gpu.board_tags.len(), if quick { 1 } else { 5 });
+            }
+            if part == Part::Memory {
+                assert!(gpu.board_pins.iter().all(Option::is_some));
+                assert_eq!(gpu.board_tags.len(), 5);
             }
             let hits = gpu.ids.iter().zip(&cpu.ids).filter(|(a, b)| a == b).count();
             let error: u64 = gpu

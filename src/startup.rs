@@ -2,7 +2,7 @@
 mod task;
 use crate::model::Source;
 use std::{env, io, os::windows::ffi::OsStrExt, ptr::null_mut};
-pub use task::{start_registered, user_sid};
+pub use task::{Upgrade, start_registered, upgrade_available, user_sid};
 use windows_sys::{
     Win32::{Foundation::*, System::Registry::*},
     core::{PCWSTR, w},

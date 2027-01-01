@@ -1,4 +1,4 @@
-//! Supervise the private LHM helper. Both request types are read-only.
+//! Supervise the private LHM helper. All sample requests are read-only.
 use super::metrics::{Device, snapshot};
 use crate::model::Snapshot;
 use serde::Deserialize;
@@ -37,6 +37,8 @@ pub fn installed() -> bool {
 #[derive(Deserialize)]
 struct Reply {
     admin: bool,
+    #[serde(default)]
+    supports_tray: bool,
     #[serde(default)]
     driver: String,
     #[serde(default)]
@@ -80,6 +82,17 @@ pub(super) struct Collector {
     input: Option<ChildStdin>,
     replies: Receiver<io::Result<Reply>>,
     first: bool,
+    supports_tray: bool,
+}
+
+fn command(storage: bool, tray: bool, supports_tray: bool) -> &'static [u8] {
+    if storage {
+        b"read+storage\n"
+    } else if tray && supports_tray {
+        b"read+tray\n"
+    } else {
+        b"read\n"
+    }
 }
 
 fn wait_reply(
@@ -138,8 +151,9 @@ impl Collector {
         thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             const MAX: u64 = 1024 * 1024;
+            let mut buf = Vec::new();
             loop {
-                let mut buf = Vec::new();
+                buf.clear();
                 match reader.by_ref().take(MAX).read_until(b'\n', &mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(_) if buf.last() != Some(&b'\n') => break,
@@ -156,22 +170,26 @@ impl Collector {
             input,
             replies,
             first: true,
+            supports_tray: false,
         })
     }
     pub(super) fn read(
         &mut self,
         details: Option<&mut String>,
         storage: bool,
+        tray: bool,
         preview_stop: Option<&AtomicBool>,
     ) -> io::Result<Snapshot> {
-        self.input.as_mut().unwrap().write_all(if storage {
-            b"read+storage\n"
-        } else {
-            b"read\n"
-        })?;
+        // Legacy helpers close the pipe on unknown commands. Always negotiate
+        // capability via an ordinary first read, including after a restart.
+        self.input
+            .as_mut()
+            .unwrap()
+            .write_all(command(storage, tray, self.supports_tray))?;
         let timeout = if self.first { 12 } else { 3 };
         self.first = false;
         let data = wait_reply(&self.replies, Duration::from_secs(timeout), preview_stop)?;
+        self.supports_tray = data.supports_tray;
         if let Some(dst) = details {
             data.describe(dst);
         }
@@ -215,6 +233,20 @@ impl Drop for Collector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_request_is_negotiated_and_never_sticky() {
+        let legacy: Reply = serde_json::from_str(r#"{"admin":true}"#).unwrap();
+        let current: Reply =
+            serde_json::from_str(r#"{"admin":true,"supports_tray":true}"#).unwrap();
+        assert_eq!(command(false, true, legacy.supports_tray), b"read\n");
+        assert_eq!(command(false, true, current.supports_tray), b"read+tray\n");
+        assert_eq!(command(false, false, current.supports_tray), b"read\n");
+        assert_eq!(
+            command(true, true, current.supports_tray),
+            b"read+storage\n"
+        );
+    }
 
     #[test]
     fn a_closing_preview_interrupts_an_in_flight_collector_wait() {

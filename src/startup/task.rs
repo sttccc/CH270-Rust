@@ -1,4 +1,5 @@
 //! One visible interactive logon task per Windows user, no password or service.
+mod upgrade;
 use crate::runtime;
 use std::{
     io,
@@ -6,6 +7,7 @@ use std::{
     path::Path,
     ptr::null_mut,
 };
+pub use upgrade::{Upgrade, upgrade_available};
 use windows::{
     Win32::System::{Com::*, TaskScheduler::*, Variant::VARIANT},
     core::BSTR,

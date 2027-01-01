@@ -130,7 +130,19 @@ pub const PSU_FAN: V = V(
 pub const CPU_FAN: V = V(-26., -100., 23.);
 const FAN_120: (f32, f32) = (120., 25.);
 const FAN_Z: f32 = 41.;
-pub const TOP_FANS: [V; 2] = [V(-58., 218.5, FAN_Z), V(62., 218.5, FAN_Z)];
+// Keep the upper fans 0.5 mm above the PSU and the lower fan 2.5 mm
+// above the grille's 3 mm frame. The grille belongs to the fixed base.
+const CASE_HALF: f32 = FanLayout::MACH120_THICKNESS as f32 * 0.5;
+const TOP_Y: f32 = PSU_CENTER.1 + PSU_SIZE.1 * 0.5 + 0.5 + CASE_HALF;
+pub const TOP_FANS: [V; 2] = [V(-58., TOP_Y, FAN_Z), V(62., TOP_Y, FAN_Z)];
+// At z = 10 the rear edge clears the I/O shroud's raised vents by 1.2 mm.
+const FILTER_CENTER: V = V(-19., -181., 10.);
+pub const BOTTOM_FAN: V = V(
+    FILTER_CENTER.0,
+    FILTER_CENTER.1 + 1.5 + 2.5 + CASE_HALF,
+    FILTER_CENTER.2,
+);
+
 // Both sizes clear the ATX supply and stay behind the left panel.
 pub fn fan_center(layout: FanLayout, slot: FanSlot) -> V {
     match slot {
@@ -147,12 +159,12 @@ pub fn fan_center(layout: FanLayout, slot: FanSlot) -> V {
                 FanSlot::SideLower => -1.,
                 _ => 0.,
             };
-            V(-131., 15. + row * pitch, z)
+            // Both side sizes bolt to the same plane inside the left mesh.
+            let x = -143.5 + f32::from(layout.thickness(slot)) * 0.5;
+            V(x, 15. + row * pitch, z)
         }
     }
 }
-pub const BOTTOM_FAN: V = V(-19., -162., 8.);
-
 const X: V = V(1., 0., 0.);
 const Y: V = V(0., 1., 0.);
 const Z: V = V(0., 0., 1.);
@@ -346,11 +358,38 @@ impl Mesh {
             (false, Detail::Exterior) => (33_000 + 3800 * fans, 3100 + 1750 * fans),
             (false, Detail::Full) => (46_000 + 3800 * fans, 3100 + 1750 * fans),
         };
+        // The thicker frames and the motor wells are static. Reserve back
+        // faces and close-up windings only for the detailed 120 mm fans.
+        let (extra, smooth) = if preview {
+            if detail == Detail::Overview {
+                (180, 0)
+            } else {
+                (1900, 1350)
+            }
+        } else {
+            let mut spare = (0, 0);
+            for slot in FanSlot::ORDER {
+                if layout.installed(slot) && layout.diameter(slot) == 120 {
+                    let part = match slot {
+                        FanSlot::TopLeft | FanSlot::TopRight => Part::Top,
+                        FanSlot::Bottom => Part::Bottom,
+                        _ => Part::Side,
+                    };
+                    if detail.includes(part) {
+                        spare.0 += 1900;
+                        spare.1 += 1350;
+                    } else {
+                        spare.0 += 180;
+                    }
+                }
+            }
+            spare
+        };
         Self {
             detail,
             layout,
-            faces: Vec::with_capacity(faces),
-            vertex_normals: Vec::with_capacity(normals),
+            faces: Vec::with_capacity(faces + extra),
+            vertex_normals: Vec::with_capacity(normals + smooth),
             rotors: Vec::with_capacity(fans),
             ..Default::default()
         }
@@ -604,10 +643,9 @@ impl Mesh {
     }
 
     fn bottom_filter(&mut self) {
-        // Reuse the fan centre and mounting pitch. Both renderers and the GLB
-        // see the same open cells, with no opaque backing or alpha texture.
-        let p = BOTTOM_FAN - Y * 19.;
-        let half = FAN_120.0 / 2.;
+        // The grille stays in place even when the fan is removed.
+        let p = FILTER_CENTER;
+        let half = f32::from(self.layout.diameter(FanSlot::Bottom)) * 0.5;
         let opening = half - 5.;
         for sign in [-1., 1.] {
             self.block(SILVER, p + X * (sign * (half - 2.5)), V(5., 3., 2. * half));
@@ -792,6 +830,59 @@ pub fn case_detailed(layout: FanLayout, detail: Detail) -> Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mounted_fan_envelopes_clear_the_case_filter_and_hardware() {
+        // With all fans removed the filter is still present. Test the entire
+        // nominal square envelopes, even at the rounded corners and bolt holes.
+        let mut layout = FanLayout::default();
+        for spec in &mut layout.positions {
+            spec.installed = false;
+        }
+        let shell = case_detailed(layout, Detail::Full);
+        for size in [SideSize::Mm120, SideSize::Mm140] {
+            layout.side = size;
+            let mut envelopes: Vec<(V, V)> = Vec::new();
+            for slot in FanSlot::ORDER.into_iter().filter(|&s| layout.fits(s)) {
+                let center = fan_center(layout, slot);
+                let (diameter, thickness) = (layout.diameter(slot), layout.thickness(slot));
+                if size == SideSize::Mm140 && slot.is_side() {
+                    assert_eq!((diameter, thickness), (140, 25));
+                    assert_eq!(center.0, -131.);
+                } else {
+                    assert_eq!((diameter, thickness), (120, 30));
+                }
+                let r = f32::from(diameter) * 0.5;
+                let h = f32::from(thickness) * 0.5;
+                let half = if slot.is_side() {
+                    V(h, r, r)
+                } else {
+                    V(r, h, r)
+                };
+                for &(other, extent) in &envelopes {
+                    let d = center - other;
+                    let sum = half + extent;
+                    assert!(d.0.abs() >= sum.0 || d.1.abs() >= sum.1 || d.2.abs() >= sum.2);
+                }
+                envelopes.push((center, half));
+                let lo = center - half;
+                let hi = center + half;
+                for face in &shell.faces {
+                    assert!(
+                        face.vertices.iter().all(|v| v.0 < lo.0)
+                            || face.vertices.iter().all(|v| v.0 > hi.0)
+                            || face.vertices.iter().all(|v| v.1 < lo.1)
+                            || face.vertices.iter().all(|v| v.1 > hi.1)
+                            || face.vertices.iter().all(|v| v.2 < lo.2)
+                            || face.vertices.iter().all(|v| v.2 > hi.2),
+                        "{slot:?} {size:?} intersects {:?} at {:?}",
+                        face.part,
+                        face.vertices
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn geometry_budgets_and_rotation_channels_are_stable_across_detail_levels() {

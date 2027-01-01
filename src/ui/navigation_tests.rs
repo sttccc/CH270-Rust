@@ -1,10 +1,9 @@
 use super::*;
 
-const PANELS: [Panel; 11] = [
+const PANELS: [Panel; 10] = [
     Panel::Closed,
     Panel::View,
     Panel::Base,
-    Panel::Dynamics,
     Panel::Fans,
     Panel::FanControl,
     Panel::History,
@@ -13,6 +12,78 @@ const PANELS: [Panel; 11] = [
     Panel::Points,
     Panel::Names,
 ];
+
+pub(super) fn isolated_app() -> App {
+    let settings = Settings::default();
+    App {
+        view: twin::View::new(false),
+        surface: RefCell::default(),
+        disk_index: 0,
+        last_disk: None,
+        panel: Panel::Closed,
+        tabs: SectionTabs::default(),
+        points: Selection::default(),
+        names: NameList::default(),
+        curve: Editor::new(true),
+        fan_slot: FanSlot::SideUpper,
+        all_flows: false,
+        flow_motion: Default::default(),
+        worker: Worker::for_app(settings.clone(), true),
+        background: false,
+        settings,
+        status: Arc::default(),
+        startup: Default::default(),
+        preview: true,
+        admin: false,
+        taskbar: 0,
+        tray_ok: false,
+        last_tip: String::new(),
+    }
+}
+
+#[test]
+fn tray_observes_status_but_only_visible_pages_refresh_controls() {
+    let mut app = isolated_app();
+    app.set_background(true);
+    for panel in PANELS {
+        app.panel = panel;
+        for _ in 0..3 {
+            assert_eq!(app.observe(false, true), None);
+            assert!(app.background);
+            assert!(Arc::ptr_eq(&app.status, &app.worker.shared_status()));
+        }
+        // On restore the very same status must still refresh the scene,
+        // tachometer menus and all controls, including F3 and full-width F7.
+        assert_eq!(app.observe(true, false), Some((true, true, false)));
+        assert!(!app.background);
+        assert_eq!(
+            app.observe(true, false),
+            Some((panel == Panel::History, false, false))
+        );
+        assert_eq!(app.observe(true, true), Some((true, false, false)));
+    }
+}
+
+#[test]
+fn hidden_polls_retain_the_selected_drive_across_lightweight_frames() {
+    let mut app = isolated_app();
+    let key = DiskKey {
+        name: "drive".into(),
+        instance: None,
+    };
+    Arc::make_mut(&mut app.status)
+        .snapshot
+        .disks
+        .push(ch270::model::DiskDetail {
+            key: Some(key.clone()),
+            ..Default::default()
+        });
+    assert_eq!(app.observe(false, false), None);
+    assert!(app.status.snapshot.disks.is_empty());
+    app.observe(false, false);
+    app.observe(true, false);
+    assert_eq!(app.last_disk, Some(key));
+}
 
 #[test]
 fn only_three_top_level_actions_and_no_overlapping_controls() {
@@ -71,6 +142,30 @@ fn only_three_top_level_actions_and_no_overlapping_controls() {
 }
 
 #[test]
+fn overview_pairs_every_position_with_its_own_tachometer_even_after_f7() {
+    let mut tabs = SectionTabs::default();
+    tabs.remember(Panel::FanControl);
+    assert_eq!(
+        tabs.navigate(Panel::Closed, OPEN_CHASSIS),
+        Some(Panel::FanControl)
+    );
+    assert_eq!(tabs.navigate(Panel::Closed, EDIT_LAYOUT), Some(Panel::Fans));
+    assert_eq!(Panel::FanControl.shortcut(VK_F3, false), Some(Panel::Fans));
+    assert_eq!(Panel::Fans.shortcut(VK_F7, false), Some(Panel::FanControl));
+    let button = |id| BUTTONS.iter().find(|b| b.id == id).unwrap();
+    assert_eq!(FanSlot::ORDER.len(), SLOT_LAST - SLOT_FIRST + 1);
+    assert_eq!(FanSlot::ORDER.len(), HEADER_LAST - HEADER_FIRST + 1);
+    for (i, slot) in FanSlot::ORDER.into_iter().enumerate() {
+        let position = button(SLOT_FIRST + i);
+        let header = button(HEADER_FIRST + i);
+        assert_eq!(position.text, slot.name());
+        assert_eq!((position.y, position.h), (header.y, header.h));
+        assert!(position.x + position.w <= header.x);
+        assert!(header.visible(Panel::Fans) && position.visible(Panel::Fans));
+    }
+}
+
+#[test]
 fn four_controls_and_graph_share_one_page() {
     let mut tabs = SectionTabs::default();
     for panel in PANELS {
@@ -109,7 +204,12 @@ fn base_and_general_settings_are_exclusive() {
                 POWER | CPU | GPU | PSU | C | F | FAN | RPM | CLOCK_OR_POWER => Panel::Base,
                 SOURCE_AUTO..=SOURCE_DEEPCOOL | ADMIN | SETUP | AUTO | QUIT => Panel::General,
                 NAME_COMPONENTS..=RESET_NAMES => Panel::Names,
-                RENAME_FAN | ALL_FLOWS | LAYOUT_HEADER => Panel::Fans,
+                RENAME_FAN
+                | ALL_FLOWS
+                | THERMAL
+                | SPIN
+                | HEADER_FIRST..=HEADER_LAST
+                | SIDE_120..=MOUNT_FLIPPED => Panel::Fans,
                 GROUP_FIRST..=ROUTE_LAST => Panel::Sources,
                 FILTER_FIRST..=CLEAR_BINDINGS => Panel::Points,
                 TOP_VIEW
@@ -176,12 +276,11 @@ fn all_destinations_are_reachable_without_closing_the_current_sheet() {
             Some(if panel.chassis() {
                 Panel::Closed
             } else {
-                Panel::Dynamics
+                Panel::Fans
             })
         );
         if panel.chassis() {
             assert_eq!(tabs.navigate(panel, EDIT_LAYOUT), Some(Panel::Fans));
-            assert_eq!(tabs.navigate(panel, MONITOR), Some(Panel::Dynamics));
         }
         for id in [DONE, CLOSE_PANEL] {
             assert_eq!(tabs.navigate(panel, id), Some(Panel::Closed));
@@ -192,7 +291,7 @@ fn all_destinations_are_reachable_without_closing_the_current_sheet() {
         );
         assert_eq!(
             panel.shortcut(VK_F3, false),
-            Some(panel.toggle(Panel::Dynamics))
+            Some(panel.toggle(Panel::Fans))
         );
         assert_eq!(
             panel.shortcut(VK_OEM_COMMA, true),
@@ -235,7 +334,7 @@ fn only_top_level_buttons_resume_last_tabs_and_do_not_build_a_back_stack() {
         Panel::Names.shortcut(VK_OEM_COMMA, true),
         Some(Panel::General)
     );
-    assert_eq!(Panel::Closed.shortcut(VK_F3, false), Some(Panel::Dynamics));
+    assert_eq!(Panel::Closed.shortcut(VK_F3, false), Some(Panel::Fans));
     assert_eq!(
         SectionTabs::default().navigate(Panel::Closed, OPEN_GENERAL),
         Some(Panel::General)
@@ -265,7 +364,7 @@ fn settings_tabs_are_peers_and_keyboard_routes_round_trip_each_device() {
         view.focus_target(Target::Part(part));
         for panel in [
             Panel::Base,
-            Panel::Dynamics,
+            Panel::Fans,
             Panel::General,
             Panel::Names,
             Panel::View,

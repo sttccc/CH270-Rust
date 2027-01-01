@@ -1,3 +1,4 @@
+pub(super) mod mach120;
 use super::{
     DARK, Detail, Drive, EDGE, FanLayout, FanSlot, MINT, Mesh, Part, SILVER, TAU, V, WHITE, X, Y,
 };
@@ -55,9 +56,14 @@ impl Mesh {
                 } else {
                     (section(j), section(i))
                 };
-                for (k, color) in [WHITE, 0x607383, 0xa2b6c1, 0x91a7bd]
-                    .into_iter()
-                    .enumerate()
+                for (k, color) in [
+                    WHITE,
+                    if h == 15. { 0xa2afbb } else { 0x607383 },
+                    if h == 15. { 0xe9e9ee } else { 0xa2b6c1 },
+                    0x91a7bd,
+                ]
+                .into_iter()
+                .enumerate()
                 {
                     self.quad(color, a[k], b[k], b[k + 1], a[k + 1]);
                 }
@@ -82,7 +88,10 @@ impl Mesh {
             center,
             u,
             v,
-            (self.layout.diameter(slot) as f32, 25.),
+            (
+                self.layout.diameter(slot) as f32,
+                self.layout.thickness(slot) as f32,
+            ),
             0.36 + slot as usize as f32 * 0.23,
             Drive::Header(slot as usize),
         );
@@ -98,6 +107,7 @@ impl Mesh {
         drive: Drive,
     ) {
         let reverse = matches!(drive, Drive::Header(i) if self.layout.positions[i].reverse_blade);
+        let mach = matches!(drive, Drive::Header(_)) && size == 120.;
         let detail = self.detailed(self.part);
         let n = u.cross(v); // open face
         let r = size * 0.5;
@@ -139,6 +149,20 @@ impl Mesh {
                         (at(s, shoulder), ns),
                     ],
                 );
+            } else if advance && mach {
+                // The raised rails and end sleeves cover the outer 0.9 mm.
+                let inset = (t - s).cross(n).unit() * 0.90;
+                self.quad(
+                    SILVER,
+                    at(s, -shoulder) - inset,
+                    at(t, -shoulder) - inset,
+                    at(t, shoulder) - inset,
+                    at(s, shoulder) - inset,
+                );
+                for side in [-shoulder, shoulder] {
+                    let (a, b) = (at(s, side), at(t, side));
+                    self.quad(WHITE, a, b, b - inset, a - inset);
+                }
             } else if advance {
                 self.quad(
                     SILVER,
@@ -183,7 +207,7 @@ impl Mesh {
                 let normal = |dir: V| (n * (0.031 * r) - dir * (1.3 * side)).unit();
                 let (na, nb) = (normal(a), normal(b));
                 self.smooth_quad(
-                    0xb0d5dc,
+                    if mach { 0xe0e5e9 } else { 0xb0d5dc },
                     [
                         (at(a * 0.949, lip), na),
                         (at(b * 0.949, lip), nb),
@@ -195,80 +219,86 @@ impl Mesh {
             s = t;
         }
 
-        // A smaller radius permits coarser tessellation with the same sub-mm
-        // silhouette error. Smooth the motor barrel and bevel independently.
         let cap_height = if detail { h * 0.89 } else { h * 0.83 };
-        for i in (0..STEPS).step_by(2) {
-            let (a, b) = (circle[i], circle[(i + 2) % STEPS]);
-            self.smooth_quad(
-                SILVER,
-                [
-                    (at(a * 0.293, -h * 0.75), a),
-                    (at(b * 0.293, -h * 0.75), b),
-                    (at(b * 0.293, h * 0.72), b),
-                    (at(a * 0.293, h * 0.72), a),
-                ],
-            );
-            for side in [-1., 1.] {
-                let cap = side * h * 0.83;
-                let motor = if side > 0. { h * 0.72 } else { -h * 0.75 };
-                let normal = |dir: V| (dir * (cap - motor) + n * (r * 0.039)).unit();
-                let (na, nb) = (normal(a), normal(b));
+        if mach {
+            self.mach_rails(center, u, v, detail);
+            self.mach_motor(center, u, v, detail);
+        } else {
+            // A smaller radius permits coarser tessellation with the same sub-mm
+            // silhouette error. Smooth the motor barrel and bevel independently.
+
+            for i in (0..STEPS).step_by(2) {
+                let (a, b) = (circle[i], circle[(i + 2) % STEPS]);
                 self.smooth_quad(
-                    EDGE,
+                    SILVER,
                     [
-                        (at(a * 0.293, motor), na),
-                        (at(b * 0.293, motor), nb),
-                        (at(b * 0.254, cap), nb),
-                        (at(a * 0.254, cap), na),
+                        (at(a * 0.293, -h * 0.75), a),
+                        (at(b * 0.293, -h * 0.75), b),
+                        (at(b * 0.293, h * 0.72), b),
+                        (at(a * 0.293, h * 0.72), a),
                     ],
                 );
-                let radius = if side > 0. {
-                    self.quad(
-                        0xd3e5ea,
-                        at(a * 0.254, cap),
-                        at(b * 0.254, cap),
-                        at(b * 0.216, cap),
-                        at(a * 0.216, cap),
+                for side in [-1., 1.] {
+                    let cap = side * h * 0.83;
+                    let motor = if side > 0. { h * 0.72 } else { -h * 0.75 };
+                    let normal = |dir: V| (dir * (cap - motor) + n * (r * 0.039)).unit();
+                    let (na, nb) = (normal(a), normal(b));
+                    self.smooth_quad(
+                        EDGE,
+                        [
+                            (at(a * 0.293, motor), na),
+                            (at(b * 0.293, motor), nb),
+                            (at(b * 0.254, cap), nb),
+                            (at(a * 0.254, cap), na),
+                        ],
                     );
-                    0.216
-                } else {
-                    0.254
-                };
-                let top = side * cap_height;
-                let radius = if detail {
-                    // A turned metal shoulder surrounds the rotating enamel
-                    // insert. The label side has a broader, matte bearing cap.
-                    let next = if side > 0. { 0.19 } else { 0.209 };
+                    let radius = if side > 0. {
+                        self.quad(
+                            0xd3e5ea,
+                            at(a * 0.254, cap),
+                            at(b * 0.254, cap),
+                            at(b * 0.216, cap),
+                            at(a * 0.216, cap),
+                        );
+                        0.216
+                    } else {
+                        0.254
+                    };
+                    let top = side * cap_height;
+                    let radius = if detail {
+                        // A turned metal shoulder surrounds the rotating enamel
+                        // insert. The label side has a broader, matte bearing cap.
+                        let next = if side > 0. { 0.19 } else { 0.209 };
+                        self.quad(
+                            if side > 0. { 0xb6c7ce } else { 0x637989 },
+                            at(a * radius, cap),
+                            at(b * radius, cap),
+                            at(b * next, top),
+                            at(a * next, top),
+                        );
+                        next
+                    } else {
+                        radius
+                    };
+                    let p = at(V::default(), top);
                     self.quad(
-                        if side > 0. { 0xb6c7ce } else { 0x637989 },
-                        at(a * radius, cap),
-                        at(b * radius, cap),
-                        at(b * next, top),
-                        at(a * next, top),
+                        if side > 0. { WHITE } else { DARK },
+                        p,
+                        at(a * radius, top),
+                        at(b * radius, top),
+                        p,
                     );
-                    next
-                } else {
-                    radius
-                };
-                let p = at(V::default(), top);
-                self.quad(
-                    if side > 0. { WHITE } else { DARK },
-                    p,
-                    at(a * radius, top),
-                    at(b * radius, top),
-                    p,
+                }
+            }
+            // The motor label belongs to the fixed back plate.
+            for i in -1..=1 {
+                self.plane(
+                    if i == 1 { MINT } else { SILVER },
+                    center - n * (cap_height + 0.06) + v * (i as f32 * r * 0.055),
+                    u * r * 0.107,
+                    v * r * 0.012,
                 );
             }
-        }
-        // The motor label belongs to the fixed back plate.
-        for i in -1..=1 {
-            self.plane(
-                if i == 1 { MINT } else { SILVER },
-                center - n * (cap_height + 0.06) + v * (i as f32 * r * 0.055),
-                u * r * 0.107,
-                v * r * 0.012,
-            );
         }
         let bolt = match size as u16 {
             140 => 62.25,
@@ -295,9 +325,10 @@ impl Mesh {
                     for side in [-1., 1.] {
                         let p = pad + n * side * (h - 0.49);
                         let radius = (r - bolt - 0.9).min(5.4);
-                        for j in 0..12 {
-                            let (a, b) =
-                                (ray(TAU * j as f32 / 12.), ray(TAU * (j + 1) as f32 / 12.));
+                        let segments = if mach { 8 } else { 12 };
+                        let step = TAU / segments as f32;
+                        for j in 0..segments {
+                            let (a, b) = (ray(step * j as f32), ray(step * (j + 1) as f32));
                             self.quad(
                                 EDGE,
                                 p + a * radius,
@@ -344,7 +375,7 @@ impl Mesh {
         let hand = if reverse { -1. } else { 1. };
         // Moulded plastic from root to tip. Let the curvature supply the
         // highlight instead of painting bright bands across each blade.
-        const BLADE: u32 = 0xb8d0df;
+        let blade = if mach { mach120::BLADE } else { 0xb8d0df };
         let chords = if detail { 5 } else { 4 };
         for i in 0..9 {
             let phase = seed + TAU * i as f32 / 9.;
@@ -353,19 +384,26 @@ impl Mesh {
             for (j, row) in grid.iter_mut().enumerate() {
                 let f = j as f32 / SPANS as f32;
                 let t = f * (1.32 - 0.32 * f);
-                let width = 0.41 + 0.17 * t;
-                let pitch = 1.07 - 0.33 * t;
-                let sweep = hand * (0.46 * t * t - 0.06 * t);
+                // A compact motor, deeper blade root and wider swept chord
+                // distinguish the 30 mm impeller from the other assemblies.
+                let (root, span, chord, sweep_a, sweep_b, twist) = if mach {
+                    (0.268, 0.635, 0.50, 0.59, 0.13, 0.26)
+                } else {
+                    (0.284, 0.618, 0.41, 0.46, 0.06, 0.33)
+                };
+                let width = chord + 0.17 * t;
+                let pitch = 1.07 - twist * t;
+                let sweep = hand * (sweep_a * t * t - sweep_b * t);
                 // Equal chord steps reduce the longest facet around the tip.
                 for (step, vertex) in row[..=chords].iter_mut().enumerate() {
                     let k = step as f32 / chords as f32 - 0.5;
-                    let radius = r * (0.284 + 0.618 * t - 0.072 * k * k * t.powi(5));
+                    let radius = r * (root + span * t - 0.072 * k * k * t.powi(5));
                     let radial = ray(phase + sweep - k * width);
                     let tangent = n.cross(radial);
                     let height = hand * h * (-k * pitch + 0.105 * (1. - 4. * k * k));
-                    let dt = radial * (r * (0.618 - 0.36 * k * k * t.powi(4)))
-                        + tangent * (radius * (hand * (0.92 * t - 0.06) - 0.17 * k))
-                        + n * (hand * h * 0.33 * k);
+                    let dt = radial * (r * (span - 0.36 * k * k * t.powi(4)))
+                        + tangent * (radius * (hand * (2. * sweep_a * t - sweep_b) - 0.17 * k))
+                        + n * (hand * h * twist * k);
                     let dk = radial * (-0.144 * r * k * t.powi(5))
                         - tangent * (radius * width)
                         - n * (hand * h * (pitch + 0.84 * k));
@@ -374,7 +412,12 @@ impl Mesh {
             }
             for rows in grid.windows(2) {
                 for (a, b) in rows[0][..=chords].windows(2).zip(rows[1].windows(2)) {
-                    self.smooth_quad(BLADE, [a[0], b[0], b[1], a[1]]);
+                    self.smooth_quad(blade, [a[0], b[0], b[1], a[1]]);
+                    // The close-up includes the return face of the moulding.
+                    if mach && detail {
+                        let back = |(p, normal): (V, V)| (p - n * (hand * 0.68), normal * -1.);
+                        self.smooth_quad(blade, [a[1], b[1], b[0], a[0]].map(back));
+                    }
                 }
             }
             // Average tangents along each rim, keeping the crease where
@@ -388,23 +431,32 @@ impl Mesh {
                 let mut na = normal(0);
                 for (j, pair) in points.windows(2).enumerate() {
                     let (a, b, nb) = (pair[0], pair[1], normal(j + 1));
-                    self.smooth_quad(BLADE, [(a, na), (b, nb), (b - bevel, nb), (a - bevel, na)]);
+                    self.smooth_quad(blade, [(a, na), (b, nb), (b - bevel, nb), (a - bevel, na)]);
                     na = nb;
                 }
             };
+            if mach && detail {
+                rim(&grid.map(|row| row[chords].0));
+            }
             rim(&grid.map(|row| row[0].0));
             rim(&grid[SPANS].map(|p| p.0)[..=chords]);
         }
-        // The enamel on the front cap turns with the impeller. The surface
-        // underneath is rotationally symmetric and stays in the static layer.
-        let front = center + n * (cap_height + 0.06);
-        for d in [-1., 1.] {
-            self.plane(
-                if reverse { 0x5678b5 } else { 0x008d82 },
-                front + u * (d * r * 0.044),
-                (u + v * 0.24) * (r * 0.024),
-                (v - u * 0.24) * (r * 0.085),
-            );
+        if mach {
+            // A small eccentric facet spins with the drive, behind the clear
+            // cover. The twelve copper windings and rear switch stay fixed.
+            self.plane(DARK, center + n * 11.82 + u * 1.5, u * 0.66, v * 0.38);
+        } else {
+            // The enamel on the front cap turns with the impeller. The surface
+            // underneath is rotationally symmetric and stays in the static layer.
+            let front = center + n * (cap_height + 0.06);
+            for d in [-1., 1.] {
+                self.plane(
+                    if reverse { 0x5678b5 } else { 0x008d82 },
+                    front + u * (d * r * 0.044),
+                    (u + v * 0.24) * (r * 0.024),
+                    (v - u * 0.24) * (r * 0.085),
+                );
+            }
         }
         let id = self.rotors.len() as u8;
         self.rotors.push(super::Rotor {
@@ -423,6 +475,55 @@ mod tests {
     use super::*;
     use crate::chassis::{Face, case};
     use crate::model::SideSize;
+
+    #[test]
+    fn mach120_keeps_the_stationary_windings_behind_the_window() {
+        for slot in FanSlot::ORDER {
+            let mut layout = FanLayout::default();
+            layout.positions[slot as usize].installed = true;
+            let mesh = Mesh::drive_preview(layout, Drive::Header(slot as usize));
+            let axis = mesh.rotors[0].axis;
+            let mut copper = 0;
+            let mut glass = 0;
+            for face in &mesh.faces {
+                match face.color {
+                    mach120::COPPER => {
+                        assert!(face.rotor.is_none());
+                        assert!(face.vertices.into_iter().all(|p| axis.dot(p) < 11.));
+                        copper += 1;
+                    }
+                    mach120::LENS => {
+                        assert!(face.rotor.is_none());
+                        assert!(face.vertices.into_iter().all(|p| axis.dot(p) > 12.));
+                        glass += 1;
+                    }
+                    mach120::BLADE => assert_eq!(face.rotor, Some(0)),
+                    _ => {}
+                }
+            }
+            assert_eq!(copper, 2 * 12);
+            assert!(glass > 0);
+            assert_eq!(mesh.rotors.len(), 1);
+            assert!(mesh.faces.capacity() < 6000 && mesh.vertex_normals.capacity() <= 3100);
+        }
+        let layout = FanLayout {
+            side: SideSize::Mm140,
+            ..Default::default()
+        };
+        for drive in [
+            Drive::Header(FanSlot::SideUpper as usize),
+            Drive::Cpu,
+            Drive::Psu,
+            Drive::Gpu(0),
+        ] {
+            let mesh = Mesh::drive_preview(layout, drive);
+            assert!(
+                mesh.faces
+                    .iter()
+                    .all(|f| !matches!(f.color, mach120::LENS | mach120::BLADE | mach120::COPPER))
+            );
+        }
+    }
 
     #[test]
     fn moving_blades_have_a_continuous_finish_and_sub_mm_tip_error() {
@@ -482,7 +583,9 @@ mod tests {
                                 assert!(n.dot(f.normal) > 0.75, "{n:?} {:?}", f.normal);
                                 assert!((n.dot(n) - 1.).abs() < 1e-4);
                                 assert!(
-                                    p.0.abs().max(p.1.abs()) <= r + 1e-4 && p.2.abs() <= 12.501
+                                    p.0.abs().max(p.1.abs()) <= r + 1e-4
+                                        && p.2.abs()
+                                            <= f32::from(layout.thickness(slot)) * 0.5 + 0.001
                                 );
                                 if f.rotor.is_some() {
                                     let radial = p.0.hypot(p.1);
@@ -514,7 +617,10 @@ mod tests {
                 layout.diameter(slot),
                 near.vertex_normals.len()
             );
-            assert!((1..=1200).contains(&extra));
+            // 120 mm close-ups include the back of each blade, copper
+            // winding turns and a higher resolution motor well.
+            let budget = if side == SideSize::Mm120 { 2850 } else { 1200 };
+            assert!((1..=budget).contains(&extra));
             assert_eq!(near.rotors.len(), 1);
             assert_eq!(near.rotors[0].drive, base.rotors[0].drive);
             assert!(near.rotors[0].axis.dot(base.rotors[0].axis) > 0.999);

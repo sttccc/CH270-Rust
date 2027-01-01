@@ -1,6 +1,6 @@
 //! One physical finish per surface for the viewport, CPU fallback and GLB.
 //! Recolour the original drawing palette without changing face IDs or opacity.
-use super::{BLACK, DARK, EDGE, FRONT_GLASS, Face, Part, SILVER, WHITE};
+use super::{BLACK, DARK, EDGE, FRONT_GLASS, Face, Part, ROOF_PANEL, SIDE_PANEL, SILVER, WHITE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Finish {
@@ -23,25 +23,36 @@ impl Face {
         let c = self.color;
         if c >> 24 != 0 {
             return match c {
-                FRONT_GLASS => F::new(0x0bb7d8de, 0, 0),
-                0x456286a7 => F::new(0x404a606f, 0, 2),
+                // Keep the aperture clear and the wire contrast intact.
+                super::fans::mach120::LENS => F::new(c, 0, 1),
+                FRONT_GLASS => F::new(0x0bdcebf0, 0, 0),
+                SIDE_PANEL => F::new(0x33dce5e9, 0, 2),
+                ROOF_PANEL => F::new(0x3ee8eef0, 0, 2),
+                0x456286a7 => F::new(0x4086959d, 0, 2),
                 _ => F::new(c, 0, 2),
             };
         }
         // Paint and moulded plastics are dielectrics even on metal panels.
         if self.rotor.is_some() {
             return match c {
+                super::fans::mach120::BLADE => F::new(c, 0, 1),
                 0xb8d0df => F::new(0xc0cdda, 0, 2),
                 _ => F::new(c, 0, 2),
             };
         }
         match (self.part, c) {
             (_, 0xebb870 | 0xd8ad65 | 0xd4ac63) => F::new(0xffc96d, 245, 1),
+            (_, super::fans::mach120::COPPER) => F::new(c, 168, 1),
+            (_, 0xe9e9ee) => F::new(0xe9e9ee, 0, 4),
             (_, BLACK) => F::new(0x0b1118, 0, 4),
             (_, DARK) => F::new(0x26313e, 0, 3),
-            (Part::Case, 0xccdae7) => F::new(0xe0e6eb, 37, 2),
-            (Part::Case | Part::Display | Part::Psu, WHITE) => F::new(0xf6f7f7, 0, 2),
-            (Part::Case | Part::Display | Part::Psu, SILVER) => F::new(0xd9dee3, 22, 2),
+            // Separate the enamel, I/O strip and satin frame by finish and value.
+            (Part::Case | Part::Display, WHITE) => F::new(0xfffefd, 0, 2),
+            (Part::Case, 0xccdae7) => F::new(0xfcfcfb, 5, 2),
+            (Part::Case | Part::Display, SILVER) => F::new(0xedf0f1, 12, 2),
+            (Part::Case | Part::Display, EDGE) => F::new(0x8c9ca8, 60, 3),
+            (Part::Psu, WHITE) => F::new(0xf6f7f7, 0, 2),
+            (Part::Psu, SILVER) => F::new(0xd9dee3, 22, 2),
             (Part::Display, 0x071921) => F::new(0x04151a, 0, 0),
             (Part::Cpu, WHITE) => F::new(0xf6f7f7, 40, 2),
             // Air gaps expose the two recessed faces of each cooler fin.
@@ -92,6 +103,8 @@ mod tests {
             assert!(f.layer < 5);
             let pass = |c: u32| matches!(c >> 24, 0 | 255);
             assert_eq!(pass(f.base), pass(face.color));
+            // scene.hlsl uses the smooth translucent layer for glass reflections.
+            assert_eq!(!pass(f.base) && f.layer == 0, face.color == FRONT_GLASS);
             if face.color >> 24 == 255 {
                 assert_eq!(face.color, f.base);
             }

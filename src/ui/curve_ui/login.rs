@@ -59,6 +59,7 @@ fn start(login: bool) -> io::Result<()> {
         let c = &mut a.curve;
         c.automatic.cancel();
         c.message = "";
+        c.handoff = Default::default();
         c.session = Some(Session {
             handle,
             monitor,
@@ -222,6 +223,7 @@ pub(in crate::ui) fn interrupt(hwnd: HWND, reason: Pause) {
                         .frame()
                         .is_some_and(|f| f.lanes.iter().all(Option::is_some))
             });
+        c.handoff = Default::default();
         c.automatic.pause(reason, active);
         stop(c);
     });
@@ -349,6 +351,13 @@ pub(in crate::ui) fn poll_session(hwnd: HWND) -> bool {
         refresh_login();
         change_app(|a| {
             let c = &mut a.curve;
+            if result.is_err() {
+                c.release_error = true;
+            } else if matches!(result, Ok(FanOutcome::Restored)) {
+                c.release_error = false;
+            }
+            c.handoff
+                .complete(matches!(result, Ok(FanOutcome::Restored)) && !s.stalled);
             c.automatic
                 .complete(result.as_ref().ok().copied(), Instant::now());
         });
@@ -386,6 +395,21 @@ pub(in crate::ui) fn poll_session(hwnd: HWND) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn upgrade_rejects_unconfirmed_release_or_manually_stopped_approved_curves() {
+        let mut c = Editor::new(true);
+        assert!(!c.available_for_upgrade());
+        c.login = FanLogin::On;
+        assert!(!c.available_for_upgrade());
+        c.login = FanLogin::Off;
+        assert!(c.available_for_upgrade());
+        c.release_error = true;
+        assert!(!c.available_for_upgrade());
+        c.release_error = false;
+        c.draft.fixed[1] = Some(50);
+        assert!(!c.available_for_upgrade());
+    }
+
     #[test]
     fn revocation_cancels_an_uncommitted_session_and_clears_stale_display_data() {
         let mut c = Editor::new(true);

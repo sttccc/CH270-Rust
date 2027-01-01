@@ -199,17 +199,29 @@ impl Screen {
         })
     }
     pub fn send(&mut self, frame: &Frame) -> io::Result<()> {
+        self.send_if(frame, || true).map(|_| ())
+    }
+    /// Recheck the sample after potentially blocking device enumeration
+    /// and the vendor process scan, just before the USB write.
+    pub(crate) fn send_if(
+        &mut self,
+        frame: &Frame,
+        valid: impl FnOnce() -> bool,
+    ) -> io::Result<bool> {
         if vendor_running()? {
             return Err(io::Error::new(
                 io::ErrorKind::ResourceBusy,
                 "原厂 DeepCool 正在运行",
             ));
         }
+        if !valid() {
+            return Ok(false);
+        }
         self.report[..LEN].copy_from_slice(frame.bytes());
         if self.port.write(&self.report)? != self.report.len() {
             return Err(io::Error::other("底座写入不完整"));
         }
-        Ok(())
+        Ok(true)
     }
 }
 

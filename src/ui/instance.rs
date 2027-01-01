@@ -36,7 +36,7 @@ pub(super) fn restart_as_admin(hwnd: HWND, parameters: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn is_admin(process: &OwnedHandle) -> io::Result<bool> {
+pub(super) fn is_admin(process: &OwnedHandle) -> io::Result<bool> {
     unsafe {
         let mut token = null_mut();
         if OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &mut token) == 0 {
