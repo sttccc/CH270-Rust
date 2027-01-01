@@ -8,6 +8,32 @@ using LibreHardwareMonitor.Hardware;
 
 internal sealed partial class ProbeBoard
 {
+    // Only this typed failure is eligible for a fresh discovery attempt.
+    // An unexpected identifier or ambiguous inventory is never a transient miss.
+    internal sealed class MissingController : InvalidOperationException
+    {
+        internal readonly bool Rebind;
+        internal MissingController(bool rebind)
+            : base(DiscoveryStage(rebind)+"暂未枚举到 NCT6687DR 控制器。") { Rebind=rebind; }
+    }
+
+    private static string DiscoveryStage(bool rebind)
+    {
+        return rebind ? "重新绑定主板时，" : "首次探测主板时，";
+    }
+
+    internal static void RequireController(int boards, string[] ids, bool rebind)
+    {
+        string stage=DiscoveryStage(rebind);
+        if (boards!=1)
+            throw new InvalidOperationException(stage+"主板设备数量异常，无法核实控制器身份。");
+        if (ids.Length==0) throw new MissingController(rebind);
+        if (ids.Count(id=>id==Chip)>1)
+            throw new InvalidOperationException(stage+"检测到重复的 NCT6687DR 控制器。");
+        if (ids.Length!=1 || ids[0]!=Chip)
+            throw new InvalidOperationException(stage+"主板控制器标识与预期的 NCT6687DR 不匹配。");
+    }
+
     private sealed class Host : IDisposable
     {
         private readonly Computer pc;
@@ -21,10 +47,10 @@ internal sealed partial class ProbeBoard
         internal float Cpu { get { return Math.Max(Value(cpu), package); } }
         internal float SystemTemp { get { return Value(board); } }
 
-        internal Host(int[] headers, bool attended, bool needPackage=false)
+        internal Host(int[] headers, bool attended, bool needPackage=false, MsiSession session=null)
         {
             RequireBoard();
-            Msi = new MsiSession(attended);
+            Msi = session ?? new MsiSession(attended);
             CheckProviders(Msi);
             bool cpuFan = headers.Contains(0) || needPackage;
             initial = new InitialValue(headers);
@@ -39,17 +65,18 @@ internal sealed partial class ProbeBoard
                     if (cpus.Length != 1) throw new InvalidOperationException("调速需要可核实的 CPU 温度。");
                     processor = cpus[0];
                 }
-                BindBoard();
+                BindBoard(false);
             }
             catch { Dispose(); throw; }
         }
 
-        private void BindBoard()
+        private void BindBoard(bool rebind)
         {
-            var chips = pc.Hardware.Where(h => h.HardwareType == HardwareType.Motherboard)
-                .SelectMany(h => h.SubHardware).Where(h => h.HardwareType == HardwareType.SuperIO &&
-                    h.Identifier.ToString() == Chip).ToArray();
-            if (chips.Length != 1) throw new InvalidOperationException("找不到唯一的 NCT6687DR 控制器。");
+            var boards = pc.Hardware.Where(h => h.HardwareType == HardwareType.Motherboard).ToArray();
+            var chips = boards.SelectMany(h => h.SubHardware)
+                .Where(h => h.HardwareType == HardwareType.SuperIO).ToArray();
+            if (chips.Length==0) CheckProviders(Msi);
+            RequireController(boards.Length,chips.Select(h=>h.Identifier.ToString()).ToArray(),rebind);
             io = chips[0];
             Update(null);
             cpu = Sensor(SensorType.Temperature, "/temperature/0", "CPU Core");
@@ -64,7 +91,7 @@ internal sealed partial class ProbeBoard
             initial.PrepareDirect(duties);
             pc.IsMotherboardEnabled = false;
             pc.IsMotherboardEnabled = true;
-            BindBoard();
+            BindBoard(true);
         }
 
         internal ISensor Sensor(SensorType type, string suffix, string label)
@@ -145,9 +172,9 @@ internal sealed partial class ProbeBoard
     internal sealed class ManualHardware : ManualBank
     {
         private readonly Host host;
-        internal ManualHardware(int mask, bool needPackage=false) : base(mask)
+        internal ManualHardware(int mask, bool needPackage=false, MsiSession session=null) : base(mask)
         {
-            host = new Host(Slots.Select(Header).ToArray(), true, needPackage);
+            host = new Host(Slots.Select(Header).ToArray(), true, needPackage,session);
             try
             {
                 foreach (int i in Slots)

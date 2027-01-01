@@ -43,6 +43,11 @@ jobs:
       - name: Run tests and package the Windows application
         run: .\build.ps1 -Package
 
+      - name: Check the fan protocol with simulated hardware
+        run: |
+          $env:CH270_FAN_DEMO_DIR = (Resolve-Path -LiteralPath '.work/collector').Path
+          cargo test --locked --lib sensors::integrated::tests::smoke_test_windowless_demo -- --exact --ignored
+
       - name: Check the archive and checksum
         run: |
           $version = (Get-Content -LiteralPath Cargo.toml | Select-String '^version = "(.+)"$').Matches[0].Groups[1].Value

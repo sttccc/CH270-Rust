@@ -6,7 +6,7 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     os::windows::process::CommandExt,
     path::Path,
-    process::{Command, Stdio},
+    process::{Command, ExitStatus, Stdio},
     ptr::null_mut,
     sync::{
         Mutex, MutexGuard,
@@ -18,11 +18,19 @@ use windows_sys::Win32::{
     System::Threading::CREATE_NO_WINDOW,
 };
 
+/// Final state reported by the helper after releasing the board. A missing
+/// confirmation, partial restoration or abnormal process exit is an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FanOutcome {
+    Untouched,
+    Restored,
+}
+
 #[derive(Default)]
 enum Queue {
     #[default]
     New,
-    Starting,
+    Starting(u8),
     Ready,
     Queued(String),
     Awaiting,
@@ -45,7 +53,7 @@ impl Control {
         if !matches!(*q, Queue::New) {
             return Err(io::Error::other("该风扇调速会话已使用。"));
         }
-        *q = Queue::Starting;
+        *q = Queue::Starting(0);
         Ok(Session(self))
     }
 
@@ -63,7 +71,7 @@ impl Control {
                 *q = Queue::Awaiting;
                 Some(value)
             }
-            Queue::Starting | Queue::Awaiting => {
+            Queue::Starting(_) | Queue::Awaiting => {
                 *q = Queue::Ready;
                 None
             }
@@ -131,6 +139,16 @@ impl FanMonitor {
         self.control().stop.store(true, Ordering::Release);
     }
 
+    /// Some(0) before discovery, Some(1..=3) on a fresh attempt. Once
+    /// feedback starts, changing the login preference affects future runs.
+    pub fn discovery(&self) -> Option<u8> {
+        match *self.control().lock() {
+            Queue::New => Some(0),
+            Queue::Starting(n) => Some(n),
+            _ => None,
+        }
+    }
+
     pub fn applying(&self) -> bool {
         matches!(*self.control().lock(), Queue::Queued(_) | Queue::Awaiting)
     }
@@ -163,12 +181,12 @@ impl FanMonitor {
         demo: bool,
         plans: FanProfiles,
         login: bool,
-    ) -> io::Result<String> {
+    ) -> io::Result<FanOutcome> {
         let _session = self.control().claim()?;
         plans.validate()?;
         authorize(demo, login, crate::win::elevated())?;
         if self.control().stopped() {
-            return Ok("已取消，未接管风扇。".into());
+            return Ok(FanOutcome::Untouched);
         }
         let dir = crate::runtime::collector_dir()?;
         if login && fan_login::approved()? != plans {
@@ -179,9 +197,9 @@ impl FanMonitor {
         self.run_worker(&dir, demo, &plans)
     }
 
-    fn run_worker(&self, dir: &Path, demo: bool, plans: &FanProfiles) -> io::Result<String> {
+    fn run_worker(&self, dir: &Path, demo: bool, plans: &FanProfiles) -> io::Result<FanOutcome> {
         if self.control().stopped() {
-            return Ok("已取消，未接管风扇。".into());
+            return Ok(FanOutcome::Untouched);
         }
         let mut child = command(dir, demo).spawn()?;
         let _attached = self.attach(child.id());
@@ -195,13 +213,21 @@ impl FanMonitor {
         // Closing the pipe also requests release on protocol failure. Do
         // not terminate the process during the slower recovery readback.
         self.retire();
-        let status = child.wait()?;
-        let summary = result?;
-        if !status.success() {
-            return Err(io::Error::other("调速助手退出异常，请核对风扇状态。"));
-        }
-        Ok(summary)
+        completed(result, child.wait())
     }
+}
+
+fn completed(
+    result: io::Result<FanOutcome>,
+    exit: io::Result<ExitStatus>,
+) -> io::Result<FanOutcome> {
+    // Preserve any specific failure reported by the helper. A successful
+    // terminal frame is provisional until the child has exited normally.
+    let outcome = result?;
+    if !exit?.success() {
+        return Err(io::Error::other("调速助手退出异常，请核对风扇状态。"));
+    }
+    Ok(outcome)
 }
 
 fn invalid() -> io::Error {
@@ -211,11 +237,11 @@ fn invalid() -> io::Error {
     )
 }
 
-fn summary(line: &str) -> io::Result<String> {
-    let (state, data) = line.split_once(' ').ok_or_else(invalid)?;
+fn summary(line: &str) -> io::Result<FanOutcome> {
+    let (state, rest) = line.split_once(' ').ok_or_else(invalid)?;
+    let (outcome, data) = rest.split_once(' ').ok_or_else(invalid)?;
     let payload = data.trim_end_matches('=');
-    if !matches!(state, "ok" | "error")
-        || data.is_empty()
+    if data.is_empty()
         || !data.len().is_multiple_of(4)
         || data.len() - payload.len() > 2
         || !payload
@@ -246,19 +272,80 @@ fn summary(line: &str) -> io::Result<String> {
     if text.contains('\0') || text.trim().is_empty() {
         return Err(invalid());
     }
-    if state == "ok" {
-        Ok(text)
-    } else {
-        Err(io::Error::other(text))
+    match (state, outcome) {
+        ("ok", "restored") => Ok(FanOutcome::Restored),
+        ("ok", "untouched") => Ok(FanOutcome::Untouched),
+        ("error", "uncertain" | "restored" | "untouched") => Err(io::Error::other(text)),
+        _ => Err(invalid()),
     }
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Direct,
+    Waiting(u8),
     Commit,
+    Granted,
     Running,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tail {
+    Open,
+    StopSent,
     Ended,
+    Failed,
+}
+
+impl Phase {
+    // A retry is only a pre-write operation. The helper owns the 250 ms
+    // clock. Counting its messages keeps stop responsive without sleeping
+    // here or admitting an immediate replay of an earlier proposal.
+    fn accept(&mut self, op: &str, line: &str, retries: &mut usize) -> bool {
+        match (*self, op) {
+            (Self::Direct | Self::Commit, "retry") => {
+                let Some(&ticks) = [8, 20, 40].get(*retries) else {
+                    return false;
+                };
+                let stage = if *self == Self::Direct {
+                    "probe"
+                } else {
+                    "rebind"
+                };
+                if line != format!("retry {stage} {}", *retries + 1) {
+                    return false;
+                }
+                *retries += 1;
+                *self = Self::Waiting(ticks);
+            }
+            (Self::Waiting(n), "waiting") if line == "waiting" => {
+                *self = if n == 1 {
+                    Self::Direct
+                } else {
+                    Self::Waiting(n - 1)
+                };
+            }
+            (Self::Direct, "direct") => *self = Self::Commit,
+            (Self::Commit, "commit") if line == "commit" => {}
+            (Self::Granted | Self::Running, "next" | "apply") => *self = Self::Running,
+            _ => return false,
+        }
+        true
+    }
+
+    fn confirms(self, tail: Tail, retries: usize, outcome: FanOutcome) -> bool {
+        if self == Self::Direct && retries == 0 {
+            // Interrupted before the first contact, hence no end/idle.
+            return tail == Tail::Open && outcome == FanOutcome::Untouched;
+        }
+        // Cancellation may land between go and touching the first output.
+        // A later feedback request proves that this window has passed.
+        tail == Tail::Ended
+            && match outcome {
+                FanOutcome::Untouched => self != Self::Running,
+                FanOutcome::Restored => matches!(self, Self::Granted | Self::Running),
+            }
+    }
 }
 
 fn communicate(
@@ -267,7 +354,7 @@ fn communicate(
     plans: &FanProfiles,
     mut input: impl BufRead,
     mut output: impl Write,
-) -> io::Result<String> {
+) -> io::Result<FanOutcome> {
     let approved = plans.encode();
     writeln!(
         output,
@@ -275,12 +362,13 @@ fn communicate(
         if demo { "demo" } else { "real" }
     )?;
     output.flush()?;
-    let mut controller = Controller::for_login(approved);
+    let mut controller = Controller::for_login(approved.clone());
     let mut nvml = Nvml::default();
     let control = monitor.control();
     let mut expected: Option<String> = None;
     let mut phase = Phase::Direct;
-    let mut failed = false;
+    let mut tail = Tail::Open;
+    let mut retries = 0;
     let mut line = String::new();
     loop {
         line.clear();
@@ -293,44 +381,45 @@ fn communicate(
             monitor.retire();
             writeln!(output, "bye")?;
             output.flush()?;
-            let text = summary(result)?;
-            return if failed || !controller.idle() {
-                Err(invalid())
-            } else {
-                Ok(text)
-            };
+            let outcome = summary(result)?;
+            return phase
+                .confirms(tail, retries, outcome)
+                .then_some(outcome)
+                .ok_or_else(invalid);
         }
 
         let op = line.split_ascii_whitespace().next().unwrap_or("");
         let reply = if line == "end" {
-            failed |= phase == Phase::Ended;
-            phase = Phase::Ended;
-            monitor.retire();
-            controller = Controller::default();
+            tail = match tail {
+                Tail::Open | Tail::StopSent => Tail::Ended,
+                Tail::Ended | Tail::Failed => Tail::Failed,
+            };
             "idle".to_owned()
+        } else if tail != Tail::Open
+            || line.len() > 512
+            || (op == "apply" && expected.is_none())
+            || !phase.accept(op, line, &mut retries)
+        {
+            tail = Tail::Failed;
+            if matches!(op, "commit" | "retry" | "waiting") {
+                "stop".to_owned()
+            } else {
+                "error selection".to_owned()
+            }
         } else if control.stopped() {
+            tail = Tail::StopSent;
             "stop".to_owned()
         } else if op == "commit" {
-            // Recheck cancellation after the helper's final board checks.
-            // An invalid/replayed commit permanently disarms this session.
-            if !failed && phase == Phase::Commit && line == "commit" {
-                phase = Phase::Running;
-                "go".to_owned()
-            } else {
-                failed = true;
-                "stop".to_owned()
+            phase = Phase::Granted;
+            "go".to_owned()
+        } else if matches!(op, "retry" | "waiting") {
+            if op == "retry" {
+                // Discard the proposal and all filter history. The next direct
+                // must still present the exact four curves approved at launch.
+                *control.lock() = Queue::Starting(retries as u8);
+                controller = Controller::for_login(approved.clone());
             }
-        } else if failed
-            || line.len() > 512
-            || !match op {
-                "direct" => phase == Phase::Direct,
-                "next" => phase == Phase::Running,
-                "apply" => phase == Phase::Running && expected.is_some(),
-                _ => false,
-            }
-        {
-            failed = true;
-            "error selection".to_owned()
+            "wait".to_owned()
         } else {
             match controller.exchange(
                 line,
@@ -338,11 +427,12 @@ fn communicate(
                 || nvml.temperature_tenths(),
                 expected.as_deref(),
             ) {
-                Ok(_) if control.stopped() => "stop".to_owned(),
+                Ok(_) if control.stopped() => {
+                    tail = Tail::StopSent;
+                    "stop".to_owned()
+                }
                 Ok(mut reply) => {
-                    if op == "direct" {
-                        phase = Phase::Commit;
-                    } else {
+                    if op != "direct" {
                         monitor.update(controller.frame);
                         expected = control.advance();
                         if let Some(token) = &expected {
@@ -353,12 +443,12 @@ fn communicate(
                     reply
                 }
                 Err(e) => {
-                    failed = true;
+                    tail = Tail::Failed;
                     format!("error {e}")
                 }
             }
         };
-        if failed {
+        if tail != Tail::Open {
             monitor.retire();
         }
         writeln!(output, "{reply}")?;
@@ -426,11 +516,11 @@ mod tests {
             thread::sleep(Duration::from_millis(50));
         }
         m.stop();
-        let summary = handle.join().unwrap().unwrap();
-        assert!(observed, "No full update was acknowledged: {summary}");
+        let outcome = handle.join().unwrap().unwrap();
+        assert!(observed, "No full update was acknowledged: {outcome:?}");
+        assert_eq!(outcome, FanOutcome::Restored);
         assert_eq!(m.pid(), 0);
         assert!(m.frame().is_none());
-        println!("{summary}");
     }
 
     struct Peer<F>(Vec<u8>, F);
@@ -445,7 +535,7 @@ mod tests {
             Ok(())
         }
     }
-    fn simulate(m: &FanMonitor, stream: &str, on_line: impl FnMut(&str)) -> io::Result<String> {
+    fn simulate(m: &FanMonitor, stream: &str, on_line: impl FnMut(&str)) -> io::Result<FanOutcome> {
         let _session = m.control().claim()?;
         let _attached = m.attach(9);
         communicate(
@@ -455,6 +545,163 @@ mod tests {
             stream.as_bytes(),
             Peer(Vec::new(), on_line),
         )
+    }
+
+    #[test]
+    fn probe_and_rebind_share_a_budget_and_start_a_fresh_proposal() {
+        let plans = FanProfiles::default().encode();
+        let stream = format!(
+            "retry probe 1\n{}direct 400 410 400 {plans}\nretry rebind 2\n{}retry probe 3\n{}\
+             direct 850 410 850 {plans}\ncommit\nend\nresult ok restored YQ==\n",
+            "waiting\n".repeat(8),
+            "waiting\n".repeat(20),
+            "waiting\n".repeat(40)
+        );
+        let m = FanMonitor::default();
+        let mut waits = 0;
+        let mut replies = Vec::new();
+        let outcome = simulate(&m, &stream, |line| {
+            if line == "wait" {
+                waits += 1;
+                assert_eq!(
+                    m.discovery(),
+                    Some(match waits {
+                        1..=9 => 1,
+                        10..=30 => 2,
+                        _ => 3,
+                    })
+                );
+                assert!(m.frame().is_none());
+            } else if !line.starts_with("manual2 ") {
+                replies.push(line.to_owned());
+            }
+        });
+        assert_eq!(outcome.unwrap(), FanOutcome::Restored);
+        assert_eq!(waits, 3 + 8 + 20 + 40);
+        assert_eq!(m.discovery(), None);
+        assert_eq!(
+            replies,
+            [
+                "outputs 400 65:65 45:45 45:45 45:45",
+                "outputs 850 100:100 100:100 100:100 100:100",
+                "go",
+                "idle",
+                "bye",
+            ]
+        );
+    }
+
+    #[test]
+    fn cancellation_during_discovery_requires_end_and_never_sends_go() {
+        for waits_before_stop in [0, 1, 8] {
+            let m = FanMonitor::default();
+            let stream = format!(
+                "retry probe 1\n{}end\nresult ok untouched YQ==\n",
+                "waiting\n".repeat(waits_before_stop)
+            );
+            let mut replies = Vec::new();
+            let result = simulate(&m, &stream, |line| {
+                if replies.len() == waits_before_stop {
+                    m.stop();
+                }
+                replies.push(line.to_owned());
+            });
+            assert_eq!(result.unwrap(), FanOutcome::Untouched);
+            assert_eq!(&replies[1 + waits_before_stop..], &["stop", "idle", "bye"]);
+        }
+    }
+
+    #[test]
+    fn malformed_retries_never_allow_another_commit() {
+        let plans = FanProfiles::default().encode();
+        let direct = format!("direct 400 410 400 {plans}\n");
+        let first = format!("retry probe 1\n{}", "waiting\n".repeat(8));
+        let exhausted = format!(
+            "{first}retry probe 2\n{}retry probe 3\n{}",
+            "waiting\n".repeat(20),
+            "waiting\n".repeat(40)
+        );
+        for bad in [
+            "waiting\n".to_owned(),
+            "retry rebind 1\n".to_owned(),
+            "retry probe 2\n".to_owned(),
+            "retry probe 01\n".to_owned(),
+            "retry probe 1\nwaiting\n".to_owned(),
+            format!("{direct}retry probe 1\n"),
+            format!("{direct}retry rebind 1\ncommit\n"),
+            format!("{first}waiting\n"),
+            format!("{first}retry probe 1\n"),
+            format!("{exhausted}retry probe 4\n"),
+            format!(
+                "{direct}retry rebind 1\n{}{}",
+                "waiting\n".repeat(8),
+                direct.replacen("cpu@", "gpu@", 1)
+            ),
+        ] {
+            let stream = format!("{bad}{direct}commit\nend\nresult ok restored YQ==\n");
+            let mut grants = 0;
+            let result = simulate(&FanMonitor::default(), &stream, |s| {
+                grants += usize::from(s == "go")
+            });
+            assert!(result.is_err(), "{bad}");
+            assert_eq!(grants, 0, "{bad}");
+        }
+        for bad in ["retry probe 1", "retry rebind 1", "waiting"] {
+            let stream = format!("{direct}commit\n{bad}\nend\nresult ok restored YQ==\n");
+            assert!(simulate(&FanMonitor::default(), &stream, |_| {}).is_err());
+        }
+    }
+
+    #[test]
+    fn end_is_not_a_recovery_report_and_an_exit_code_cannot_replace_it() {
+        use std::os::windows::process::ExitStatusExt;
+        let sample = format!("450 410 570 {}", FanProfiles::default().encode());
+        let grant = format!("direct {sample}\ncommit\n");
+        let run = |s: &str| simulate(&FanMonitor::default(), s, |_| {});
+        // The detail deliberately says "已恢复" in the untouched cases.
+        for prefix in [
+            String::new(),
+            "retry probe 1\nend\n".into(),
+            format!("{grant}end\n"),
+        ] {
+            let result = run(&format!("{prefix}result ok untouched 5bey5oGi5aSN\n"));
+            assert_eq!(result.unwrap(), FanOutcome::Untouched);
+        }
+        for prefix in [
+            String::new(),
+            "end\n".into(),
+            "retry probe 1\nend\n".into(),
+            format!("direct {sample}\nend\n"),
+            grant.clone(),
+            format!("{grant}end\nend\n"),
+        ] {
+            assert!(run(&format!("{prefix}result ok restored YQ==\n")).is_err());
+        }
+        let active = format!("{grant}next {sample}\nend\n");
+        for result in [
+            "",
+            "result ok untouched YQ==\n",
+            "result ok uncertain YQ==\n",
+            "result ok restored YQ==",
+        ] {
+            assert!(run(&format!("{active}{result}")).is_err());
+        }
+        for state in ["uncertain", "restored"] {
+            let err = run(&format!("{active}result error {state} 5bey5oGi5aSN\n"));
+            assert_eq!(
+                completed(err, Ok(ExitStatus::from_raw(1)))
+                    .unwrap_err()
+                    .to_string(),
+                "已恢复"
+            );
+        }
+        let restored = format!("{active}result ok restored YQ==\n");
+        assert!(completed(run(&restored), Ok(ExitStatus::from_raw(1))).is_err());
+        assert!(completed(run(&active), Ok(ExitStatus::from_raw(0))).is_err());
+        assert_eq!(
+            completed(run(&restored), Ok(ExitStatus::from_raw(0))).unwrap(),
+            FanOutcome::Restored
+        );
     }
 
     #[test]
@@ -472,7 +719,7 @@ mod tests {
         let stream = format!(
             "direct 450 400 570 {before}\ncommit\nnext 450 400 570 {before}\nnext 450 400 570 {before}\n\
              apply 450 400 570 {after}\nnext 450 400 570 {after}\nnext 450 400 570 {after}\n\
-             next 450 400 570 {after}\nend\nresult ok 5bey5oGi5aSN\n"
+             next 450 400 570 {after}\nend\nresult ok restored 5bey5oGi5aSN\n"
         );
         assert!(m.apply(p.clone(), fixed).is_err());
         let mut i = 0;
@@ -524,7 +771,7 @@ mod tests {
             }
             i += 1;
         });
-        assert_eq!(result.unwrap(), "已恢复");
+        assert_eq!(result.unwrap(), FanOutcome::Restored);
         assert_eq!(i, 11);
         assert_eq!(m.pid(), 0);
         assert!(m.apply(p, fixed).is_err());
@@ -536,11 +783,12 @@ mod tests {
         let m = FanMonitor::default();
         m.stop();
         let stream = format!(
-            "direct 450 400 570 {}\nend\nresult ok 5bey5oGi5aSN\n",
+            "direct 450 400 570 {}\nend\nresult ok untouched 5bey5oGi5aSN\n",
             FanProfiles::default().encode()
         );
         let mut replies = Vec::new();
-        simulate(&m, &stream, |s| replies.push(s.to_string())).unwrap();
+        let result = simulate(&m, &stream, |s| replies.push(s.to_string())).unwrap();
+        assert_eq!(result, FanOutcome::Untouched);
         assert_eq!(&replies[1..], &["stop", "idle", "bye"]);
     }
 
@@ -548,17 +796,18 @@ mod tests {
     fn stop_after_direct_prevents_first_write() {
         let m = FanMonitor::default();
         let stream = format!(
-            "direct 450 400 570 {}\ncommit\nend\nresult ok 5bey5oGi5aSN\n",
+            "direct 450 400 570 {}\ncommit\nend\nresult ok untouched 5bey5oGi5aSN\n",
             FanProfiles::default().encode()
         );
         let mut replies = Vec::new();
-        simulate(&m, &stream, |s| {
+        let result = simulate(&m, &stream, |s| {
             if s.starts_with("outputs ") {
                 m.stop();
             }
             replies.push(s.to_string());
         })
         .unwrap();
+        assert_eq!(result, FanOutcome::Untouched);
         assert!(replies[1].starts_with("outputs "));
         assert_eq!(&replies[2..], &["stop", "idle", "bye"]);
     }
@@ -576,7 +825,7 @@ mod tests {
             (format!("direct {sample}\ncommit\nnext {sample}\ncommit"), 1),
         ] {
             let m = FanMonitor::default();
-            let stream = format!("{requests}\nend\nresult ok 5bey5oGi5aSN\n");
+            let stream = format!("{requests}\nend\nresult ok restored 5bey5oGi5aSN\n");
             let mut replies = Vec::new();
             assert!(simulate(&m, &stream, |s| replies.push(s.to_owned())).is_err());
             assert_eq!(replies.iter().filter(|s| *s == "go").count(), grants);
@@ -599,14 +848,14 @@ mod tests {
         ] {
             let m = FanMonitor::default();
             let mut replies = Vec::new();
-            let stream = format!("{request}\nend\nresult ok 5bey5oGi5aSN\n");
+            let stream = format!("{request}\nend\nresult ok restored 5bey5oGi5aSN\n");
             assert!(simulate(&m, &stream, |s| replies.push(s.to_string())).is_err());
             assert!(replies.contains(&"error selection".to_owned()));
         }
         for wrong in [format!("next {original}"), format!("apply {changed}")] {
             let m = FanMonitor::default();
             let stream = format!(
-                "direct {original}\ncommit\nnext {original}\nnext {original}\n{wrong}\nend\nresult ok 5bey5oGi5aSN\n"
+                "direct {original}\ncommit\nnext {original}\nnext {original}\n{wrong}\nend\nresult ok restored 5bey5oGi5aSN\n"
             );
             let mut replies = Vec::new();
             let result = simulate(&m, &stream, |s| {
@@ -625,16 +874,29 @@ mod tests {
     fn preserves_failure_details_even_before_direct_and_rejects_broken_data() {
         let m = FanMonitor::default();
         let mut last = String::new();
-        let error = simulate(&m, "result error 5bey5oGi5aSN\r\n", |s| last = s.into()).unwrap_err();
+        let error = simulate(&m, "result error untouched 5bey5oGi5aSN\r\n", |s| {
+            last = s.into()
+        })
+        .unwrap_err();
         assert_eq!(last, "bye");
         assert_eq!(error.to_string(), "已恢复");
         for bad in [
-            "ok", "ok ", "ok /w==", "ok AA==", "ok AA=A", "ok x!", "xx YQ==",
+            "ok",
+            "ok restored ",
+            "ok restored /w==",
+            "ok restored AA==",
+            "ok restored AA=A",
+            "ok restored x!",
+            "xx restored YQ==",
+            "ok YQ==",
+            "ok uncertain YQ==",
+            "ok unknown YQ==",
+            "error unknown YQ==",
         ] {
             assert_eq!(summary(bad).unwrap_err().kind(), io::ErrorKind::InvalidData);
         }
-        assert_eq!(summary("ok YQ==").unwrap(), "a");
-        assert!(simulate(&FanMonitor::default(), "result ok YQ==", |_| {}).is_err());
+        assert_eq!(summary("ok restored YQ==").unwrap(), FanOutcome::Restored);
+        assert!(simulate(&FanMonitor::default(), "result ok untouched YQ==", |_| {}).is_err());
     }
 
     #[test]

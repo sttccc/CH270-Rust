@@ -18,7 +18,7 @@ fn icon(hwnd: HWND) -> NOTIFYICONDATAW {
 pub(super) fn update(hwnd: HWND, create: bool) {
     let (tip, add, changed) = with_app(|a| {
         let mode = a.settings.mode.label();
-        let fan = if a.curve.pending.is_some() {
+        let fan = if a.curve.pending() {
             " · 正在准备调速"
         } else if !a.curve.open() && a.curve.login == FanLogin::Changed {
             " · 登录曲线需确认"
@@ -28,6 +28,8 @@ pub(super) fn update(hwnd: HWND, create: bool) {
             " · 正在恢复"
         } else if a.curve.all_active() {
             " · 4 路调速中"
+        } else if a.curve.attempt() > 0 {
+            " · 正在重新识别主板控制器"
         } else if a.curve.live.is_some() {
             " · 风扇调速中"
         } else {
@@ -167,15 +169,9 @@ pub(super) fn context(hwnd: HWND) -> Option<usize> {
     menu.add(OPEN_CHASSIS, "动态监测\tF3", false);
     menu.add(EDIT_LAYOUT, "风扇布局", false);
     menu.add(CURVES_TAB, "风扇调控\tF7", false);
-    let control_state = |a: &App| {
-        (
-            a.curve.pending.is_some(),
-            a.curve.stopping(),
-            a.curve.open(),
-        )
-    };
+    let control_state = |a: &App| (a.curve.pending(), a.curve.stopping(), a.curve.open());
     let before = with_app(|a| {
-        if (a.curve.open() || a.curve.pending.is_some()) && a.enabled(FAN_DIRECT) {
+        if (a.curve.open() || a.curve.pending()) && a.enabled(FAN_DIRECT) {
             menu.add(FAN_DIRECT, a.fan_session_label(FAN_DIRECT), false);
         }
         control_state(a)

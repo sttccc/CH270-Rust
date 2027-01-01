@@ -55,7 +55,13 @@ CH270 Rust 是为九州风神 **CH270 DIGITAL** 机箱开发的非官方 Windows
 
 先在「设置 → 常规」启用 [PawnIO 管理员登录启动](#登录启动)，在安装版的 `F7` 页保存四路曲线，打开「登录接管」。下次登录时，程序会等待传感器就绪，核对硬件和读数后按曲线调速。**固定输出只在本次调速生效。**
 
-开启登录接管后，在本页保存曲线会同步更新登录曲线。停止调速后本次不会自动重启。若要停用以后的登录接管，请另将「登录接管」切到「关」。更换接线前请先完成这两步。缺少有效曲线或必要读数时，程序不会套用默认曲线接管。
+开启登录接管后，在本页保存曲线会同步更新登录曲线。手动停止后本次登录不会自动重启调速。若要停用以后的登录接管，请另将「登录接管」切到「关」。更换接线前请先完成这两步。缺少有效曲线或必要读数时，程序不会套用默认曲线接管。
+
+**v0.6.5 本地测试版的恢复规则**
+
+- 已确认主板、但未检测到控制器时，程序会在首次写入前分别等待 2、5、10 秒再试。首次探测与重新绑定共用三次重试机会。可在 F7 或托盘取消。识别到错误或重复的控制器、发现调速冲突时会停止。
+- 只有睡眠或锁屏之前四路正在调速、登录接管已开启且四路均已确认恢复原控制时，才会在唤醒并解锁后重新检查授权和硬件。新会话用已确认的曲线，临时固定输出会清除。
+- 看到「正在恢复」时请等待逐路回读。若未能核实恢复，请检查实际转速与控制模式。关闭登录接管可取消尚在等待或探测的自动接管，已经运行的四路调速仍需单独点「停止并恢复」。
 
 ## 操作入口
 
@@ -405,8 +411,9 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 | v0.6.0 · 开发版 | 数显和四路调速合并，各路独立设置温度来源、曲线和下限，支持临时固定输出和恢复核对。 |
 | v0.6.1 · 开发版 | 按已确认的四路曲线登录接管，可从托盘停止并恢复。 |
 | [v0.6.2 · 正式版](https://github.com/sttccc/CH270-Rust/releases/tag/v0.6.2) | 在主窗口按 `F7` 编辑四路曲线，查看转速和趋势，启停调速或管理登录接管。 |
-| v0.6.4 · 本地版 | 全宽曲线编辑、节点微调与双栏趋势。调控和趋势页暂停 3D 渲染。 |
 | v0.6.3 · 本地版 | 四路独立调整响应灵敏度，分开显示实测温度和调速温度，取消软件高温强制满速。 |
+| v0.6.4 · 本地版 | 全宽曲线编辑、节点微调与双栏趋势。调控和趋势页暂停 3D 渲染。 |
+| v0.6.5 · 本地测试版 | 暂时缺少控制器时有限重试。睡眠和锁屏后按四路恢复结果决定是否重新接管。已做离线模拟，实机验收待完成。 |
 
 后续验证计划见[开发路线](ROADMAP.md)。
 
@@ -422,7 +429,7 @@ v0.3.1 已在实体底座核对 CPU 页四项读数。v0.3.2 使用模拟唤醒�
 .\build.ps1 -Package
 ```
 
-当前源码的构建结果位于 `dist\preview\CH270-Rust-v0.6.4-Windows-x64\`。使用 `-Package` 时，`CH270-Rust-v0.6.4-Windows-x64.zip` 及其 `.sha256` 文件会生成在 `dist\packages\`。[GitHub Actions](https://github.com/sttccc/CH270-Rust/actions/workflows/windows.yml) 会对主分支、拉取请求和 `v*` 标签执行格式检查、Clippy、单元测试与打包。云端任务不写入硬件，正式的下载文件请从 Releases 获取。
+当前源码的构建结果位于 `dist\preview\CH270-Rust-v0.6.5-Windows-x64\`。使用 `-Package` 时，`CH270-Rust-v0.6.5-Windows-x64.zip` 及其 `.sha256` 文件会生成在 `dist\packages\`。[GitHub Actions](https://github.com/sttccc/CH270-Rust/actions/workflows/windows.yml) 会对主分支、拉取请求和 `v*` 标签执行格式检查、Clippy、单元测试与打包。云端任务不写入硬件，正式的下载文件请从 Releases 获取。
 
 - 主程序使用 Rust 2024、MSVC x64 工具链和 Windows SDK。sensors/Collector.cs 使用 .NET Framework 自带的 x64 C# 编译器构建。监测时，采集子进程通过标准输入输出与 Rust 交换读数。启用四路调速后，后台助手另行执行硬件核对、调速和恢复。用 `build.ps1` 构建会把采集模块、所需 DLL 和校验清单嵌入主程序。直接使用 `cargo build` 的开发版不含 PawnIO 采集组件，不能注册管理员登录任务。
 - 有完整依赖缓存时可加 `-Offline`。`sensors/packages.json` 列出了每个 NuGet 包的版本、文件及 SHA-256。第三方许可与源码说明随包附在 licenses 目录。
@@ -450,7 +457,9 @@ CH270 Rust is an unofficial controller for one DeepCool CH270 DIGITAL case displ
 
 **Optional fan control (`F7`)** requires PawnIO, administrator privileges and the MS-7E92 motherboard with an NCT6687DR controller. Starting control affects **all four headers at once**. Connect the CPU cooler to CPU_FAN and independent case fans to SYS_FAN1, SYS_FAN2 and SYS_FAN4. SYS_FAN3 is disabled and PUMP_SYS is read-only. Stop other fan controllers first and verify a stable minimum duty for each fan. Low duty can stall a fan. GPU-based curves require NVIDIA NVML temperatures.
 
-**Local build v0.6.4** expands the curve editor across the window. Select a point and use the arrow keys or the +/− buttons to fine-tune it. The model pauses while the editor or temperature history is visible. Each fan keeps its own response settings. Existing curves default to Balanced for CPU_FAN and Quiet for case fans. The app no longer forces full speed at high temperatures. Check the upper end of each curve and monitor temperatures under load, especially with fixed duty.
+**Local test build v0.6.5** retries a missing controller up to three times before the first write. A previously active, approved session can resume after wake and unlock only if the helper confirmed restoration on all four channels and exited normally. A manual stop cancels automatic recovery. Temporary fixed speeds do not carry over.
+
+The curve editor spans the window. Select a point and use the arrow keys or the +/− buttons to fine-tune it. The model pauses while the editor or temperature history is visible. Each fan keeps its own response settings. Existing curves default to Balanced for CPU_FAN and Quiet for case fans. The app no longer forces full speed at high temperatures. Check the upper end of each curve and monitor temperatures under load, especially with fixed duty.
 
 Use **停止并恢复** in `F7` or the tray and confirm restoration before exiting or changing wiring. The app attempts to restore the previous mode and command on lock, suspend or lost feedback. Forced termination, driver stalls or power loss can prevent restoration. Automatic control at sign-in requires a separate opt-in in the installed app and uses saved curves. Fixed outputs apply to the current control session only.
 

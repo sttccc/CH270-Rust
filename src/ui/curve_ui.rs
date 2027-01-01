@@ -3,14 +3,18 @@ use super::*;
 pub(super) use ch270::sensors::{FanInput, FanLogin};
 use ch270::{
     curves::{History, Point as Node},
-    sensors::{FanFrame, FanMonitor, FanProfiles, FanResponse},
+    sensors::{FanFrame, FanMonitor, FanOutcome, FanProfiles, FanResponse},
 };
 use std::{
     thread::{self, JoinHandle},
     time::Instant,
 };
 mod login;
-pub(super) use login::{cancel, exit_when_restored, poll_session, refresh_login, schedule_login};
+mod recovery;
+pub(super) use login::{
+    cancel, exit_when_restored, interrupt, poll_session, refresh_login, resume, schedule_login,
+};
+pub(super) use recovery::Pause;
 
 pub(super) const CURVES_TAB: usize = 213;
 pub(super) const FAN_FIRST: usize = 214;
@@ -52,9 +56,11 @@ pub(super) const Y1: i32 = 573;
 const SOURCES: [FanInput; 3] = [FanInput::Cpu, FanInput::Gpu, FanInput::Max];
 
 struct Session {
-    handle: JoinHandle<io::Result<String>>,
+    handle: JoinHandle<io::Result<FanOutcome>>,
     monitor: FanMonitor,
     stopping: bool,
+    stalled: bool,
+    attempt: u8,
     exit: bool,
 }
 
@@ -78,7 +84,7 @@ pub(super) struct Editor {
     session: Option<Session>,
     pub live: Option<FanFrame>,
     pub login: FanLogin,
-    pub pending: Option<Instant>,
+    automatic: recovery::AutoStart,
     sandbox: bool,
     applying: bool,
 }
@@ -131,10 +137,13 @@ impl Editor {
             session: None,
             live: None,
             login: FanLogin::Unavailable,
-            pending: None,
+            automatic: recovery::AutoStart::default(),
             sandbox,
             applying: false,
         }
+    }
+    pub fn pending(&self) -> bool {
+        self.automatic.pending()
     }
     pub fn dirty(&self) -> bool {
         self.draft != self.saved
@@ -202,17 +211,25 @@ impl Editor {
         });
         if r.valid() { r } else { self.response() }
     }
+    pub fn attempt(&self) -> u8 {
+        self.session.as_ref().map_or(0, |s| s.attempt)
+    }
     pub fn status(&self) -> &'static str {
         if self.stopping() {
             "正在恢复"
-        } else if self.pending.is_some() {
+        } else if self.pending() {
             "准备中"
         } else if self.applying {
             "应用中"
         } else if self.all_active() {
             "4 路调速中"
         } else if self.open() {
-            "连接中"
+            match self.attempt() {
+                1 => "重试 1/3",
+                2 => "重试 2/3",
+                3 => "重试 3/3",
+                _ => "连接中",
+            }
         } else {
             "未接管"
         }
@@ -220,12 +237,18 @@ impl Editor {
     pub fn hint(&self, admin: bool) -> &'static str {
         if self.invalid {
             "无法读取曲线文件。请核对 fan-control.json 后重启。"
+        } else if self.session.as_ref().is_some_and(|s| s.stalled) {
+            "调速反馈超时，正在等待恢复确认，请核对实际转速。"
         } else if self.stopping() {
             "正在恢复原控制模式，请等待转速反馈。"
         } else if self.applying {
             "正在等待控制器回报新的设置。"
-        } else if self.pending.is_some() {
-            "登录接管即将启动，正在等待传感器就绪。"
+        } else if self.pending() {
+            "等待桌面和传感器就绪，将按已保存的曲线调速。"
+        } else if self.attempt() > 0 {
+            "暂未识别到主板控制器，正在重新检测。可取消本次接管。"
+        } else if self.open() && self.live.is_none() {
+            "正在核对主板和四路风扇反馈，可取消本次接管。"
         } else if !self.message.is_empty() {
             self.message
         } else if self.login == FanLogin::Changed {
@@ -251,12 +274,10 @@ impl Editor {
         let ready = !self.invalid
             && !self.applying
             && !self.stopping()
-            && self.pending.is_none()
+            && !self.pending()
             && (!self.open() || self.all_active());
         match id {
-            FAN_DIRECT => {
-                self.pending.is_some() || (!self.stopping() && (self.open() || !self.invalid))
-            }
+            FAN_DIRECT => self.pending() || (!self.stopping() && (self.open() || !self.invalid)),
             FAN_LOGIN => {
                 self.login != FanLogin::Unavailable && (self.login == FanLogin::On || ready)
             }
@@ -470,7 +491,7 @@ impl App {
                 FanLogin::Changed => "确认登录曲线",
                 _ => "登录接管 · 关",
             },
-            FAN_DIRECT if c.pending.is_some() => "取消本次接管",
+            FAN_DIRECT if c.pending() || (c.attempt() > 0 && !c.stopping()) => "取消本次接管",
             FAN_DIRECT if c.stopping() => "正在恢复…",
             FAN_DIRECT if c.open() => "停止并恢复",
             FAN_DIRECT if !self.admin && !c.sandbox => "切换到管理员",
@@ -486,7 +507,7 @@ impl App {
 pub(super) fn curve_command(hwnd: HWND, id: usize) {
     if !with_app(|a| {
         a.enabled(id)
-            && (id == FAN_DIRECT && (a.curve.open() || a.curve.pending.is_some())
+            && (id == FAN_DIRECT && (a.curve.open() || a.curve.pending())
                 || BUTTONS.iter().any(|b| b.id == id && b.visible(a.panel)))
     }) {
         return;

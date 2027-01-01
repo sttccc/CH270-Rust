@@ -61,6 +61,7 @@ internal static partial class ProbeTests
                 Active=true;
                 Duty=value;
                 if(rig.Fault=="partial" && id==2)throw new Exception("partial start");
+                if(rig.Fault=="late miss" && id==1)throw new ProbeBoard.MissingController(true);
                 if(rig.Fault=="slow write" && id==0)rig.Time+=1550;
             }
             internal override void Apply(int value,Func<bool> stop)
@@ -98,6 +99,10 @@ internal static partial class ProbeTests
             Prepared++;
             Seed=duties;
             if(Fault=="prepare")throw new Exception("failed to rebind");
+            if(Fault=="expired rebind")Time+=1500;
+            if(Fault=="missing rebind" || Fault=="expired rebind" || Fault=="failed close")
+                ProbeBoard.RequireController(1,new string[0],true);
+            if(Fault=="wrong rebind")ProbeBoard.RequireController(1,new[]{"/lpc/nct6687dr/1"},true);
             if(Fault=="stale startup")
             {
                 Time+=1550;
@@ -174,7 +179,11 @@ internal static partial class ProbeTests
             }
             return "outputs "+(Fault=="bad input"?0:gpu)+" "+String.Join(" ",answer);
         }
-        public override void Dispose(){Disposes++;}
+        public override void Dispose()
+        {
+            Disposes++;
+            if(Fault=="failed close")throw new Exception("close failed");
+        }
         internal ManualTarget[] Targets()
         {
             var targets=new ManualTarget[4];
@@ -611,6 +620,117 @@ internal static partial class ProbeTests
         }
     }
 
+    private static void DiscoveryTests()
+    {
+        foreach (bool rebind in new[]{false,true})
+        {
+            string chip=ProbeBoard.Chip;
+            ProbeBoard.RequireController(1,new[]{chip},rebind);
+            foreach (var ids in new[]{new string[0],new[]{chip,chip},new[]{chip+"/wrong"},new[]{chip,chip+"/other"}})
+            {
+                try { ProbeBoard.RequireController(1,ids,rebind); throw new Exception("invalid inventory accepted"); }
+                catch (InvalidOperationException e)
+                {
+                    Assert((e is ProbeBoard.MissingController)==(ids.Length==0) &&
+                        e.Message.Contains(rebind?"重新绑定":"首次探测") &&
+                        e.Message.Contains(ids.Length==0?"暂未枚举":ids.All(id=>id==chip)?"重复":"不匹配"),
+                        "only an absent controller may retry, with the correct discovery phase");
+                }
+            }
+            foreach (int boards in new[]{0,2})
+            {
+                try { ProbeBoard.RequireController(boards,new string[0],rebind); throw new Exception("invalid board count"); }
+                catch (InvalidOperationException e) { Assert(!(e is ProbeBoard.MissingController),"ambiguous board is terminal"); }
+            }
+        }
+
+        const string token="cpu@20~5:2:5:8:4:2/20:20,100:100";
+        string header="manual2 real login "+String.Join(" ",Enumerable.Repeat(token,4));
+        foreach (var fault in new[]{"mixed","probe","rebind","lock early","stop retry","stop wait","lock wait","bad wait",
+            "broken wait","wrong probe","wrong rebind","expired rebind","failed close","busy after retry",
+            "stop commit","lock after commit","late miss","cancel partial","release","wrong recovery","stall"})
+        {
+            int opens=0, ticks=0, waited=0, ends=0;
+            bool firstMiss=fault=="busy after retry" || fault=="stop retry" || fault.EndsWith(" wait");
+            bool stale=false;
+            var retry=new List<string>();
+            var rigs=new List<ManualRig>();
+            ManualRig current=null;
+            string final=null;
+            Func<int,bool,ManualBank> open=(mask,package)=>{
+                opens++;
+                stale|=rigs.Any(r=>r.Disposes!=1) || mask!=15 || !package;
+                if (fault=="wrong probe") ProbeBoard.RequireController(1,new[]{"/other"},false);
+                if (fault=="probe" || (fault=="mixed" && (opens==1 || opens==3)) || firstMiss && opens==1)
+                    ProbeBoard.RequireController(1,new string[0],false);
+                string cause=fault;
+                if (fault=="rebind" || (fault=="mixed" && opens==2)) cause="missing rebind";
+                if (fault=="busy after retry") cause="busy startup";
+                current=new ManualRig(mask){Fault=cause,Cpu=opens==4?63:42};
+                rigs.Add(current);
+                return current;
+            };
+            Func<string,string> exchange=line=>{
+                if (line==null) return header;
+                if (line.StartsWith("result ")) { final=line; return "bye"; }
+                if (line=="end") { ends++; return "idle"; }
+                if (line.StartsWith("retry "))
+                {
+                    stale|=rigs.Any(r=>r.Disposes!=1 || r.Commits!=0 || r.Released.Count!=0);
+                    stale|=retry.Count>=3 || ticks!=new[]{0,8,28}[retry.Count];
+                    retry.Add(line);
+                    return fault=="stop retry"?"stop":"wait";
+                }
+                if (line=="waiting")
+                {
+                    ticks++;
+                    if (fault=="broken wait")throw new System.IO.IOException("closed pipe");
+                    if (fault=="bad wait")return "wait ";
+                    return fault=="stop wait" && ticks==2?"stop":"wait";
+                }
+                if (line.StartsWith("next ")) return "stop";
+                return current.Reply(line);
+            };
+            int code=IntegratedFan.Serve(false,exchange,plans=>{
+                using (var engine=new ManualEngine(open,exchange,false,true,ms=>{
+                    stale|=ms!=250 || rigs.Any(r=>r.Disposes!=1);
+                    waited+=ms;
+                }))
+                {
+                    return engine.RunDirect(plans,()=>fault=="lock early" || fault=="lock wait" && waited>=250 ||
+                        current!=null && (current.Time>20000 || fault=="lock after commit" && current.Commits>0 ||
+                        fault=="cancel partial" && current.At(1).Active),delegate{});
+                }
+            });
+            bool exhausted=fault=="probe" || fault=="rebind";
+            bool full=fault=="mixed" || exhausted;
+            bool cancelled=new[]{"lock early","stop retry","stop wait","lock wait","stop commit","lock after commit"}.Contains(fault);
+            bool success=fault=="mixed" || cancelled;
+            bool uncertain=new[]{"cancel partial","late miss","release","wrong recovery"}.Contains(fault);
+            string state=uncertain?"uncertain":fault=="mixed" || fault=="stall"?"restored":"untouched";
+            Assert((code==0)==success && final.StartsWith("result "+(success?"ok ":"error ")+state+" "),
+                "session outcome "+fault+" "+final);
+            Assert(!stale && rigs.All(r=>r.Disposes==1) && ends==(fault=="wrong probe" || fault=="lock early"?0:1),
+                "end once, release before retry "+fault);
+            Assert(opens==(full?4:fault=="busy after retry"?2:fault=="lock early"?0:1) &&
+                retry.Count==(full?3:firstMiss?1:0),"bounded discovery "+fault);
+            Assert(rigs.All(r=>r.Slots.All(i=>!r.At(i).Active && r.At(i).Starts==0 && r.At(i).DirectStarts<=1)) &&
+                rigs.Sum(r=>r.Commits)<=1,"no retry beyond commit "+fault);
+            if (full)
+                Assert(ticks==68 && waited==17000 && retry.SequenceEqual(fault=="mixed"
+                    ? new[]{"retry probe 1","retry rebind 2","retry probe 3"}
+                    : Enumerable.Range(1,3).Select(n=>"retry "+fault+" "+n).ToArray()),"shared retry budget "+fault);
+            if (fault=="mixed")
+                Assert(rigs[0].Seed.All(d=>d==42) && rigs[1].Seed.All(d=>d==63) &&
+                    rigs[1].Released.SequenceEqual(new[]{3,2,1,0}),"fresh inputs and curve history after rebind");
+            if (fault=="stop wait" || fault=="lock wait" || fault=="stop retry")
+                Assert(waited==(fault=="stop wait"?500:fault=="lock wait"?250:0),"interrupt waiting "+fault);
+            if (exhausted)
+                Assert(System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(final.Split(' ')[3])).Contains("已重试 3 次"),
+                    "retry exhaustion reason "+fault);
+        }
+    }
+
     private static void IntegratedTests()
     {
         const string first="cpu@20/20:20,100:100";
@@ -652,8 +772,8 @@ internal static partial class ProbeTests
             frames[3].Commands.SequenceEqual(new[]{65,65,73,65}),
             "integrated changes use fresh inputs and retain fixed falling limits");
         Assert(rig.Released.SequenceEqual(new[]{3,2,1,0}) && rig.Ends==1 && code==0 &&
-            result.StartsWith("result ok ") &&
-            System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(result.Split(' ')[2])).Contains("已恢复"),
+            result.StartsWith("result ok restored ") &&
+            System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(result.Split(' ')[3])).Contains("已恢复"),
             "integrated final response after stop and release");
 
         foreach(string fault in new[]{"stop commit","invalid commit","broken commit","late commit","lock during commit"})
@@ -724,11 +844,11 @@ internal static partial class ProbeTests
                 result=request;
                 return "bye";
             },selected=>{run=true;return new ProbeResult(true,"unexpected");});
-            Assert(!run && code!=0 && result.StartsWith("result error ") &&
-                Convert.FromBase64String(result.Split(' ')[2]).Length>0,"integrated invalid header sends final result");
+            Assert(!run && code!=0 && result.StartsWith("result error untouched ") &&
+                Convert.FromBase64String(result.Split(' ')[3]).Length>0,"integrated invalid header sends final result");
         }
         code=IntegratedFan.Serve(true,request=>request==null?"manual2 demo login "+initial:"idle",
-            selected=>new ProbeResult(true,"ok"));
+            selected=>new ProbeResult(true,"ok",FanRecovery.Untouched));
         Assert(code!=0,"integrated final acknowledgement required");
         Assert(CurvePipe.ReadReply(new System.IO.StringReader("stop\r\n"),4)=="stop","bounded CRLF pipe input");
         foreach(string bad in new[]{"stop","stop\r","stop!\n","st\0p\n","a\rb\n"})
@@ -742,6 +862,7 @@ internal static partial class ProbeTests
         ResponseTests();
         AutoTests();
         DirectTests();
+        DiscoveryTests();
         IntegratedTests();
         var monitor=new ManualRig(0);
         using(var e=new ManualEngine(m=>monitor,monitor.Reply))

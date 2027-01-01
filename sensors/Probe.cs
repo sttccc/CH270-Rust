@@ -4,11 +4,21 @@ using System;
 using System.Diagnostics;
 using System.Threading;
 
+// Only the integrated controller reports verified outcomes. Unknown paths
+// must never imply that the board was untouched or successfully restored.
+internal enum FanRecovery { Uncertain, Untouched, Restored }
+
 internal sealed class ProbeResult
 {
     internal readonly bool Ok;
     internal readonly string Summary;
-    internal ProbeResult(bool ok, string text) { Ok = ok; Summary = text; }
+    internal readonly FanRecovery Recovery;
+    internal ProbeResult(bool ok, string text, FanRecovery recovery=FanRecovery.Uncertain)
+    {
+        Ok=ok;
+        Summary=text;
+        Recovery=recovery;
+    }
 }
 
 internal struct FanReading

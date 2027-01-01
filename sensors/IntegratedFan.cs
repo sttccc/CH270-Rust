@@ -22,24 +22,30 @@ internal sealed class IntegratedFan
     internal static int Serve(bool demo,Func<string,string> exchange,Func<ManualTarget[],ProbeResult> run)
     {
         ProbeResult result;
+        bool entered=false;
         try
         {
             var profiles=new ManualProfiles(demo,exchange(null),true);
             if(!profiles.Login) throw new InvalidDataException("缺少集成调速启动请求。");
-            result=run(profiles.Lines.Select(line=>line.Target).ToArray());
+            var plans=profiles.Lines.Select(line=>line.Target).ToArray();
+            entered=true;
+            result=run(plans);
         }
-        catch(Exception e) { result=new ProbeResult(false,e.Message); }
+        catch(Exception e) { result=new ProbeResult(false,e.Message,entered ? FanRecovery.Uncertain : FanRecovery.Untouched); }
 
-        // A failure before direct has no end/idle exchange. Both cases reach
-        // this final frame after hardware and mutex ownership have ended.
+        // The parent must never infer recovery from localized text. Send the
+        // final frame only after hardware and mutex ownership have ended.
         try
         {
             string text=result.Summary;
             if(String.IsNullOrWhiteSpace(text)) text=result.Ok ? "调速已停止。" : "调速异常。";
             if(text.Length>960) text=text.Substring(0,956)+"…";
             string detail=Convert.ToBase64String(Encoding.UTF8.GetBytes(text));
-            string reply=exchange("result "+(result.Ok ? "ok " : "error ")+detail);
-            return reply=="bye" && result.Ok ? 0 : 1;
+            string recovery=result.Recovery==FanRecovery.Untouched ? "untouched" :
+                result.Recovery==FanRecovery.Restored ? "restored" : "uncertain";
+            bool ok=result.Ok && result.Recovery!=FanRecovery.Uncertain;
+            string reply=exchange("result "+(ok ? "ok " : "error ")+recovery+" "+detail);
+            return reply=="bye" && ok ? 0 : 1;
         }
         catch(Exception) { return 1; }
     }
@@ -71,11 +77,11 @@ internal sealed class IntegratedFan
     private ProbeResult Run(bool demo,ManualTarget[] initial,Func<string,string> exchange)
     {
         if(!demo && (!Environment.UserInteractive || !ProbeBoard.Admin()))
-            throw new InvalidOperationException("调速需要在已登录的桌面以管理员身份运行。");
+            return new ProbeResult(false,"调速需要在已登录的桌面以管理员身份运行。",FanRecovery.Untouched);
         bool created;
         using(var gate=new Mutex(true,demo ? @"Local\CH270.FanDemo" : @"Global\CH270.MS7E92.SingleFan",out created))
         {
-            if(!created) throw new InvalidOperationException("已有风扇调速会话，请先停止并恢复。");
+            if(!created) return new ProbeResult(false,"已有风扇调速会话，请先停止并恢复。",FanRecovery.Untouched);
             try
             {
                 if(!demo)
@@ -83,15 +89,20 @@ internal sealed class IntegratedFan
                     SystemEvents.SessionSwitch+=SessionChanged;
                     SystemEvents.SessionEnding+=SessionEnding;
                     SystemEvents.PowerModeChanged+=PowerChanged;
+                }
+                // Keep one identity baseline across fresh LHM instances.
+                // A restarted background process must invalidate this session.
+                var msi=new MsiSession(true);
+                using(var engine=new ManualEngine((mask,package)=>{
+                    if(demo) return new ManualDemo(mask);
                     if(!OnInputDesktop() || interrupted)
                         throw new InvalidOperationException("桌面已锁定或会话中断，未接管风扇。");
-                }
-                using(var engine=new ManualEngine((mask,package)=>demo ? (ManualBank)new ManualDemo(mask)
-                    : new ProbeBoard.ManualHardware(mask,package),exchange,demo,true))
+                    return new ProbeBoard.ManualHardware(mask,package,msi);
+                },exchange,demo,true))
                 {
                     var result=engine.RunDirect(initial,()=>interrupted,delegate{});
                     if(interrupted && result.Ok)
-                        return new ProbeResult(true,"会话或电源状态改变，已停止调速。\r\n"+result.Summary);
+                        return new ProbeResult(true,"会话或电源状态改变，已停止调速。\r\n"+result.Summary,result.Recovery);
                     return result;
                 }
             }

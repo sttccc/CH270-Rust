@@ -39,7 +39,13 @@ use windows_sys::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
-        System::LibraryLoader::GetModuleHandleW,
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            RemoteDesktop::{
+                NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
+                WTSUnRegisterSessionNotification,
+            },
+        },
         UI::{
             Controls::{DRAWITEMSTRUCT, ODT_BUTTON, WM_MOUSELEAVE},
             HiDpi::*,
@@ -1995,8 +2001,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 if matches!(wp as u32, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMECRITICAL) =>
             {
                 suspend_view(hwnd);
-                change_app(|a| a.curve.pending = None);
                 with_app(|a| a.worker.resume());
+                curve_ui::resume(hwnd, Pause::Sleep);
                 poll(hwnd);
                 InvalidateRect(hwnd, null(), 0);
                 return 1;
@@ -2046,8 +2052,17 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     request_exit(hwnd);
                 }
             }
+            WM_WTSSESSION_CHANGE => match wp as u32 {
+                WTS_SESSION_LOCK => curve_ui::interrupt(hwnd, Pause::Lock),
+                WTS_SESSION_UNLOCK => curve_ui::resume(hwnd, Pause::Lock),
+                WTS_SESSION_LOGOFF | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => {
+                    curve_ui::cancel();
+                    refresh(hwnd);
+                }
+                _ => {}
+            },
             WM_POWERBROADCAST if wp as u32 == PBT_APMSUSPEND => {
-                curve_ui::cancel();
+                curve_ui::interrupt(hwnd, Pause::Sleep);
                 return 1;
             }
             WM_ENDSESSION if wp != 0 => {
@@ -2055,6 +2070,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 DestroyWindow(hwnd);
             }
             WM_DESTROY => {
+                if with_app(|a| !a.preview && a.admin) {
+                    WTSUnRegisterSessionNotification(hwnd);
+                }
                 curve_ui::cancel();
                 tips(name_tips::NameTips::clear);
                 KillTimer(hwnd, 1);
@@ -2205,6 +2223,11 @@ pub fn run() -> io::Result<()> {
         layout(hwnd, true)?;
         // Apply the saved quality and fan layout before allocating the first frame.
         sync_scene(hwnd);
+        if !preview && with_app(|a| a.admin) {
+            // If registration fails, the helper still releases independently.
+            // Do not infer an unlock or create a new control session.
+            WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+        }
         curve_ui::schedule_login(hidden);
         tray::update(hwnd, true);
         refresh(hwnd);

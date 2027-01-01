@@ -105,6 +105,8 @@ internal sealed class ManualEngine : IDisposable
 {
     private readonly Func<int,bool,ManualBank> open;
     private readonly bool demo, integrated;
+    private static readonly int[] RetrySeconds={2,5,10};
+    private readonly Action<int> pause;
     private readonly ManualResponseState[] responses=Enumerable.Range(0,4).Select(i=>new ManualResponseState()).ToArray();
     private ManualTarget[] approved;
     private readonly Func<string, string> exchange;
@@ -122,10 +124,11 @@ internal sealed class ManualEngine : IDisposable
     internal ManualEngine(Func<int, ManualBank> create, Func<string,string> pipe)
         : this((mask,package)=>create(mask),pipe,false) {}
     internal ManualEngine(Func<int,bool,ManualBank> create, Func<string,string> pipe,bool simulation,
-        bool integrated = false)
+        bool integrated = false, Action<int> wait = null)
     {
         demo=simulation;
         this.integrated=integrated;
+        pause=wait ?? Thread.Sleep;
         open = create;
         exchange = pipe;
     }
@@ -138,6 +141,7 @@ internal sealed class ManualEngine : IDisposable
         expires = 0;
         approved=null;
         Array.Clear(targets, 0, targets.Length);
+        Array.Clear(original, 0, original.Length);
         foreach (var response in responses) response.Reset();
         if (old != null) old.Dispose();
     }
@@ -534,46 +538,97 @@ internal sealed class ManualEngine : IDisposable
         return RunCore(initial == null ? null : (ManualTarget[])initial.Clone(), stop, progress, true);
     }
 
+    private void RetryExchange(string request)
+    {
+        string answer=exchange(request);
+        if (answer=="stop") throw new ParentStop();
+        if (answer!="wait") throw new InvalidDataException("主程序未确认重新探测，未写入风扇。");
+    }
+
+    // The session mutex remains held, but no device, old samples, control
+    // history or uncommitted command may survive a retry. The parent must
+    // explicitly discard its direct calculation before a fresh handshake.
+    private void WaitForDiscovery(ProbeBoard.MissingController missing, Func<bool> stop,
+        ref int retries, ref bool linked)
+    {
+        Reset();
+        CheckStop(stop);
+        if (retries==RetrySeconds.Length)
+            throw new InvalidOperationException(missing.Message+"已重试 3 次，请检查主板读数后再开始调速。");
+        int seconds=RetrySeconds[retries++];
+        linked=true;
+        RetryExchange("retry "+(missing.Rebind ? "rebind " : "probe ")+retries.ToString(CultureInfo.InvariantCulture));
+        for (int i=0;i<seconds*4;i++)
+        {
+            CheckStop(stop);
+            pause(250);
+            CheckStop(stop);
+            RetryExchange("waiting");
+        }
+    }
+
     private ProbeResult RunCore(ManualTarget[] initial, Func<bool> stop, Action<string> progress, bool direct)
     {
         var touched = new List<int>();
-        bool linked = false;
+        bool linked = false, activated = false, verified = false;
+        int retries=0;
         string issue = null;
         string restored = "";
         try
         {
             ManualFrame baseline;
-            if (direct)
+            ProbeChannel initialClock;
+            long ready;
+            int[] last, prior;
+            while (true)
             {
-                baseline = DirectBaseline(initial, stop);
-                expires = Now + 1500;
-            }
-            else
-            {
-                if (bank == null || trials != bank.Slots.Length || initial == null || initial.Length!=4)
-                    throw new InvalidOperationException("请先完成所选接口的试转和恢复。");
+                if (direct)
+                {
+                    try { baseline = DirectBaseline(initial, stop); }
+                    catch (ProbeBoard.MissingController missing)
+                    {
+                        if (!integrated || demo || missing.Rebind) throw;
+                        WaitForDiscovery(missing,stop,ref retries,ref linked);
+                        continue;
+                    }
+                    expires = Now + 1500;
+                }
+                else
+                {
+                    if (bank == null || trials != bank.Slots.Length || initial == null || initial.Length!=4)
+                        throw new InvalidOperationException("请先完成所选接口的试转和恢复。");
+                    Ready(stop);
+                    baseline = Baseline(true,stop);
+                }
+                for (int i=0;i<4;i++)
+                {
+                    if ((initial[i]!=null) != (bank.Channels[i]!=null)) throw Error(i,"选择已经改变。");
+                    if(initial[i]!=null && (!initial[i].Valid || (!direct && initial[i].Source!=approved[i].Source)))
+                        throw Error(i,"温度来源、模式或曲线已变化，请重新检查。");
+                    targets[i] = initial[i];
+                }
                 Ready(stop);
-                baseline = Baseline(true,stop);
+                // Rebinding may replace the channel clock. Each attempt must
+                // satisfy the original activation deadline on its own.
+                initialClock = Clock;
+                ready = initialClock.Now;
+                linked = true;
+                last = Ask(direct ? "direct" : "start",Temperature(baseline,true),Temperature(baseline,false),initial,new int[4],baseline);
+                prior = original.Select(s=>s.Feedback.Duty).ToArray();
+                Ready(stop);
+                if (!direct) break;
+                try { bank.PrepareDirect((int[])last.Clone()); }
+                catch (ProbeBoard.MissingController missing)
+                {
+                    if (!integrated || demo || !missing.Rebind || initialClock.Now-ready>=1500) throw;
+                    WaitForDiscovery(missing,stop,ref retries,ref linked);
+                    continue;
+                }
+                break;
             }
-            for (int i=0;i<4;i++)
-            {
-                if ((initial[i]!=null) != (bank.Channels[i]!=null)) throw Error(i,"选择已经改变。");
-                if(initial[i]!=null && (!initial[i].Valid || (!direct && initial[i].Source!=approved[i].Source)))
-                    throw Error(i,"温度来源、模式或曲线已变化，请重新检查。");
-                targets[i] = initial[i];
-            }
-            Ready(stop);
-            // Rebasing a bank may replace the channel clock. Keep the
-            // initial stopwatch alive and bound the entire activation.
-            var initialClock = Clock;
-            long ready = initialClock.Now;
-            linked = true;
-            var last = Ask(direct ? "direct" : "start",Temperature(baseline,true),Temperature(baseline,false),initial,new int[4],baseline);
-            var prior = original.Select(s=>s.Feedback.Duty).ToArray();
-            Ready(stop);
+            // Never loop back to discovery from commit, a write or recovery.
             if (direct)
             {
-                bank.PrepareDirect((int[])last.Clone());
                 long remaining=1500-(initialClock.Now-ready);
                 if (remaining<=0) throw new TimeoutException("首次请求已过期。");
                 expires=Now+remaining;
@@ -612,6 +667,7 @@ internal sealed class ManualEngine : IDisposable
                     bank.Channels[i].Pulse100(stop);
                 }
             }
+            activated=true;
             if (direct) Limits(stop, (int)Math.Max(1, start+2000-Now));
             bool first = true;
             var applied = initial;
@@ -675,7 +731,7 @@ internal sealed class ManualEngine : IDisposable
             try
             {
                 if (bank != null) Limits(null,0);
-                if (touched.Count != 0) restored = Release(touched,progress,ref issue);
+                if (touched.Count != 0) restored = Release(touched,progress,ref issue,out verified);
             }
             finally
             {
@@ -689,12 +745,16 @@ internal sealed class ManualEngine : IDisposable
                 }
             }
         }
-        if (touched.Count==0) return new ProbeResult(integrated && issue==null,"未接管。"+issue);
-        return new ProbeResult(issue==null, issue==null ? restored : issue+"\r\n"+restored);
+        if (touched.Count==0) return new ProbeResult(integrated && issue==null,"未接管。"+issue,FanRecovery.Untouched);
+        var recovery=activated && touched.Count==4 && verified ? FanRecovery.Restored : FanRecovery.Uncertain;
+        if (integrated && recovery==FanRecovery.Uncertain && issue==null)
+            issue="接管未完整完成，请核对各路恢复状态。";
+        return new ProbeResult(issue==null, issue==null ? restored : issue+"\r\n"+restored,recovery);
     }
 
-    private string Release(List<int> touched, Action<string> progress, ref string issue)
+    private string Release(List<int> touched, Action<string> progress, ref string issue,out bool verified)
     {
+        verified=true;
         var failures = new HashSet<int>();
         // No UI, prompt, IPC or telemetry between independent release attempts.
         for (int n=touched.Count-1;n>=0;n--)
@@ -726,6 +786,7 @@ internal sealed class ManualEngine : IDisposable
                 }
             }
             catch (Exception) { }
+            verified=false;
             issue = issue ?? "部分接口未确认恢复。请立即核对转速和模式。";
             lines.Add(name+"  ·  未能核实恢复，请检查接口。");
         }
